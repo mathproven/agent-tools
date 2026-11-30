@@ -48,6 +48,26 @@ Inputs:
 
 Mathproven calculates from the lines, marks, occupancy and cap given; it does not decide which lines are variable or controllable, what occupancy applies, or what a lease allows.
 
+## CAM cap: each year’s cap on controllable expenses under the four cap types (`cam_cap_controllable_expenses`)
+
+Works out each year’s cap on controllable CAM expenses from a base year and an allowed increase, under the cap type a lease names: cumulative or non-cumulative (measured from the base year, or from the prior year’s billed amount), compounding or non-compounding. For each year: the cap, the controllable expenses billed under it, the excess not billed, the room left (carried or lost), room carried from earlier years and used, uncontrollable expenses passed through uncapped, the recoverable amount and an optional tenant share; and the same years under all four types side by side. Each cap is checked against the exact figure it rounds from, and the totals two ways. Use it when someone asks what a CAM or operating expense cap allows each year, whether a cap is cumulative or compounding, or how much a cap kept out. Not for gross-ups, base years or expense stops, and not for deciding what a lease’s cap wording means.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs cam_cap_controllable_expenses --baseYear '<YYYY>' --baseControllable '<amount, such as 1,234.56>' --increasePercent '<number>' --capType '<cumulative-compounding|cumulative-simple|noncumulative-compounding|noncumulative-simple>' --controllable '["<amount>","<amount>"]'
+```
+
+Inputs:
+- `--baseYear` (needed): Base year. The base year the cap starts from, such as 2022. The years given after it are numbered from the next year.
+- `--baseControllable` (needed): Base-year controllable expenses. The base year’s controllable expenses, zero or more.
+- `--increasePercent` (needed): Allowed increase a year, percent. The cap’s allowed increase a year as a percent, such as 5 or 3.5.
+- `--capType` (needed): Cap type. cumulative-compounding, cumulative-simple (non-compounding), noncumulative-compounding, or noncumulative-simple (non-compounding).
+- `--controllable` (needed): Controllable expenses by year. Each year’s controllable expenses before the cap, in order from the year after the base year, like ["98,000.00", "112,000.00"]. At most 30.
+- `--uncontrollable` (optional): Uncontrollable expenses by year. Optional. Each year’s uncontrollable expenses (passed through uncapped), one for each controllable figure; zero when not given.
+- `--tenantSharePercent` (optional): Tenant share percent. Optional. A tenant’s pro rata share as a percent, such as 12.5, for that tenant’s part of each year’s recoverable amount.
+- `--property` (optional): Property. Optional. The property’s name, for the result’s heading.
+
+Mathproven calculates from the base year, increase, cap type and expenses given; it does not decide what a lease’s cap covers or which type its wording makes.
+
 ## Base year and expense stop: each tenant’s share of operating expenses above the base (`base_year_expense_stop_true_up`)
 
 Compares a year's operating expenses with a base year or an expense stop (per square foot of the building, or a building amount), optionally grossing up the variable lines of both years to the same occupancy, each year by its own factor, and splits the excess by each tenant's pro rata share with its true-up against the estimates paid. The excess is worked out from the totals and line by line, each share is checked against the excess × its share, shares plus the unleased remainder add up to the excess, and shares plus the part not passed through add back to the year's expenses to the cent. Use it when someone asks what each tenant owes above a base year or an expense stop, or wants an operating expense escalation true-up checked. Not for splitting a whole CAM pool without a base, and not for deciding the base year, the stop or the shares a lease sets.

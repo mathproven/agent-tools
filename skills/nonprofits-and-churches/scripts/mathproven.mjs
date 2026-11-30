@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -33,6 +33,8 @@ import {
   certificateText,
   certify,
   failures,
+  formatUSD,
+  parseAmount,
   passedAll
 } from "./lib/money.mjs";
 
@@ -398,7 +400,7 @@ async function runEntry(entry, rawArgs, ctx) {
 }
 
 // packages/agents/src/version.ts
-var AGENTS_VERSION = "0.1.0";
+var AGENTS_VERSION = "0.1.4";
 
 // packages/agents/src/cli.ts
 var DEFAULT_SCRIPT = "scripts/mathproven.mjs";
@@ -833,6 +835,379 @@ function npRenewalAgreesWithAuditTable(table = NP_RENEWAL_DATES) {
   return list.all[0];
 }
 
+// packages/core/src/nonprofit/registrationFees.ts
+var NP_FEE_BASIS_LABELS = {
+  revenue: "Total revenue",
+  contributions: "Contributions",
+  assets: "Total assets",
+  netAssets: "Net assets"
+};
+var CHECKED2 = "2026-11-30";
+var flat = (label, dollars) => ({ label, schedule: { kind: "flat", fee: parseAmount(dollars) } });
+var tiered = (label, basis, basisText, list) => {
+  const tiers = [];
+  let from = 0;
+  for (const [top, fee2, words, included = true] of list) {
+    const to = top === null ? null : parseAmount(top) - (included ? 0 : 1);
+    tiers.push({ from, to, fee: fee2 === null ? null : parseAmount(fee2), words });
+    if (to !== null) from = to + 1;
+  }
+  return { label, schedule: { kind: "tiered", basis, basisText, tiers } };
+};
+function fee(code, citation, sourceUrl, initial, renewal, feeText, otherFees, notes, checkedOn = CHECKED2) {
+  return { code, citation, sourceUrl, checkedOn, status: "fee", initial, renewal, feeText, otherFees, notes };
+}
+function noFee(code, citation, sourceUrl, feeText, notes, checkedOn = CHECKED2) {
+  return { code, citation, sourceUrl, checkedOn, status: "no-fee", initial: [], renewal: [], feeText, otherFees: "", notes };
+}
+function notCounted2(code, citation, sourceUrl, feeText, otherFees, notes, checkedOn = CHECKED2) {
+  return { code, citation, sourceUrl, checkedOn, status: "not-counted", initial: [], renewal: [], feeText, otherFees, notes };
+}
+function noRegistration2(code, citation, sourceUrl, notes) {
+  return { code, citation, sourceUrl, checkedOn: "2026-11-12", status: "none", initial: [], renewal: [], feeText: "No charity registration in the source read, so no registration fee.", otherFees: "", notes };
+}
+var FL_TIERS = (label) => tiered(label, "contributions", "contributions received in the last fiscal year", [
+  ["5000", "10", "less than $5,000", false],
+  ["100000", "75", "$5,000 or more, but less than $100,000", false],
+  ["200000", "125", "$100,000 or more, but less than $200,000", false],
+  ["500000", "200", "$200,000 or more, but less than $500,000", false],
+  ["1000000", "300", "$500,000 or more, but less than $1 million", false],
+  ["10000000", "350", "$1 million or more, but less than $10 million", false],
+  [null, "400", "$10 million or more"]
+]);
+var MD_TIERS = (label) => tiered(label, "contributions", "charitable contributions in the most recent fiscal year", [
+  ["25000", "0", "less than $25,000", false],
+  ["50001", "50", "at least $25,000 but less than $50,001", false],
+  ["75001", "75", "at least $50,001 but less than $75,001", false],
+  ["100001", "100", "at least $75,001 but less than $100,001", false],
+  ["500001", "200", "at least $100,001 but less than $500,001", false],
+  [null, "300", "at least $500,001"]
+]);
+var NC_TIERS = (label) => tiered(label, "contributions", "contributions received in the last fiscal year", [
+  ["5000", "0", "less than $5,000", false],
+  ["100000", "50", "$5,000 or more, but less than $100,000", false],
+  ["200000", "100", "$100,000 or more, but less than $200,000", false],
+  [null, "200", "$200,000 or more"]
+]);
+var NJ_TIERS = (label) => tiered(label, "contributions", "gross contributions in the most recently filed fiscal year", [
+  ["100000", "60", "not more than $100,000"],
+  ["500000", "150", "more than $100,000 but not more than $500,000"],
+  [null, "250", "more than $500,000"]
+]);
+var OH_SOLICIT = (label) => tiered(label, "contributions", "contributions from people in Ohio in the last calendar or fiscal year", [
+  ["5000", "0", "less than $5,000", false],
+  ["25000", "50", "$5,000 or more but less than $25,000", false],
+  ["50000", "100", "$25,000 or more but less than $50,000", false],
+  [null, "200", "$50,000 or more"]
+]);
+var PA_TIERS = (label) => tiered(label, "contributions", "contributions received in the immediately preceding fiscal year", [
+  ["25000", "15", "$25,000 or less"],
+  ["100000", "100", "in excess of $25,000 but less than $100,000", false],
+  ["100000", null, "exactly $100,000 (in no tier of the statute)"],
+  ["500000", "150", "in excess of $100,000 but not exceeding $500,000"],
+  [null, "250", "in excess of $500,000"]
+]);
+var ROWS2 = [
+  fee("AK", "AS 45.68.010; Department of Law, Charitable Organization Registration", "https://law.alaska.gov/department/civil/consumer/charityreg.html", [flat("Registration", "40")], [flat("Renewal", "40")], "A $40 fee with the registration, which is filed each year.", "", "The page lists one $40 fee and says Alaska charges no late fees; the statute did not open, so the fee rests on the department’s page. Exempt groups file a one-time notice of exemption, with no fee stated."),
+  fee("AL", "Code of Ala. § 13A-9-71(d) and (g)", "https://www.alabamaag.gov/wp-content/uploads/2026/05/File-Consumer-Alabama-Charitable-Code.pdf", [flat("Registration", "25")], [flat("Annual report", "25")], "A $25 fee with the registration and $25 with each annual report.", "", "Read in the Attorney General’s copy of the Code (the legislature’s code site did not open)."),
+  noFee("AR", "Ark. Code §§ 4-28-401 to 4-28-416; Secretary of State, Charitable Registration in Arkansas", "https://www.sos.arkansas.gov/uploads/SoS_-CharitableRegistrationInArkansas.pdf", "The Secretary of State’s guide says there is no fee to register a charitable organization, and shows none for the annual financial report.", "Paid solicitors, telemarketers, and fund-raising counsel pay their own fees. The statute text was not read for this table."),
+  fee(
+    "CA",
+    "Cal. Gov. Code §§ 12586, 12587; Attorney General, Registry of Charities and Fundraisers, Forms and Form RRF-1 (rev. 01/2024)",
+    "https://oag.ca.gov/sites/all/files/agweb/pdfs/charities/charitable/rrf1_form.pdf",
+    [flat("Initial registration", "50")],
+    [
+      tiered("Annual registration renewal", "revenue", "total revenue for the most recent full accounting period", [
+        ["50000", "25", "less than $50,000", false],
+        ["100000.99", "50", "between $50,000 and $100,000"],
+        ["250000.99", "75", "between $100,001 and $250,000"],
+        ["1000000.99", "100", "between $250,001 and $1 million"],
+        ["5000000.99", "200", "between $1,000,001 and $5 million"],
+        ["20000000.99", "400", "between $5,000,001 and $20 million"],
+        ["100000000.99", "800", "between $20,000,001 and $100 million"],
+        ["500000000.99", "1000", "between $100,000,001 and $500 million"],
+        [null, "1200", "greater than $500 million"]
+      ])
+    ],
+    "A $50 initial registration fee; the yearly renewal fee is in nine tiers by total revenue, from $25 to $1,200.",
+    "Late fees of $25 a month or part of a month after the due date (the registry’s delinquency page).",
+    "The form’s tiers are in whole dollars; a figure with cents between two tiers is read in the lower one. The initial fee is from the registry’s forms page (https://oag.ca.gov/charities/forms)."
+  ),
+  fee("CO", "C.R.S. title 6, art. 16; Secretary of State, Charities and Fundraisers Fee Schedule (revised April 30, 2024)", "https://www.coloradosos.gov/pubs/info_center/fees/charitable.html", [flat("Registration", "10")], [flat("Renewal", "10")], "A $10 fee for the registration and $10 for each renewal.", "Amendment $10; late or missing renewal $60; soliciting while not registered $300 (the fee schedule’s figures).", "The fee schedule says fees may change without notice."),
+  fee("CT", "Conn. Gen. Stat. § 21a-190b", "https://www.cga.ct.gov/current/pub/chap_419d.htm", [flat("Registration", "50")], [flat("Renewal", "50")], "A nonrefundable $50 fee with each yearly registration application, the first and each renewal.", "Late fee of $25 for each month or part of a month late.", "The department’s questions page gives the same $50. An exempt organization files a one-time exemption claim at no cost."),
+  fee("FL", "Fla. Stat. § 496.405(4)", "https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0400-0499/0496/Sections/0496.405.html", [FL_TIERS("Registration")], [FL_TIERS("Renewal")], "One schedule for the first registration and each renewal: seven tiers by contributions received in the last fiscal year, from $10 to $400.", "Late fee of $25 for each month or part of a month after the renewal was due.", "A parent organization filing for its chapters adds up all their contributions. Small all-volunteer charities exempt under § 496.406 file forms with no fee stated."),
+  fee("IL", "225 ILCS 460; 760 ILCS 55; Attorney General, Charitable Organization registration instructions (Form CO.REG.INS, rev. 1/24)", "https://illinoisattorneygeneral.gov/Page-Attachments/CORegistrationInstructions.pdf", [], [flat("Annual report", "15")], "The instructions give a $15 filing fee for each annual report; no separate fee for the first registration was read.", "Registering after soliciting $200; re-registering after cancellation $200; $100 for each late annual report.", "The statute did not open. Some trusts with small revenue and assets may owe no report fee (not confirmed on a page opened)."),
+  fee(
+    "TN",
+    "Tenn. Code § 48-101-506; Secretary of State, Charitable Solicitations FAQs",
+    "https://sos.tn.gov/charities/faqs",
+    [flat("Registration", "50")],
+    [
+      tiered("Renewal", "revenue", "gross revenue for the period the renewal reports", [
+        ["50000", "0", "$0 to $50,000"],
+        ["99999.99", "120", "$50,000.01 to $99,999.99"],
+        ["249999.99", "160", "$100,000.00 to $249,999.99"],
+        ["499999.99", "200", "$250,000.00 to $499,999.99"],
+        [null, "240", "$500,000 and over"]
+      ])
+    ],
+    "A $50 registration fee; the renewal fee is in five tiers by gross revenue, from $0 to $240, for renewals dated on or after July 1, 2025.",
+    "Late fee of $25 for each month or part of a month late (the page’s table; its wording elsewhere says ten dollars).",
+    "The $0 tier is marked on the page as the exemption for organizations under $50,000 in contributions. Read on the Secretary of State’s page in a browser; the statute was not read."
+  ),
+  fee(
+    "VA",
+    "Va. Code § 57-49(E)",
+    "https://law.lis.virginia.gov/vacode/title57/chapter5/section57-49/",
+    [flat("Initial registration", "100")],
+    [
+      tiered("Annual registration", "contributions", "gross contributions for the preceding year", [
+        ["25000", "30", "do not exceed $25,000"],
+        ["50000", "50", "exceed $25,000 but do not exceed $50,000"],
+        ["100000", "100", "exceed $50,000 but do not exceed $100,000"],
+        ["500000", "200", "exceed $100,000 but do not exceed $500,000"],
+        ["1000000", "250", "exceed $500,000 but do not exceed $1 million"],
+        [null, "325", "exceed $1 million"]
+      ])
+    ],
+    "A $100 initial registration fee; the yearly fee is in six tiers by gross contributions for the preceding year, from $30 to $325.",
+    "An exempt-status filing is $10. A lapsed registration refiles as new, paying both fees.",
+    "An organization with a prior year of finances pays the $100 and the yearly fee on its first registration (not added here). Organizations registered through a parent have other wording in the section, not counted."
+  ),
+  fee("WA", "RCW 19.09.062; WAC 434-120-042", "https://app.leg.wa.gov/WAC/default.aspx?cite=434-120-042", [flat("Registration", "60")], [flat("Renewal", "40")], "A $60 fee for the first registration and $40 for each renewal.", "Late renewal $50, plus a further late fee for each year delinquent (WAC 434-120-048); re-registration $60.", "Amendments and optional registration by exempt organizations are free."),
+  fee("WI", "Wis. Stat. §§ 202.041 and 202.12; Department of Financial Institutions, charitable organization fees", "https://dfi.wi.gov/Pages/BusinessServices/CharitableProfessionalOrganizations/Fees.aspx", [flat("Registration", "15")], [flat("Renewal", "54")], "A $15 fee for the first registration and $54 for each renewal, set by the department.", "Late renewal $25.", "The department sets the fees under § 202.041 and can change them. The separate annual financial report has no fee, per the department."),
+  notCounted2("DC", "D.C. Code § 44-1704; Department of Licensing and Consumer Protection, charitable services fee listing", "https://dlcp.dc.gov/node/1618416", "The charitable solicitation license is $99 for a two-year term or $198 for a four-year term; no page read states the renewal fee.", "", "Not counted: the fee depends on the license term chosen, not on a money figure, and the renewal fee is not stated."),
+  fee(
+    "HI",
+    "HRS § 467B-6.5(c) and (d); § 467B-2.1",
+    "https://data.capitol.hawaii.gov/hrscurrent/Vol10_Ch0436-0474/HRS0467B/HRS_0467B-0006_0005.htm",
+    [],
+    [
+      tiered("Annual financial report", "revenue", "total revenue for the fiscal year the report covers", [
+        ["25000", "0", "less than $25,000", false],
+        ["50000", "25", "at least $25,000 but less than $50,000", false],
+        ["100000", "50", "at least $50,000 but less than $100,000", false],
+        ["250000", "100", "at least $100,000 but less than $250,000", false],
+        ["500000", "150", "at least $250,000 but less than $500,000", false],
+        ["1000000", "200", "at least $500,000 but less than $1,000,000", false],
+        ["2000000", "250", "at least $1,000,000 but less than $2,000,000", false],
+        ["5000000", "350", "at least $2,000,000 but less than $5,000,000", false],
+        [null, "600", "$5,000,000 or more"]
+      ])
+    ],
+    "No fee is set for the registration itself in § 467B-2.1; the yearly fee comes with the annual financial report, in nine tiers by total revenue, from $0 to $600.",
+    "Late fee of $20 a day, capped at $1,000; the state’s charity filing help page says late fees are waived for now under an amnesty.",
+    "The fee is paid with the annual financial report, which keeps the registration in force."
+  ),
+  noFee("KY", "KRS 367.657; Attorney General, charity registration", "https://ag.ky.gov/Resources/Consumer-Resources/charity/Pages/registration.aspx", "The Attorney General’s page states no filing fee for a charitable organization’s registration, and lists none for the yearly filing.", "Professional solicitors and fundraising consultants pay their own fees. The statute was not read for this table."),
+  fee("LA", "La. R.S. 51:1901 and following; Attorney General, Charities", "https://ag.louisiana.gov/Charities", [flat("Registration", "25")], [flat("Renewal", "25")], "A $25 yearly fee, the same for the first registration and each renewal.", "Paying online adds a card service charge.", "The fee is from the Attorney General’s page; the statute sections read set no charity fee, and the rule was not read. Louisiana registers charities that use a professional solicitor."),
+  fee("KS", "K.S.A. 17-1763(e)", "https://www.ksrevisor.gov/statutes/chapters/ch17/017_017_0063.html", [flat("Registration", "25")], [flat("Yearly registration", "25")], "A $25 fee with each registration; registration expires each year and is filed again with the same fee.", "", "The statute names no separate renewal fee; the yearly filing is a new registration. Registration is with the Attorney General."),
+  fee(
+    "MD",
+    "Md. Code, Bus. Reg. § 6-407; Secretary of State, Registering a Charity",
+    "https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gbr&section=6-407&enactments=false",
+    [MD_TIERS("Registration")],
+    [MD_TIERS("Annual report")],
+    "One yearly fee schedule, for the first registration and each annual report: six tiers by charitable contributions in the year, from $0 to $300.",
+    "Late fee of $25 for each month or part of a month after the annual report was due.",
+    "A charity under $25,000 that uses a professional solicitor still pays $50 (not counted here). The Secretary of State’s page counts public support, grants, and special-event revenue, not government money."
+  ),
+  fee("ME", "Office of Professional and Occupational Regulation, Charitable Organizations licensing; 9 M.R.S. § 5015-A", "https://www.maine.gov/pfr/professionallicensing/professions/charitable-solicitations-act/licensing/charitable-organizations", [flat("License", "20")], [flat("Renewal", "20")], "A $20 yearly license fee, the same for the first license and each renewal.", "Late fee of $50 for a license renewed after it expires.", "The fee is from the office’s page; its fee rule did not open. The statute lets the director set the fee by rule."),
+  noFee("MI", "MCL 400.275(2); Attorney General, Charitable Organizations", "https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-400-275", "The statute says registration of a charitable organization is without charge; the Attorney General’s page lists no fee for the first registration or the renewal.", "Charitable trust filings under the trustees act were not read for fees."),
+  fee("MN", "Minn. Stat. § 309.52, subd. 2; § 309.53, subds. 2 and 8", "https://www.revisor.mn.gov/statutes/cite/309.53", [flat("Registration", "25")], [flat("Reregistration with the annual report", "25")], "A $25 registration fee and a $25 reregistration fee paid with each annual report.", "Late fee of $50 when the annual report is not filed on time.", "Registration applies once contributions pass $25,000 in a year."),
+  fee("MO", "RSMo § 407.462; 15 CSR 60-3", "https://revisor.mo.gov/main/OneSection.aspx?section=407.462", [flat("Registration", "15")], [flat("Annual report", "15")], "A $15 fee for the registration and $15 with each annual report.", "Amendment $15; late annual report $10; reinstatement after expiry $35 plus the $15 registration fee (the rule).", "The rule, read on the Secretary of State’s site, gives the same $15."),
+  fee("MS", "Miss. Code §§ 79-11-501 and following; Secretary of State, Charities Division portal instructions", "https://charities.sos.ms.gov/online/portal/ch/page/instructions/Portal.aspx", [flat("Registration", "50")], [flat("Renewal", "50")], "A $50 fee for the registration and $50 for each renewal.", "A notice of exemption also costs $50.", "Read on the Secretary of State’s portal instructions; the rules and the statute were not read."),
+  fee(
+    "NC",
+    "N.C.G.S. § 131F-8; Secretary of State, Fees: Charities",
+    "https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_131F/GS_131F-8.html",
+    [NC_TIERS("License")],
+    [NC_TIERS("Renewal")],
+    "One schedule for each license application, the first and each renewal: four tiers by contributions for the last fiscal year, from $0 to $200.",
+    "Late fee up to $25 a month (the Secretary of State says $25). A parent filing for affiliates pays a combined fee by the number of affiliates.",
+    "The Secretary of State’s page adds that a charity under $50,000 with no paid officer, fundraiser, or solicitor needs no license; whether anyone was paid is not counted here."
+  ),
+  fee(
+    "MA",
+    "M.G.L. c. 12, § 8F",
+    "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleII/Chapter12/Section8F",
+    [],
+    [
+      tiered("Annual filing", "revenue", "gross support and revenue in the fiscal year the report covers", [
+        ["100000", "35", "not more than $100,000"],
+        ["250000", "70", "more than $100,000 but not more than $250,000"],
+        ["500000", "125", "more than $250,000 but not more than $500,000"],
+        ["1000000", "250", "more than $500,000 but not more than $1,000,000"],
+        ["10000000", "500", "more than $1,000,000 but not more than $10,000,000"],
+        ["100000000", "1000", "more than $10,000,000 but not more than $100,000,000"],
+        [null, "2000", "more than $100,000,000"]
+      ])
+    ],
+    "The yearly filing fee is in seven tiers by gross support and revenue, from $35 to $2,000. No official page that opened stated the first registration fee.",
+    "A report not filed within 30 days after notice: a civil penalty of up to $50 a day, at most $10,000 a report.",
+    "The first registration fee is left out: the pages that would state it did not open."
+  ),
+  noFee("NV", "NRS 82A.100 and 82A.300", "https://www.leg.state.nv.us/NRS/NRS-082A.html", "The statute states no fee for the charitable solicitation registration, which is filed with the nonprofit corporation’s initial or annual list.", "The list’s own corporate fee is not a charity fee. Late filing by an organization that files no annual list: $50."),
+  notCounted2("OK", "18 O.S. § 552.3; Secretary of State, Form 101 and fee page", "https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=66919", "The statute and the Secretary of State’s form give $15 when contributions do not exceed $10,000 and $65 otherwise; the Secretary of State’s fee page gives $15 for every charitable organization filing.", "Name or address change $25 (the statute).", "Not counted: the statute and the Secretary of State’s fee page disagree, so no fee is given until they agree."),
+  fee("RI", "R.I. Gen. Laws § 5-53.1-2(d) and (e); Department of State, Register a Charitable Organization", "https://webserver.rilegislature.gov/Statutes/TITLE5/5-53.1/5-53.1-2.htm", [flat("Registration", "90")], [flat("Re-registration", "90")], "A $90 fee for filing the registration; the Department of State’s page says the same $90 is paid each year.", "", "The statute names no separate renewal amount; the yearly $90 rests on the Department of State’s page (https://www.sos.ri.gov/divisions/business-services/non-profit/register-charitable-organization)."),
+  fee("SC", "S.C. Code § 33-56-30(A); Secretary of State, Charities", "https://www.scstatehouse.gov/code/t33c056.php", [flat("Registration", "50")], [flat("Yearly registration", "50")], "A $50 fee with the registration, which the Secretary of State’s page says is filed each year.", "Late annual financial report: $10 a day, up to $2,000 (§ 33-56-60(E)). The exemption filing and the annual report have no fee.", "The section does not itself say the fee is yearly; that rests on the Secretary of State’s page."),
+  { code: "UT", citation: "Utah Code §§ 13-22-104 and 13-22-110 (effective May 6, 2026)", sourceUrl: "https://le.utah.gov/xcode/Title13/Chapter22/C13-22-S110_2026050620260506.html", checkedOn: CHECKED2, status: "none", initial: [], renewal: [], feeText: "No charity registration in the source read, so no registration fee.", otherFees: "", notes: "Registration is for professional fundraisers and consultants; a nonprofit corporation files its latest federal annual return each year, with no fee stated in the section." },
+  notCounted2("WV", "W. Va. Code § 29-19-5; Secretary of State, Form CHR-1 (rev. October 3, 2022)", "https://sos.wv.gov/media/325/download", "The form gives $15 a year if the organization raised less than $1,000,000 and $50 if it raised more.", "Late fee of $25 for each month or part of a month late (the form).", 'Not counted: the form does not say which figure or year "raised" means, an amount of exactly $1,000,000 falls in neither tier, and the statute’s site refused every connection.'),
+  fee("GA", "O.C.G.A. § 43-17-5; Ga. Comp. R. & Regs. 590-9-4-.04; Secretary of State, How-to Guide: Charities", "https://sos.ga.gov/how-to-guide/how-guide-charities", [flat("Registration", "35")], [flat("Renewal (every two years)", "20")], "A $35 fee for the first registration and $20 for each renewal. A registration lasts 24 months, so the renewal comes every two years, not yearly.", "Reinstatement $35. A renewal more than 30 days after expiry may be charged the first registration fee again (the rule).", "The renewal is every second year; the page’s sums count it as one renewal."),
+  fee("ND", "N.D.C.C. ch. 50-22; Secretary of State, Charitable Organizations", "https://sos.nd.gov/business/nonprofit-services/charitable-organizations.html", [flat("Registration", "25")], [flat("Annual report", "10")], "A $25 registration fee and a $10 fee with each annual report.", "An inactive registration is reinstated with the annual report ($10) and a reregistration statement ($25).", "Read on the Secretary of State’s pages; the statute’s text could not be read from its file."),
+  fee("NH", "RSA 7:28-a; N.H. Admin. R. Jus 402.04(e), 404.02(f), 404.05(c)", "https://www.gc.nh.gov/rsa/html/I/7/7-28-a.htm", [flat("Registration", "25")], [flat("Annual report", "75")], "A $25 registration fee and a $75 fee with each annual report, both nonrefundable.", "An extension request carries the $75 report fee, which then covers the report.", "The rules (https://gc.nh.gov/rules/state_agencies/jus400.html) tie the statute’s fees to the registration and the annual report."),
+  fee(
+    "NJ",
+    "N.J.S.A. 45:17A-23(d) and 45:17A-25; N.J.A.C. 13:48-2.1(a); Division of Consumer Affairs, Charities Registration Information",
+    "https://dca.njoag.gov/charities/charities-registration-information-portal/",
+    [NJ_TIERS("Registration")],
+    [NJ_TIERS("Annual renewal")],
+    "Long-form filers pay by gross contributions in the most recently filed fiscal year: $60, $150, or $250. Short-form filers, and exempt organizations that choose to register, pay $30.",
+    "Late fee of $25 when the complete filing and fee are more than 30 days late.",
+    "The $30 short form turns on more than money (contributions of $25,000 or less and no paid staff or fundraisers), so it is not counted; the tiers are the long-form fees. The rule was read in its 2011 adoption notice (https://dca.njoag.gov/Adoptions/charado_022211.pdf); the division’s page gives the same amounts."
+  ),
+  noFee("NM", "NMSA 1978 ch. 57, art. 22; Department of Justice, Charities", "https://nmdoj.gov/get-help/charities/", "The department’s registration system says there are no fees to register, and no fee is stated for the annual report.", "A $100 penalty applies for failing to register or to file or extend the annual report on time."),
+  fee(
+    "NY",
+    "N.Y. Executive Law §§ 172(3) and 172-b; EPTL 8-1.4(p); Attorney General, CHAR500",
+    "https://www.nysenate.gov/legislation/laws/EPT/8-1.4",
+    [flat("Article 7-A registration", "25")],
+    [
+      flat("Article 7-A annual filing", "25"),
+      tiered("EPTL annual filing", "netAssets", "net worth (net assets) at the end of the year reported", [
+        ["50000", "25", "less than $50,000", false],
+        ["250000", "50", "$50,000 or more but less than $250,000", false],
+        ["1000000", "100", "$250,000 or more but less than $1 million", false],
+        ["10000000", "250", "$1 million or more but less than $10 million", false],
+        ["50000000", "750", "$10 million or more but less than $50 million", false],
+        [null, "1500", "$50 million or more"]
+      ])
+    ],
+    "A $25 registration fee under Article 7-A. Each year a dual filer pays $25 under Article 7-A and an EPTL fee in six tiers by net worth, from $25 to $1,500.",
+    "Re-registration after a 7-A registration ends for not filing: $150. EPTL late filing: up to $10 a day, at most $1,000, after notice.",
+    "Counted as a dual filer. An organization claiming the Article 7-A or the EPTL exemption on the CHAR500 pays $0 for that part (not counted here). The year-end reading of net worth follows the form’s lines (https://ag.ny.gov/sites/default/files/regulatory-documents/CHAR500_2020_0.pdf)."
+  ),
+  fee(
+    "OH",
+    "Ohio Rev. Code § 1716.02(D); § 109.31",
+    "https://codes.ohio.gov/ohio-revised-code/section-1716.02",
+    [OH_SOLICIT("Registration")],
+    [
+      OH_SOLICIT("Yearly solicitation registration"),
+      tiered("Charitable trust annual report (§ 109.31)", "assets", "total fair market value of assets at the end of the taxable year", [
+        ["25000", "0", "less than $25,000", false],
+        ["100000", "50", "$25,000 but less than $100,000", false],
+        ["500000", "100", "$100,000 but less than $500,000", false],
+        [null, "200", "$500,000 or more"]
+      ])
+    ],
+    "The solicitation registration fee, paid with each registration, is in four tiers by contributions from people in Ohio, from $0 to $200. The yearly charitable trust report (§ 109.31) adds a fee in four tiers by year-end assets, from $0 to $200.",
+    "A $200 late fee under each section, which the Attorney General may waive; an organization owing the § 109.31 late fee does not also owe the § 1716.02 one.",
+    "Two separate filings; both are counted in the yearly fee. The § 109.31 report is not required of religious organizations, educational institutions, or trusts with receipts and assets each under $25,000 (https://codes.ohio.gov/ohio-revised-code/section-109.31)."
+  ),
+  notCounted2("OR", "ORS 128.670; OAR 137-010-0030; Department of Justice, Form CT-12 and Form RF-C", "https://secure.sos.state.or.us/oard/viewSingleRule.action?ruleVrsnRsn=10457", "No fee with the first registration. The yearly report carries a fee in seven tiers by total revenue ($20 to $400) plus a fee of 0.01% of net assets less fixed assets used in operations (none under $50,000, at most $2,000).", "Delinquency fee of $20, $50, or $100 by how late the filing is.", "Not counted: the second fee is a percentage of net assets less operating fixed assets, a figure the page does not ask for, and the rule and the form word its limits differently."),
+  fee(
+    "PA",
+    "Solicitation of Funds for Charitable Purposes Act, 1990 Act 202, § 5(p) and (q) (10 P.S. § 162.5)",
+    "https://www.palegis.us/statutes/unconsolidated/law-information/view-statute?txtType=HTM&SessYr=1990&ActNum=0202.&SessInd=0",
+    [PA_TIERS("Registration")],
+    [PA_TIERS("Annual registration")],
+    "One annual registration fee, for the first and each later year: four tiers by contributions in the preceding fiscal year, $15, $100, $150, or $250.",
+    "Late fee of $25 for each month or part of a month after the due date or extension (§ 5(q)).",
+    "The statute’s wording puts exactly $100,000 in no tier (“less than $100,000” and “in excess of $100,000”), so no fee is given for that figure; the Department of State’s page reads it as $150. Short-form filers under section 7 pay $15 whatever their contributions (not counted)."
+  ),
+  noRegistration2("AZ", "Laws 2013, ch. 234, § 4 (repealing A.R.S. §§ 44-6552 to 44-6560)", "https://www.azleg.gov/legtext/51leg/1r/laws/0234.htm", "The registration sections were repealed in 2013."),
+  noRegistration2("DE", "Division of Revenue, Fundraisers and Charitable Solicitations", "https://revenue.delaware.gov/business-tax-forms/fundraisers-and-charitable-solicitations/", "The division’s page says no state statute requires charitable solicitations to be registered."),
+  noRegistration2("IA", "Iowa Code § 13C.2", "https://www.legis.iowa.gov/docs/code/2026/13C.html", "Registers professional commercial fund-raisers only."),
+  noRegistration2("ID", "Idaho Code §§ 48-1201 to 48-1206 (Idaho Charitable Solicitation Act)", "https://legislature.idaho.gov/statutesrules/idstat/title48/t48ch12/", "None of the act’s sections is a registration."),
+  noRegistration2("IN", "Attorney General, Charitable Fundraising", "https://www.in.gov/attorneygeneral/consumer-protection-division/charities-and-donors/charitable-fundraising/", "Professional fundraisers, consultants, and solicitors register; charities soliciting through their own people do not."),
+  noRegistration2("NE", "Secretary of State, Information: Charitable Solicitors", "https://sos.nebraska.gov/licensing/information-charitable-solicitors", "The page says the law that registered charitable solicitors was repealed."),
+  noRegistration2("SD", "SDCL ch. 37-30", "https://sdlegislature.gov/api/Statutes/37-30.html?all=true", "Registers paid solicitors; no section registers the charity itself."),
+  noRegistration2("TX", "Attorney General, Charitable Trusts, Registration and Filings", "https://www.texasattorneygeneral.gov/divisions/charitable-trusts/registration-and-filings", "Most charities do not register; certain law enforcement, public safety, and veterans organizations do, and their fees were not read."),
+  noRegistration2("VT", "9 V.S.A. § 2473", "https://legislature.vermont.gov/statutes/section/09/063/02473", "A paid fundraiser files a notice; no section has the charity register."),
+  noRegistration2("WY", "Secretary of State, Business FAQs", "https://sos.wyo.gov/faqs.aspx?root=BUS", "The page says Wyoming has no state requirements for charities and fund raisers.")
+];
+for (const r of ROWS2) if (r.code === "IL" || r.code === "MA") r.initialNotRead = true;
+var NOT_READ2 = {
+  MT: "Not read: no Montana statute on charity registration was found on November 30, 2026, and the only official page that opened was a 2015 legislative staff report relying on outside sources."
+};
+var NP_REGISTRATION_FEES = {
+  id: "charity-registration-fees",
+  label: "state charity registration fees",
+  checkedOn: CHECKED2,
+  members: REF_US_STATES_DC,
+  rows: ROWS2,
+  notCovered: REF_US_STATES_DC.filter((m) => !ROWS2.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ2[m.code] ?? "Not yet read from an official source for this table." })),
+  // oscn.net is the Oklahoma State Courts Network, the Oklahoma Supreme Court's own site, which publishes the statutes.
+  officialHosts: ["oscn.net"]
+};
+var isCents = (n) => Number.isSafeInteger(n) && n >= 0;
+function npFeeScheduleProblem(s) {
+  if (!s || typeof s !== "object") return "no schedule";
+  if (s.kind === "flat") return isCents(s.fee) ? "" : "the fee is not whole cents";
+  if (s.kind !== "tiered") return "unknown kind of schedule";
+  if (!(s.basis in NP_FEE_BASIS_LABELS)) return "unknown figure for the tiers";
+  if (typeof s.basisText !== "string" || s.basisText.trim().length < 6) return "the figure is not named in words";
+  const t = Array.isArray(s.tiers) ? s.tiers : [];
+  if (t.length < 2) return "fewer than two tiers";
+  if (t[0].from !== 0) return "the first tier does not start at $0";
+  for (let i = 0; i < t.length; i += 1) {
+    const x = t[i];
+    if (!isCents(x.from) || !(x.fee === null || isCents(x.fee))) return `tier ${i + 1} is not whole cents`;
+    if (x.fee === null && (i === 0 || i === t.length - 1 || x.to !== x.from)) return `tier ${i + 1} gives no fee for more than one figure`;
+    if (typeof x.words !== "string" || x.words.trim().length < 3) return `tier ${i + 1} has no boundary words`;
+    const last = i === t.length - 1;
+    if (last ? x.to !== null : !isCents(x.to) || x.to < x.from) return last ? "the last tier has a top" : `tier ${i + 1} ends before it starts`;
+    if (i > 0 && x.from !== t[i - 1].to + 1) return `tier ${i + 1} does not start one cent above tier ${i}`;
+  }
+  return "";
+}
+function checkNpFeeTable(table = NP_REGISTRATION_FEES) {
+  const checks = new CheckList();
+  checks.addAll(refCheckTable(table));
+  const rows = Array.isArray(table.rows) ? table.rows : [];
+  const badFees = [];
+  const badText = [];
+  for (const r of rows) {
+    const parts = [...r.initial ?? [], ...r.renewal ?? []];
+    if (r.status === "fee") {
+      if (parts.length === 0) badFees.push(`${r.code} (marked as having fees but lists none)`);
+      for (const p of parts) {
+        if (typeof p?.label !== "string" || p.label.trim().length < 3) badFees.push(`${r.code} (a fee with no label)`);
+        const q = npFeeScheduleProblem(p?.schedule);
+        if (q) badFees.push(`${r.code} ${p?.label ?? ""} (${q})`);
+      }
+    } else if (["no-fee", "not-counted", "none"].includes(r.status)) {
+      if (parts.length > 0) badFees.push(`${r.code} (lists a fee but is marked ${r.status})`);
+    } else badFees.push(`${r.code} (unknown status)`);
+    if (typeof r.feeText !== "string" || r.feeText.trim().length < 20) badText.push(`${r.code} (fee wording)`);
+    if (typeof r.notes !== "string" || typeof r.otherFees !== "string") badText.push(`${r.code} (notes)`);
+    if (r.status === "not-counted" && r.notes.trim().length < 20) badText.push(`${r.code} (the reason it is not counted)`);
+    if (r.initialNotRead && (r.status !== "fee" || (r.initial ?? []).length > 0)) badFees.push(`${r.code} (a first registration fee marked not read must list no fee, on a row with fees)`);
+  }
+  checks.that("np-fee-schedules", "Every fee is whole cents, every tiered fee covers every figure from $0 up exactly once, and only a row with fees lists any", badFees.length === 0, badFees.join("; "));
+  checks.that("np-fee-text", "Every row states its fees in words, and a row not counted says why", badText.length === 0, badText.join("; "));
+  return checks.all;
+}
+function npScheduleWords(s) {
+  if (s.kind === "flat") return formatUSD(s.fee);
+  return `by ${s.basisText}: ${s.tiers.map((t) => t.fee === null ? `no fee stated for ${t.words}` : `${formatUSD(t.fee)} for ${t.words}`).join("; ")}`;
+}
+function npFilingWords(parts) {
+  if (parts.length === 0) return "None in the source read";
+  if (parts.length === 1) return npScheduleWords(parts[0].schedule);
+  return parts.map((p) => `${p.label}: ${npScheduleWords(p.schedule)}`).join(". ");
+}
+function npFirstWords(r) {
+  return r.initialNotRead ? "Not read on an official page that opened (not the same as no fee)" : npFilingWords(r.initial);
+}
+var NP_FEE_STATUS_WORDS = {
+  fee: "Fees counted",
+  "no-fee": "No fee",
+  "not-counted": "Read, not counted",
+  none: "No registration"
+};
+
 // packages/agents/src/tables/index.ts
 var MEMBER_SHAPE = /^(?:[A-Za-z]{1,3}|\d{4}-[A-Za-z]{1,3})$/;
 var DAY_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
@@ -947,7 +1322,39 @@ var renewalDates = /* @__PURE__ */ (() => ({
     return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
   }
 }))();
-var AGENT_TABLES = [auditThresholds, renewalDates];
+var registrationFees = /* @__PURE__ */ (() => ({
+  id: "charity-registration-fees-by-state",
+  page: "nonprofits/charity-registration-fees-by-state",
+  section: "nonprofits",
+  title: "Charity registration fees by state: first registration and renewal",
+  pageTitle: "Charity Registration Fees by State: Initial and Renewal, by Revenue",
+  description: "What each state charges to register a charity for charitable solicitation and to renew that registration (or file the annual report that keeps it in force): a flat fee, or a fee in tiers by a figure such as the year's revenue or contributions, with each tier's boundary as the source words it; late and amendment fees named but not counted; states with no charity registration or no fee say so. Use it when someone asks what a nonprofit pays to register or renew its charity registration in a state.",
+  question: "What is the charity registration renewal fee in California for a nonprofit with $850,000 in revenue?",
+  subject: "charity registration fees by state",
+  notAdvice: "Mathproven gives fees only, not legal or tax advice. Fees change; the linked official source has the full schedule. Mathproven is not affiliated with any agency whose fees are cited here.",
+  memberNoun: STATE_NOUN,
+  memberHelp: STATES_HELP,
+  members: NP_REGISTRATION_FEES.members,
+  table: NP_REGISTRATION_FEES,
+  rows: NP_REGISTRATION_FEES.rows,
+  notCovered: NP_REGISTRATION_FEES.notCovered,
+  check: once(() => checkNpFeeTable(NP_REGISTRATION_FEES)),
+  codeOf: (r) => r.code,
+  sources: (r) => [{ citation: r.citation, sourceUrl: r.sourceUrl, checkedOn: r.checkedOn }],
+  rowText: (r) => joinText([
+    `Status: ${NP_FEE_STATUS_WORDS[r.status]}`,
+    r.status === "fee" && `First registration: ${npFirstWords(r)}`,
+    r.status === "fee" && `Renewal: ${npFilingWords(r.renewal)}`,
+    `Fees (our words): ${r.feeText}`,
+    r.otherFees && `Other fees named (not counted): ${r.otherFees}`,
+    r.notes && `Notes (our summary): ${r.notes}`
+  ]),
+  dateRule: AS_READ_RULE,
+  pick(code, date) {
+    return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+  }
+}))();
+var AGENT_TABLES = [auditThresholds, renewalDates, registrationFees];
 function tablePageUrl(t, ref) {
   return `${SITE}/${t.page}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 }
@@ -1028,6 +1435,11 @@ var EXAMPLES = {
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
   ],
+  "charity-registration-fees-by-state": [
+    { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
+    { label: "Michigan registers charities with no fee", args: { member: "MI", date: "2026-12-01" }, verified: true, contains: ["Status: No fee"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-01" }, verified: true, contains: ["not covered"] }
+  ],
   "charity-registration-renewal-dates-by-state": [
     { label: "Pennsylvania's rule, from the page's worked example", args: { member: "PA", date: "2026-11-25" }, verified: true, contains: ["Status: Counted", "Renewal rule (our words):", "Extension:"] },
     { label: "Georgia is not covered: not read for this table", args: { member: "GA" }, verified: true, contains: ["not covered"] }
@@ -1100,6 +1512,12 @@ var EXAMPLES = {
     { label: "Michigan is not covered: not read", args: { member: "MI", date: "2026-12-15" }, verified: true, contains: ["not covered"] },
     { label: "A policy date before every window the table holds is not covered", args: { member: "NY", date: "2022-06-01" }, verified: true, contains: ["not covered", "a fee for that date was not read"] }
   ],
+  "surplus-lines-tax-filing-due-dates": [
+    { label: "The page's worked example: Florida, counting from December 1, 2026", args: { member: "FL", date: "2026-12-01" }, verified: true, contains: ["How often: Quarterly", "the next due date is 2027-02-14, a Sunday, for business of October to December 2026", "https://"] },
+    { label: "Nebraska, due the day counted from", args: { member: "NE", date: "2026-12-01" }, verified: true, contains: ["the next due date is 2026-12-01"] },
+    { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
+    { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
+  ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
     { label: "A date before the row was read: the earlier rule is not covered", args: { member: "PA", date: "2024-06-30" }, verified: true, contains: ["not covered here"] }
@@ -1154,6 +1572,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...NONPROFITS, ...lookupEntries()];
-var names = ["donor_retention_rate", "year_end_giving_statements", "gift_acknowledgment_checklist", "donor_deduplication", "donor_upgrades_downgrades", "donation_gift_log_template", "giving_by_fund_and_month", "lybunt_sybunt_report", "quid_pro_quo_payment_split", "charity_audit_thresholds_by_state", "charity_registration_renewal_dates_by_state"];
+var names = ["donor_retention_rate", "year_end_giving_statements", "gift_acknowledgment_checklist", "donor_deduplication", "donor_upgrades_downgrades", "donation_gift_log_template", "giving_by_fund_and_month", "lybunt_sybunt_report", "quid_pro_quo_payment_split", "charity_audit_thresholds_by_state", "charity_registration_renewal_dates_by_state", "charity_registration_fees_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.4", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.5", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

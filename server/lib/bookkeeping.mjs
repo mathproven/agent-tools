@@ -1,7 +1,17 @@
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  BK_CARD_REC_DEFAULT_WINDOW,
+  BK_CARD_REC_LEDGER_LABELS,
+  BK_CARD_REC_MAX_WINDOW,
+  BK_CARD_REC_STATEMENT_LABELS,
+  bkCardRec,
+  bkCardRecGuessColumns,
+  bkCardRecItemLabel,
+  bkCardRecTables
+} from "./cardRec.mjs";
 import {
   DORMANCY_TABLE,
   dormancyPeriodEnd,
@@ -11,22 +21,24 @@ import {
 import {
   BK_BANK_REC_LINE_KEYS,
   BK_BANK_REC_LINE_LABELS,
-  BK_DUP_MAX_DAYS,
   BK_REC_DIFF_BOOK_LABELS,
   BK_REC_DIFF_OLD_DAYS,
   bkBankRec,
   bkBankRecTables,
-  bkDuplicateGroupsTable,
-  bkDuplicateRowsTable,
-  bkDuplicateTotalsTable,
-  bkFindDuplicates,
   bkFindRecDifference,
-  bkLeftOutRows,
-  bkMergeStatements,
   bkRecDiffFileChecks,
   bkRecDiffGuessColumns,
   bkRecDiffTables
 } from "./recDifference.mjs";
+import {
+  BK_DUP_MAX_DAYS,
+  bkDuplicateGroupsTable,
+  bkDuplicateRowsTable,
+  bkDuplicateTotalsTable,
+  bkFindDuplicates,
+  bkLeftOutRows,
+  bkMergeStatements
+} from "./duplicates.mjs";
 import {
   BK_ROLE_LABELS,
   BK_STATEMENT_ROLES,
@@ -2702,6 +2714,165 @@ var reconciliationDifference = {
     }
   ]
 };
+var CARD_ROLES = ["date", "description", "amount", "charges", "payments", "balance"];
+var CARD_PART = { date: "date", description: "description", amount: "amount", charges: "debit", payments: "credit", balance: "balance" };
+function cardFile(labels, which) {
+  return {
+    columns: {
+      roles: CARD_ROLES,
+      labels: Object.fromEntries(CARD_ROLES.map((r) => [r, labels[CARD_PART[r]]])),
+      required: ["date"],
+      guess: (rows, at) => {
+        const g = bkCardRecGuessColumns(which, rows, at);
+        return { headerRow: g.headerRow, columns: Object.fromEntries(CARD_ROLES.map((r) => [r, g.columns[CARD_PART[r]]])) };
+      }
+    },
+    toStatement: CARD_PART
+  };
+}
+var CARD_STATEMENT_FILE = cardFile(BK_CARD_REC_STATEMENT_LABELS, "statement");
+var CARD_LEDGER_FILE = cardFile(BK_CARD_REC_LEDGER_LABELS, "ledger");
+var CARD_FILE_DESCRIPTION = "A .csv or .xlsx file (a path, or the CSV text itself) with a header row, then one row per transaction: a date, and either one signed amount column (charges positive) or a charges column and a payments column; a description is read when present. Rows already in a file, not a PDF or a scan.";
+function readCardFile(file, which, values) {
+  const dateOrder = dateOrderOf(values[`${which}DateOrder`] ?? values.dateOrder);
+  const flip = values[`${which}FlipSigns`] === true;
+  const override = values[`${which}Columns`];
+  const mapping = rowFileMapping(file, which === "ledger" ? CARD_LEDGER_FILE : CARD_STATEMENT_FILE, override, which === "ledger" ? "Ledger rows" : "Statement rows", `${which}Columns`, dateOrder, flip);
+  const read = bkReadStatementRows(file.rows, mapping, "card");
+  return { rows: read.transactions.map((t) => ({ rowNumber: t.rowNumber, date: t.date, description: t.description, amount: t.amount })), problems: read.problems, leftOut: bkLeftOutRows(file.rows, mapping.headerRow, read) };
+}
+var CARRIED_SYNONYMS = {
+  side: ["side", "where", "ledger or statement"],
+  date: ["date"],
+  description: ["description", "memo", "note", "details"],
+  amount: ["amount"]
+};
+var CARRIED_SIDES = /* @__PURE__ */ new Map([["ledger", "ledger"], ["book", "ledger"], ["books", "ledger"], ["statement", "statement"], ["card", "statement"]]);
+function readCarried(file, order) {
+  if (!file) return { items: [], problems: [], leftOut: [], checks: [] };
+  const mapping = listMapping(file, "carried items", ["side", "date", "description", "amount"], CARRIED_SYNONYMS, ["side", "date", "amount"], "Side, Date, Description, Amount");
+  return readList2(file, mapping, { what: "carried items", id: "carried", prefix: true, amount: "amount", date: "date" }, (cell, fail) => {
+    const side = CARRIED_SIDES.get(cell("side").toLowerCase());
+    if (cell("side") === "") fail("no side (Ledger or Statement)");
+    else if (!side) fail(`the side "${cell("side")}" is not Ledger or Statement`);
+    if (cell("date") === "") fail("no date");
+    const date = listDate(cell("date"), order, fail);
+    let amount = 0;
+    try {
+      amount = bkMoneyCell(cell("amount"), "card") ?? 0;
+    } catch {
+      fail(`the amount "${cell("amount")}" could not be read`);
+    }
+    return { side: side ?? "ledger", date, description: cell("description"), amount };
+  });
+}
+function cardFileChecks(which, problems, leftOut) {
+  return bkRecDiffFileChecks(which === "ledger" ? "book" : "statement", problems, leftOut).map((c) => ({ ...c, id: c.id.replace(/^book-/, "ledger-"), label: c.label.replace(/the (book|statement) rows file/, `the ${which} rows file`) }));
+}
+var cardReconciliation = {
+  name: "credit_card_reconciliation",
+  page: "bookkeeping/credit-card-reconciliation",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Reconcile a credit card statement with the card account in the ledger",
+  description: `Pairs each row of a business credit card statement with a row of the card account in the ledger: the same amount, dated no more than a window of days apart (${BK_CARD_REC_DEFAULT_WINDOW} unless given, up to ${BK_CARD_REC_MAX_WINDOW}), closest dates first. Charges raise the balance owed on both sides. Items unpaired at the last reconciliation can be carried in. It lists the statement items not in the ledger and the ledger items not on the statement, and ties the adjusted statement and adjusted ledger balances to the cent, the difference worked out again from the opening balances; each side must roll from its opening to its closing balance. Use it when someone asks to reconcile a business card statement with the books, or why the card account does not match the statement. Not for bank accounts, or for deciding which entry belongs in the books.`,
+  question: "Can you reconcile our business credit card statement for October with the card account in our ledger? Here are both exports and the balances.",
+  inputs: [
+    { name: "statementOpening", kind: "amount", label: "Statement previous balance", description: "The previous (opening) balance on the card statement. A balance owed is positive, a credit balance negative.", required: true },
+    { name: "statementClosing", kind: "amount", label: "Statement new balance", description: "The new (closing) balance on the card statement.", required: true },
+    { name: "ledgerOpening", kind: "amount", label: "Ledger opening balance", description: "The balance of the card account in the ledger at the start of the period (a balance owed positive).", required: true },
+    { name: "ledgerClosing", kind: "amount", label: "Ledger closing balance", description: "The balance of the card account in the ledger on the statement closing date.", required: true },
+    { name: "statementDate", kind: "date", label: "Statement closing date", description: "Optional. Rows dated after it are pointed out with a warning.", required: false },
+    { name: "windowDays", kind: "number", label: "Days allowed between the two dates", description: `Optional. A whole number from 0 to ${BK_CARD_REC_MAX_WINDOW}. Default ${BK_CARD_REC_DEFAULT_WINDOW}.`, required: false },
+    { name: "statementRows", kind: "file", label: "Card statement rows", description: `The card issuer's export for the statement period. ${CARD_FILE_DESCRIPTION}`, required: true },
+    { name: "ledgerRows", kind: "file", label: "Ledger rows of the card account", description: `The card account's rows from the books for the same period. ${CARD_FILE_DESCRIPTION} In a ledger export of the card account a column headed Credit is charges and one headed Debit is payments.`, required: true },
+    {
+      name: "carried",
+      kind: "file",
+      label: "Items carried from the last reconciliation",
+      description: "Optional. Items unpaired at the last reconciliation: a file or CSV text with the columns Side, Date, Amount and, when wanted, Description. Side is Ledger for an item in the books not yet on a statement (a payment recorded before the last closing date), Statement for a charge on the last statement not yet in the books. Amounts are signed, charges positive.",
+      required: false
+    },
+    rowColumnsInput("Statement rows", CARD_STATEMENT_FILE, "statementColumns"),
+    rowColumnsInput("Ledger rows", CARD_LEDGER_FILE, "ledgerColumns"),
+    dateOrderInput("dateOrder", "a date in the files and the carried items (unless each file is given its own)"),
+    dateOrderInput("statementDateOrder", "a date in the statement rows"),
+    { ...flipSignsInput("statementFlipSigns"), label: "Charges written as negative", description: "Optional. true when the single amount column of the statement rows writes charges as negative numbers: its signs are turned round. A cell ending CR or DR keeps its own meaning. Default false." },
+    dateOrderInput("ledgerDateOrder", "a date in the ledger rows"),
+    { ...flipSignsInput("ledgerFlipSigns"), label: "Charges written as negative", description: "Optional. true when the single amount column of the ledger rows writes charges as negative numbers: its signs are turned round. Default false." }
+  ],
+  limits: "site",
+  notAdvice: "Mathproven says what the numbers show: a pair is two rows of the same amount dated close together, and it makes no statement about which entry belongs in the books.",
+  run({ files, values }) {
+    const stmt = readCardFile(oneFile(files, "statementRows"), "statement", values);
+    const ledger = readCardFile(oneFile(files, "ledgerRows"), "ledger", values);
+    const carried = readCarried(files.carried?.[0], dateOrderOf(values.dateOrder));
+    const windowDays = wholeNumber(values.windowDays, "windowDays", "days allowed between the two dates", BK_CARD_REC_DEFAULT_WINDOW);
+    if (windowDays > BK_CARD_REC_MAX_WINDOW) throw new AgentInputError(`"windowDays" must be a whole number from 0 to ${BK_CARD_REC_MAX_WINDOW}.`);
+    const input = {
+      statementDate: values.statementDate ?? "",
+      statementOpening: values.statementOpening,
+      statementClosing: values.statementClosing,
+      ledgerOpening: values.ledgerOpening,
+      ledgerClosing: values.ledgerClosing,
+      statementRows: stmt.rows,
+      ledgerRows: ledger.rows,
+      carried: carried.items,
+      windowDays
+    };
+    const r = bkCardRec(input);
+    const t = bkCardRecTables(input, r);
+    const verified = r.checks.every((c) => c.passed || c.severity !== "error") && [stmt, ledger].every((f) => f.problems.length === 0) && carried.problems.length === 0;
+    const state = !verified ? `not verified (an error-level check failed): adjusted statement ${formatUSD(r.adjustedStatement)}, adjusted ledger ${formatUSD(r.adjustedLedger)}` : r.difference === 0 ? `both are ${formatUSD(r.adjustedStatement)}: the card reconciles` : `adjusted statement ${formatUSD(r.adjustedStatement)}, adjusted ledger ${formatUSD(r.adjustedLedger)}: they differ by ${formatUSD(r.difference)}`;
+    const first = r.nearMisses[0];
+    const near = first ? ` ${plural(r.nearMisses.length, "unpaired row has", "unpaired rows have")} a partner of the same amount further apart than ${windowDays} days (first: statement ${bkCardRecItemLabel(input, "statement", first.statement)} and ledger ${bkCardRecItemLabel(input, "ledger", first.ledger)}).` : "";
+    return {
+      summary: `Adjusted statement balance and adjusted ledger balance: ${state}. ${plural(r.pairs.length, "pair", "pairs")} matched within ${plural(windowDays, "day", "days")}; ${plural(r.statementOnly.length, "statement item", "statement items")} not in the ledger (${formatUSD(r.statementOnlyTotal)}) and ${plural(r.ledgerOnly.length, "ledger item", "ledger items")} not on the statement (${formatUSD(r.ledgerOnlyTotal)}).${near} Read: ${plural(stmt.rows.length, "statement row", "statement rows")}, ${plural(ledger.rows.length, "ledger row", "ledger rows")}, ${plural(carried.items.length, "carried item", "carried items")}.`,
+      tables: [
+        { name: "Reconciliation", rows: t.reconciliation },
+        { name: "On the statement, not in the ledger", rows: t.statementOnly },
+        { name: "In the ledger, not on the statement", rows: t.ledgerOnly },
+        { name: "Paired", rows: t.paired }
+      ],
+      checks: [
+        ...r.checks,
+        ...cardFileChecks("statement", stmt.problems, stmt.leftOut),
+        ...cardFileChecks("ledger", ledger.problems, ledger.leftOut),
+        ...files.carried?.[0] ? [...sheetRowChecks(carried.problems, carried.leftOut), ...carried.checks] : []
+      ]
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: Example Design Studio's card, statement closing October 31, 2026, with the September payment carried",
+      args: {
+        statementOpening: "1,245.30",
+        statementClosing: "736.74",
+        ledgerOpening: "0.00",
+        ledgerClosing: "491.74",
+        statementDate: "2026-10-31",
+        statementRows: "agents-fixture:bookkeeping/card-rec-statement-rows.csv",
+        ledgerRows: "agents-fixture:bookkeeping/card-rec-ledger-rows.csv",
+        carried: "Side,Date,Description,Amount\nLedger,09/29/2026,Payment to card,-1245.30"
+      },
+      verified: true,
+      contains: ["both are $586.74: the card reconciles", "6 pairs matched within 5 days", "1 statement item not in the ledger ($95.00)", "2 ledger items not on the statement (-$150.00)", "| Annual card fee | 95.00 |", "| Payment to card | -500.00 |", "| Adjusted ledger balance | 586.74 |"]
+    },
+    {
+      label: "A ledger row whose amount cannot be read is not verified",
+      args: {
+        statementOpening: "0",
+        statementClosing: "86.40",
+        ledgerOpening: "0",
+        ledgerClosing: "86.40",
+        statementRows: "Posted Date,Description,Debit,Credit\n10/05/2026,Example Office Supply,86.40,\n",
+        ledgerRows: "Date,Description,Debit,Credit\n10/04/2026,Office supplies,,86.4O\n"
+      },
+      verified: false,
+      failedCheck: "ledger-rows-read"
+    }
+  ]
+};
 var ESCHEAT_COLUMNS = { roles: BK_ESCHEAT_ROLES, labels: BK_ESCHEAT_LABELS, required: BK_ESCHEAT_REQUIRED, guess: (rows, at) => bkEscheatGuessColumns(rows, at) };
 var escheatList = {
   name: "uncashed_check_escheat_list",
@@ -2775,6 +2946,7 @@ var BOOKKEEPING = [
   bankReconciliation,
   bankReconciliationTemplate,
   reconciliationDifference,
+  cardReconciliation,
   duplicateTransactions,
   statementToExcel,
   statementToOfx,

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -27,6 +27,16 @@ import {
 import {
   computeExpenseStop
 } from "./expenseStop.mjs";
+import {
+  CAM_CAP_TYPES,
+  CAM_CAP_TYPE_LABELS,
+  camCapIsCumulative,
+  computeCamCap
+} from "./camCap.mjs";
+import {
+  computeSecurityDeposit,
+  parseCivilDate
+} from "./securityDeposit.mjs";
 import {
   CheckList,
   applyRate,
@@ -326,283 +336,6 @@ function computeOwnerStatement(input) {
   }
   checks.that("no-overdraw", "Closing balance is not negative", closingBalance >= 0, "The owner was paid more than the property had available");
   return { input, totalIncome, totalExpenses, feeBase, managementFee, totalDistributions, closingBalance, checks: checks.all };
-}
-
-// packages/core/src/property/calendarDays.ts
-var ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
-function isLeapYear(year) {
-  return year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
-}
-function daysInMonth(year, month) {
-  if (month === 2) return isLeapYear(year) ? 29 : 28;
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
-function parseCivilDate(iso, label = "date") {
-  const m = ISO.exec(typeof iso === "string" ? iso.trim() : "");
-  if (!m) throw new Error(`The ${label} must be a date written as YYYY-MM-DD.`);
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (year < 1900 || year > 2200) throw new Error(`The ${label} has a year outside 1900 to 2200.`);
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    throw new Error(`The ${label} "${iso}" is not a real calendar date.`);
-  }
-  return { year, month, day };
-}
-function formatCivilDate(d2) {
-  return `${String(d2.year).padStart(4, "0")}-${String(d2.month).padStart(2, "0")}-${String(d2.day).padStart(2, "0")}`;
-}
-function civilDayNumber(d2) {
-  const y = d2.month <= 2 ? d2.year - 1 : d2.year;
-  const era = Math.floor(y / 400);
-  const yearOfEra = y - era * 400;
-  const dayOfYear = Math.floor((153 * (d2.month + (d2.month > 2 ? -3 : 9)) + 2) / 5) + d2.day - 1;
-  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
-  return era * 146097 + dayOfEra - 719468;
-}
-function calendarDaysBetween(fromIso, toIso) {
-  return civilDayNumber(parseCivilDate(toIso, "end date")) - civilDayNumber(parseCivilDate(fromIso, "start date"));
-}
-function anniversary(iso, years) {
-  if (!Number.isSafeInteger(years) || years < 0) throw new Error("Years must be a whole number, zero or more.");
-  const d2 = parseCivilDate(iso);
-  const year = d2.year + years;
-  return formatCivilDate({ year, month: d2.month, day: Math.min(d2.day, daysInMonth(year, d2.month)) });
-}
-
-// packages/core/src/property/securityDeposit.ts
-var DEPOSIT_DAY_COUNT = "actual days / 365";
-var YEAR_DAYS = 365n;
-var BP = 10000n;
-var MAX_DEPOSIT_RATE_BP = 1e4;
-function roundDiv(numerator, denominator) {
-  const q = numerator / denominator;
-  return 2n * (numerator % denominator) >= denominator ? q + 1n : q;
-}
-function toCents(value, label) {
-  if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < -BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`The ${label} is too large to calculate.`);
-  return assertCents(Number(value), label);
-}
-function simpleInterestCents(principal, rateBp, days) {
-  return toCents(roundDiv(BigInt(principal) * BigInt(rateBp) * BigInt(days), YEAR_DAYS * BP), "interest");
-}
-function simpleInterestCentsSecondPath(principal, rateBp, days, yearDays = 365) {
-  const year = BigInt(yearDays);
-  const yearProduct = BigInt(principal) * BigInt(rateBp);
-  const yearWholeCents = yearProduct / BP;
-  const yearRemainder = yearProduct % BP;
-  const d2 = BigInt(days);
-  const spread = yearWholeCents * d2;
-  const wholeCents = spread / year;
-  const carried = spread % year * BP + yearRemainder * d2;
-  return toCents(wholeCents + roundDiv(carried, year * BP), "interest");
-}
-function daysByCalendarWalk(fromIso, toIso) {
-  const a = parseCivilDate(fromIso);
-  const b = parseCivilDate(toIso);
-  const dayOfYear = (y, m, d2) => {
-    let n = d2;
-    for (let month = 1; month < m; month++) n += daysInMonth(y, month);
-    return n;
-  };
-  let total = dayOfYear(b.year, b.month, b.day) - dayOfYear(a.year, a.month, a.day);
-  for (let y = a.year; y < b.year; y++) total += isLeapYear(y) ? 366 : 365;
-  for (let y = b.year; y < a.year; y++) total -= isLeapYear(y) ? 366 : 365;
-  return total;
-}
-function accrueSimple(principal, rateBp, from, to, days) {
-  const interest = simpleInterestCents(principal, rateBp, days);
-  const wholeBlocks = Math.floor(days / 365);
-  return {
-    interest,
-    fullYears: wholeBlocks,
-    remainingDays: days - wholeBlocks * 365,
-    periods: days > 0 ? [{ label: `Simple interest, ${days} days`, from, to, days, base: principal, interest }] : []
-  };
-}
-var OVERPAID = "An interest payment is larger than the deposit balance on its date. Check the payment amounts and dates.";
-function accrueCompound(principal, rateBp, from, to, paid) {
-  const rate = BigInt(rateBp);
-  const dated = paid.filter((p) => p.date !== "" && p.date >= from && p.date < to).sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
-  let balance = BigInt(principal);
-  let nextPayment = 0;
-  let total = 0n;
-  const periods = [];
-  const span = (label, start2, end, yearDays) => {
-    let cursor = start2;
-    let earned = 0n;
-    const parts = [];
-    for (; ; ) {
-      while (nextPayment < dated.length && dated[nextPayment].date <= cursor) {
-        balance -= BigInt(dated[nextPayment].amount);
-        nextPayment++;
-        if (balance < 0n) throw new Error(OVERPAID);
-      }
-      const cut = nextPayment < dated.length && dated[nextPayment].date < end ? dated[nextPayment].date : end;
-      const days = calendarDaysBetween(cursor, cut);
-      const interest = roundDiv(balance * rate * BigInt(days), yearDays * BP);
-      if (days > 0) parts.push({ label, from: cursor, to: cut, days, base: toCents(balance, "balance"), interest: toCents(interest, "interest") });
-      earned += interest;
-      cursor = cut;
-      if (cursor >= end) break;
-    }
-    parts.forEach((part, i) => periods.push(parts.length > 1 ? { ...part, label: `${label}, part ${i + 1}` } : part));
-    return earned;
-  };
-  let years = 0;
-  let start = from;
-  for (; ; ) {
-    const next = anniversary(from, years + 1);
-    if (next > to) break;
-    const interest = span(`Year ${years + 1}`, start, next, BigInt(calendarDaysBetween(start, next)));
-    balance += interest;
-    total += interest;
-    start = next;
-    years++;
-  }
-  const remainingDays = calendarDaysBetween(start, to);
-  total += span(`Final ${remainingDays} days`, start, to, YEAR_DAYS);
-  return { interest: toCents(total, "interest"), fullYears: years, remainingDays, periods };
-}
-function compoundSecondPath(principal, rateBp, from, to, paid) {
-  const a = parseCivilDate(from);
-  const b = parseCivilDate(to);
-  let years = b.year - a.year;
-  const anniversaryDay = Math.min(a.day, daysInMonth(b.year, a.month));
-  if (b.month < a.month || b.month === a.month && b.day < anniversaryDay) years--;
-  if (years < 0) years = 0;
-  const firstDay = civilDayNumber(a);
-  const lastDay = civilDayNumber(b);
-  const bounds = [firstDay];
-  for (let i = 1; i <= years; i++) bounds.push(civilDayNumber({ year: a.year + i, month: a.month, day: Math.min(a.day, daysInMonth(a.year + i, a.month)) }));
-  bounds.push(lastDay);
-  const events = paid.filter((x) => x.date !== "").map((x) => ({ day: civilDayNumber(parseCivilDate(x.date)), amount: x.amount })).filter((e2) => e2.day >= firstDay && e2.day < lastDay).sort((x, y) => x.day - y.day);
-  let balance = principal;
-  let total = 0;
-  let e = 0;
-  for (let k = 0; k <= years; k++) {
-    const spanStart = bounds[k];
-    const spanEnd = bounds[k + 1];
-    const yearDays = k < years ? spanEnd - spanStart : 365;
-    let cursor = spanStart;
-    let earned = 0;
-    for (; ; ) {
-      while (e < events.length && events[e].day <= cursor) {
-        balance = assertCents(balance - events[e].amount, "balance");
-        e++;
-        if (balance < 0) throw new Error(OVERPAID);
-      }
-      const cut = e < events.length && events[e].day < spanEnd ? events[e].day : spanEnd;
-      earned = assertCents(earned + simpleInterestCentsSecondPath(balance, rateBp, cut - cursor, yearDays), "interest");
-      cursor = cut;
-      if (cursor >= spanEnd) break;
-    }
-    total = assertCents(total + earned, "interest");
-    if (k < years) balance = assertCents(balance + earned, "balance");
-  }
-  return { interest: total, fullYears: years };
-}
-function validateDepositInput(input) {
-  assertCents(input.deposit, "deposit");
-  if (input.deposit <= 0) throw new Error("Enter the deposit amount as a number above zero.");
-  if (!Number.isSafeInteger(input.rateBp) || input.rateBp < 0 || input.rateBp > MAX_DEPOSIT_RATE_BP) {
-    throw new Error("The annual interest rate must be between 0% and 100%, with at most two decimal places.");
-  }
-  if (input.method !== "simple" && input.method !== "compound-annual") throw new Error("Choose simple interest or interest compounded annually.");
-  parseCivilDate(input.receivedOn, "date received");
-  parseCivilDate(input.moveOutOn, "move-out date");
-  for (const p of input.interestPaid ?? []) {
-    assertCents(p.amount, "interest already paid");
-    if (p.date) parseCivilDate(p.date, "interest payment date");
-  }
-  for (const d2 of input.deductions) assertCents(d2.amount, `deduction "${d2.description}"`);
-  if (input.statedInterest !== void 0) assertCents(input.statedInterest, "stated interest");
-  if (input.statedBalance !== void 0) assertCents(input.statedBalance, "stated balance");
-}
-function computeSecurityDeposit(input) {
-  validateDepositInput(input);
-  const paid = input.interestPaid ?? [];
-  const rawDays = calendarDaysBetween(input.receivedOn, input.moveOutOn);
-  const ordered = rawDays > 0;
-  const days = ordered ? rawDays : 0;
-  const to = ordered ? input.moveOutOn : input.receivedOn;
-  const accrual = input.method === "simple" ? accrueSimple(input.deposit, input.rateBp, input.receivedOn, to, days) : accrueCompound(input.deposit, input.rateBp, input.receivedOn, to, paid);
-  const interestEarned = accrual.interest;
-  const interestPaid = sum(paid.map((p) => p.amount));
-  const deductionsTotal = sum(input.deductions.map((d2) => d2.amount));
-  const balance = assertCents(input.deposit + interestEarned - interestPaid - deductionsTotal, "balance");
-  const refund = balance > 0 ? balance : 0;
-  const tenantOwes = balance < 0 ? -balance : 0;
-  const result = { input, days, fullYears: accrual.fullYears, remainingDays: accrual.remainingDays, periods: accrual.periods, interestEarned, interestPaid, deductionsTotal, balance, refund, tenantOwes };
-  return { ...result, checks: verifySecurityDeposit(result) };
-}
-function verifySecurityDeposit(r) {
-  const input = r.input;
-  validateDepositInput(input);
-  const paid = input.interestPaid ?? [];
-  const walked = daysByCalendarWalk(input.receivedOn, input.moveOutOn);
-  const ordered = walked > 0;
-  const days = ordered ? walked : 0;
-  const to = ordered ? input.moveOutOn : input.receivedOn;
-  const second = input.method === "simple" ? { interest: simpleInterestCentsSecondPath(input.deposit, input.rateBp, days), fullYears: null } : compoundSecondPath(input.deposit, input.rateBp, input.receivedOn, to, paid);
-  const checks = new CheckList();
-  checks.that("dates-order", "Move-out date is after the date the deposit was received", ordered, `Received ${input.receivedOn}, move-out ${input.moveOutOn}; no interest is figured until the dates are in order`);
-  checks.equal("days-recounted", `Days held, counted two ways (${DEPOSIT_DAY_COUNT})`, r.days, days);
-  checks.equal("periods-cover-days", "Interest periods cover every day held, with no gap or overlap", r.days, r.periods.reduce((a, p) => a + p.days, 0));
-  const interestOk = checks.cents(
-    "interest-recomputed",
-    input.method === "simple" ? "Interest recomputed in a different order of operations matches" : "Compound interest recomputed by a second, independent pass matches",
-    r.interestEarned,
-    second.interest
-  );
-  if (!interestOk) {
-    checks.that("interest-difference", "The two interest calculations agree", false, "The first figure (the single-division or year-by-year pass) is the one shown; a difference means the result cannot be relied on");
-  }
-  if (second.fullYears !== null) checks.equal("years-recounted", "Anniversaries counted two ways", r.fullYears, second.fullYears);
-  checks.cents("periods-total", "Interest by period adds up to interest earned", r.interestEarned, sum(r.periods.map((p) => p.interest)));
-  const negativeDeductions = input.deductions.filter((d2) => d2.amount < 0);
-  checks.that("no-negative-deductions", "No deduction is negative", negativeDeductions.length === 0, `${negativeDeductions.length} deduction(s) below zero: ${negativeDeductions.map((d2) => d2.description || "unnamed").join(", ")}`);
-  const negativePaid = paid.filter((p) => p.amount < 0);
-  checks.that("no-negative-interest-paid", "No interest payment is negative", negativePaid.length === 0, `${negativePaid.length} interest payment(s) below zero`);
-  let pass = BigInt(input.deposit) + BigInt(second.interest);
-  let deductions = 0n;
-  let paidOut = 0n;
-  for (let i = input.deductions.length - 1; i >= 0; i--) deductions += BigInt(input.deductions[i].amount);
-  for (let i = paid.length - 1; i >= 0; i--) paidOut += BigInt(paid[i].amount);
-  pass -= deductions + paidOut;
-  const balanceLabel = "Deposit + interest earned - interest already paid - deductions = balance (second pass)";
-  if (BigInt(r.deductionsTotal) !== deductions || BigInt(r.interestPaid) !== paidOut) {
-    checks.that("balance", balanceLabel, false, `The totals shown (interest already paid ${formatUSD(r.interestPaid)}, deductions ${formatUSD(r.deductionsTotal)}) do not match their lines`);
-  } else {
-    checks.cents("balance", balanceLabel, r.balance, toCents(pass, "balance"));
-  }
-  const split = r.refund >= 0 && r.tenantOwes >= 0 && (r.refund === 0 || r.tenantOwes === 0);
-  if (split) checks.cents("refund-or-owed", "Amount to return minus balance the tenant owes equals the balance", r.balance, r.refund - r.tenantOwes);
-  else checks.that("refund-or-owed", "Amount to return minus balance the tenant owes equals the balance", false, "Only one of the two can be above zero, and neither can be negative");
-  if (input.statedInterest !== void 0) checks.cents("stated-interest", "Interest on the existing statement matches the calculated interest", r.interestEarned, input.statedInterest);
-  if (input.statedBalance !== void 0) checks.cents("stated-balance", "Balance on the existing statement matches the calculated balance", r.balance, input.statedBalance);
-  const compound = input.method === "compound-annual";
-  const outside = paid.filter((p) => p.date && (p.date < input.receivedOn || p.date > input.moveOutOn));
-  checks.that(
-    "interest-paid-dates",
-    "Interest payments are dated within the tenancy",
-    outside.length === 0,
-    `${outside.length} payment(s) dated outside ${input.receivedOn} to ${input.moveOutOn}${compound ? "; they were not taken out of the compounding balance" : ""}`,
-    "warning"
-  );
-  if (compound) {
-    const undated = paid.filter((p) => !p.date && p.amount !== 0);
-    checks.that(
-      "interest-paid-undated",
-      "Every interest payment has a date, so it can be taken out of the compounding balance from that date",
-      undated.length === 0,
-      `${undated.length} payment(s) have no date and were not taken out of the compounding balance, so the interest shown is higher than it would be with the dates entered`,
-      "warning"
-    );
-  }
-  checks.that("interest-paid-within-earned", "Interest already paid does not exceed interest earned", r.interestPaid <= r.interestEarned, `Paid ${formatUSD(r.interestPaid)} against ${formatUSD(r.interestEarned)} earned`, "warning");
-  checks.that("refund-not-negative", "Deductions do not exceed the deposit plus unpaid interest", r.balance >= 0, `The tenant owes ${formatUSD(r.tenantOwes)}`, "warning");
-  return checks.all;
 }
 
 // node_modules/fflate/esm/browser.js
@@ -3456,13 +3189,108 @@ var ownerTemplate = {
     }
   ]
 };
-var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
+var camCap = {
+  name: "cam_cap_controllable_expenses",
+  page: `${SECTION}/cam-cap-calculator`,
+  section: SECTION,
+  kind: "tool",
+  title: "CAM cap: each year’s cap on controllable expenses under the four cap types",
+  description: "Works out each year’s cap on controllable CAM expenses from a base year and an allowed increase, under the cap type a lease names: cumulative or non-cumulative (measured from the base year, or from the prior year’s billed amount), compounding or non-compounding. For each year: the cap, the controllable expenses billed under it, the excess not billed, the room left (carried or lost), room carried from earlier years and used, uncontrollable expenses passed through uncapped, the recoverable amount and an optional tenant share; and the same years under all four types side by side. Each cap is checked against the exact figure it rounds from, and the totals two ways. Use it when someone asks what a CAM or operating expense cap allows each year, whether a cap is cumulative or compounding, or how much a cap kept out. Not for gross-ups, base years or expense stops, and not for deciding what a lease’s cap wording means.",
+  question: "Our lease caps controllable CAM at 5% a year, cumulative and compounding, from a 2022 base of $100,000. What could be billed each year since?",
+  inputs: [
+    { name: "baseYear", kind: "year", label: "Base year", description: "The base year the cap starts from, such as 2022. The years given after it are numbered from the next year.", required: true },
+    { name: "baseControllable", kind: "amount", label: "Base-year controllable expenses", description: "The base year’s controllable expenses, zero or more.", required: true },
+    { name: "increasePercent", kind: "number", label: "Allowed increase a year, percent", description: "The cap’s allowed increase a year as a percent, such as 5 or 3.5.", required: true },
+    { name: "capType", kind: "choice", label: "Cap type", description: "cumulative-compounding, cumulative-simple (non-compounding), noncumulative-compounding, or noncumulative-simple (non-compounding).", required: true, choices: CAM_CAP_TYPES },
+    { name: "controllable", kind: "amounts", label: "Controllable expenses by year", description: 'Each year’s controllable expenses before the cap, in order from the year after the base year, like ["98,000.00", "112,000.00"]. At most 30.', required: true },
+    { name: "uncontrollable", kind: "amounts", label: "Uncontrollable expenses by year", description: "Optional. Each year’s uncontrollable expenses (passed through uncapped), one for each controllable figure; zero when not given.", required: false },
+    { name: "tenantSharePercent", kind: "number", label: "Tenant share percent", description: "Optional. A tenant’s pro rata share as a percent, such as 12.5, for that tenant’s part of each year’s recoverable amount.", required: false },
+    { name: "property", kind: "text", label: "Property", description: "Optional. The property’s name, for the result’s heading.", required: false }
+  ],
+  limits: "site",
+  notAdvice: "Mathproven calculates from the base year, increase, cap type and expenses given; it does not decide what a lease’s cap covers or which type its wording makes.",
+  run({ values }) {
+    const baseYear = Number(values.baseYear);
+    if (!Number.isSafeInteger(baseYear)) throw new AgentInputError('"baseYear" must be a four-digit year, such as 2022.');
+    const base = cents(values.baseControllable);
+    if (base === void 0) throw new AgentInputError('"baseControllable" is needed.');
+    const type = String(values.capType ?? "");
+    if (!CAM_CAP_TYPES.includes(type)) throw new AgentInputError(`"capType" must be one of ${CAM_CAP_TYPES.join(", ")}.`);
+    const controllable = Array.isArray(values.controllable) ? values.controllable : [];
+    if (controllable.length === 0) throw new AgentInputError('"controllable" needs at least one year’s amount.');
+    const uncontrollable = Array.isArray(values.uncontrollable) ? values.uncontrollable : [];
+    if (uncontrollable.length > 0 && uncontrollable.length !== controllable.length) throw new AgentInputError(`"uncontrollable" has ${uncontrollable.length} amounts for ${controllable.length} years: give one for each year, or none.`);
+    const share = values.tenantSharePercent === void 0 ? void 0 : percentValue(values.tenantSharePercent, "The tenant share", true);
+    const r = computeCamCap({
+      property: text(values.property) ?? "",
+      baseLabel: String(baseYear),
+      baseControllable: base,
+      increaseBp: percentValue(values.increasePercent, "The allowed increase"),
+      type,
+      years: controllable.map((c, i) => ({ label: String(baseYear + i + 1), controllable: c, uncontrollable: uncontrollable[i] ?? 0 })),
+      ...share !== void 0 ? { tenantShareBp: share } : {}
+    });
+    const t = r.totals;
+    const cumulative = camCapIsCumulative(type);
+    const lastYear = r.years[r.years.length - 1];
+    const carried = cumulative ? `; ${formatUSD(t.carriedRoomUsed)} of what is billed is room carried from earlier years` : "";
+    const tenant = t.tenantShare !== null ? `; the tenant’s ${formatPercentBp(share)} share is ${formatUSD(t.tenantShare)}` : "";
+    return {
+      summary: `${CAM_CAP_TYPE_LABELS[type]} cap of ${formatPercentBp(r.input.increaseBp)} a year from ${formatUSD(base)} in ${baseYear}: the ${lastYear.label} cap is ${formatUSD(lastYear.cap)}. Over ${r.years.length} year(s) of ${formatUSD(t.controllable)} controllable expenses, ${formatUSD(t.billedControllable)} can be billed and ${formatUSD(t.excess)} is kept out${carried}. With ${formatUSD(t.uncontrollable)} of uncontrollable expenses passed through, the recoverable total is ${formatUSD(t.recoverable)}${tenant}.`,
+      tables: [
+        {
+          name: "Years",
+          rows: [
+            ["Year", "Controllable", "Cap", "Billed controllable", "Excess not billed", "Unused room", "Carried room used", "Uncontrollable", "Recoverable", "Tenant share"],
+            ...r.years.map((y) => [y.label, d(y.controllable), d(y.cap), d(y.billedControllable), d(y.excess), `${d(y.unusedRoom)}${y.unusedRoom ? cumulative ? " carried" : " lost" : ""}`, d(y.carriedRoomUsed), d(y.uncontrollable), d(y.recoverable), y.tenantShare === null ? "" : d(y.tenantShare)]),
+            ["Total", d(t.controllable), "", d(t.billedControllable), d(t.excess), "", d(t.carriedRoomUsed), d(t.uncontrollable), d(t.recoverable), t.tenantShare === null ? "" : d(t.tenantShare)]
+          ]
+        },
+        {
+          name: "The four cap types compared",
+          rows: [
+            ["Cap type", "Last year’s cap", "Billed controllable, all years", "Excess not billed, all years"],
+            ...r.comparison.map((c) => [`${CAM_CAP_TYPE_LABELS[c.type]}${c.type === type ? " (chosen)" : ""}`, d(c.lastCap), d(c.billedControllable), d(c.excess)])
+          ]
+        }
+      ],
+      checks: r.checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: a 2022 base of $100,000.00, 5% cumulative and compounding, four years, a 12.5% tenant share",
+      args: {
+        baseYear: "2022",
+        baseControllable: "100,000.00",
+        increasePercent: "5",
+        capType: "cumulative-compounding",
+        controllable: ["98,000.00", "112,000.00", "109,000.00", "121,000.00"],
+        uncontrollable: ["60,000.00", "62,000.00", "65,000.00", "66,000.00"],
+        tenantSharePercent: "12.5",
+        property: "Example Plaza"
+      },
+      verified: true,
+      contains: [
+        "the 2026 cap is $121,550.63",
+        "$438,250.00 can be billed and $1,750.00 is kept out",
+        "$13,550.00 of what is billed is room carried from earlier years",
+        "the recoverable total is $691,250.00",
+        "$86,406.25",
+        "| 2024 | 112000.00 | 110250.00 | 110250.00 | 1750.00 | 0.00 | 7000.00 | 62000.00 | 172250.00 | 21531.25 |",
+        "| Cumulative, non-compounding | 120000.00 | 437000.00 | 3000.00 |",
+        "| Non-cumulative, compounding | 113447.25 | 422392.25 | 17607.75 |",
+        "| Non-cumulative, non-compounding | 113000.00 | 422000.00 | 18000.00 |"
+      ]
+    }
+  ]
+};
+var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
 var PROPERTY_MANAGEMENT_NOT_FOR_AGENTS = [];
 
 export {
   writeXlsx,
   readXlsx,
-  parseCivilDate,
   AgentInputError,
   checkValue,
   beginColumnLog,

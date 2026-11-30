@@ -170,3 +170,17 @@ Inputs:
 - `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The date is the policy effective date: it picks the row whose window of effective dates covers it (a fee announced for a later day is its own row and is never used for an earlier date). A date outside every window the table holds for a state is not covered.
 
 Mathproven gives fees only: what each cited page sets. It does not say who pays a fee or what to charge, collect, or file. Mathproven is not affiliated with any stamping office, service office, or state agency whose page is cited here.
+
+## Surplus lines premium tax filing due dates by state (`surplus_lines_tax_filing_due_dates`)
+
+When each state's surplus lines premium tax report and payment is due and how often (monthly, quarterly, twice a year or once a year), as the state's statute, rule or insurance department page dates it, whether a report is filed for a period with no business where the source says, and any other filing it names; with a date given, the next due date and the business it covers. Use it when someone asks when surplus lines (excess and surplus) premium tax is due in a state, or the next filing date. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_tax_filing_due_dates --member '<text>'
+```
+
+Inputs:
+- `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table. For a counted row, the date is also the day the next due date is counted from (that day included).
+
+Mathproven gives dates only, not legal or tax advice. It does not say who has to file in a state, or what. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency or stamping office whose rules are cited here.

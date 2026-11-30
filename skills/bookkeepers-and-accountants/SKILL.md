@@ -1,11 +1,11 @@
 ---
 name: bookkeepers-and-accountants
-description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 6 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
+description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 7 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.4"
+  version: "0.1.5"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -37,6 +37,7 @@ Each tool's inputs and what it checks are in [references/tools.md](references/to
 - `bank_reconciliation_statement`: Bank reconciliation statement: adjusted bank and book balances. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_reconciliation_statement`
 - `bank_reconciliation_template`: Blank bank reconciliation workbook (Excel) to fill in. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_reconciliation_template`
 - `reconciliation_difference_finder`: Find the rows that make a bank reconciliation not balance. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs reconciliation_difference_finder`
+- `credit_card_reconciliation`: Reconcile a credit card statement with the card account in the ledger. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs credit_card_reconciliation --statementOpening '<amount, such as 1,234.56>' --statementClosing '<amount, such as 1,234.56>' --ledgerOpening '<amount, such as 1,234.56>' --ledgerClosing '<amount, such as 1,234.56>' --statementRows '<path to a .csv or .xlsx file>' --ledgerRows '<path to a .csv or .xlsx file>'`
 - `duplicate_transactions_finder`: Duplicate transactions in a bank, card or ledger export. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs duplicate_transactions_finder --transactions '<path to a .csv or .xlsx file>'`
 - `bank_statement_to_excel`: Bank or card statement rows to a checked table. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_to_excel --statementRows '<path to a .csv or .xlsx file>'`
 - `bank_statement_to_ofx`: Bank statement rows to an OFX file and row-limited import CSVs. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_to_ofx --statementRows '<path to a .csv or .xlsx file>'`

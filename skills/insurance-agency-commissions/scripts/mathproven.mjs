@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -23,18 +23,28 @@ import {
   sfWindowText
 } from "./lib/surplusLinesStampingFees.mjs";
 import {
+  REF_US_STATES_DC,
   SURPLUS_LINES_TAX_TABLE,
+  civilDayNumber,
+  civilFromDayNumber,
+  daysInMonth,
+  formatCivilDate,
+  parseCivilDate,
+  refCheckTable,
   refIsDay,
+  refMemberName,
   slCheckTable,
   slPercentText,
   slRowSources,
-  surplusLinesTaxFindings
+  surplusLinesTaxFindings,
+  weekdayName
 } from "./lib/surplusLinesTax.mjs";
 import {
   parseCsv,
   toCsv
 } from "./lib/missingCommissions.mjs";
 import {
+  CheckList,
   certificateText,
   certify,
   failures,
@@ -328,7 +338,7 @@ async function runEntry(entry, rawArgs, ctx) {
 }
 
 // packages/agents/src/version.ts
-var AGENTS_VERSION = "0.1.0";
+var AGENTS_VERSION = "0.1.4";
 
 // packages/agents/src/cli.ts
 var DEFAULT_SCRIPT = "scripts/mathproven.mjs";
@@ -536,6 +546,425 @@ async function runCliProcess(options) {
   process.exitCode = result.code;
 }
 
+// packages/core/src/insurance/surplusLinesDueDates.ts
+var SL_PERIOD_MONTHS = { month: 1, quarter: 3, half: 6, year: 12 };
+var CHECKED = "2026-11-28";
+function row(code, citation, sourceUrl, frequency, schedule, ruleText, zero, zeroText, weekendText, alsoText, notes) {
+  return { code, citation, sourceUrl, checkedOn: CHECKED, status: "counted", frequency, schedule, ruleText, zero, zeroText, weekendText, alsoText, notes };
+}
+var ROWS = [
+  row("AK", "Alaska Division of Insurance, Surplus Lines Brokers Quarterly Report, form 08-209 (Rev. 10/13/16) (AS 21.34.170, 21.34.180)", "https://www.commerce.alaska.gov/web/portals/11/pub/SurplusLines/08-209.pdf", "quarterly", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of October to December" }, { "month": 6, "day": 1, "covers": "business of January to March" }, { "month": 9, "day": 1, "covers": "business of April to June" }, { "month": 12, "day": 1, "covers": "business of July to September" }] }, "The quarterly report, premium tax and filing fee are due on the first day of the third month after each " +
+    "quarter ends (June 1, September 1, December 1, March 1).", "not-required", "The form says not to file it when no business was written.", "A due date on a weekend or holiday moves to the next business day.", "", "Filed by the surplus lines broker firm; payment by ACH, on time when it reaches the state's bank. The " +
+    "form is a 2016 revision and filings have been made through OPTins since 2018; no newer official list " +
+    "of dates was found. The statute and the division's surplus lines page were not read for this table. " +
+    "The 1% filing fee is a separate fee paid on the same dates."),
+  row("AL", "Alabama Department of Insurance, Bulletin 2025-06 (Ala. Code § 27-10-31), effective January 1, 2026", "https://aldoi.gov/pdf/legal/Bulletin%202025-06.pdf", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of the preceding calendar year (January to December)" }] }, "The broker's annual policy listing and the tax are due by March 1 for the prior calendar year.", "not-required", "The department's broker FAQ says that from January 1, 2025 no zero annual tax statement (ID-15) is needed " +
+    "when no business was done in the prior year.", "", "Quarterly policy reports, with an optional quarterly tax payment through SLIP+, are due May 30, August " +
+    "30, November 30 and January 30; only the March 1 payment is set by statute.", "Filed by the individual licensed surplus line broker, not the agency. From January 1, 2026 policies " +
+    "effective on or after that date are reported and paid in SLIP+ for States (run by the Florida Surplus " +
+    "Lines Service Office) under the department's bulletin; older policies stay on the legacy platform. The " +
+    "Alabama Code section itself was not read for this table. The department's surplus line broker questions " +
+    "page gives the same March 1 annual date."),
+  row("AZ", "Ariz. Rev. Stat. § 20-415(B) (with § 20-416(A))", "https://www.azleg.gov/ars/20/00415.htm", "semiannual", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "business of July to December of the preceding year" }, { "month": 8, "day": 15, "covers": "business of January to June" }] }, "For Arizona single-state risks the broker files a statement twice a year, by February 15 for July to December and by August 15 for January to June, and pays the tax by the same date.", "not-stated", "", "", "", "§ 20-416(A) ties the tax remittance to the § 20-415 statement due date. § 20-415(C)-(D) set quarterly statements to the clearinghouse (February 15, May 15, August 15, November 15) for multistate transactions occurring on or before December 31, 2014 only; that is historical. A broker whose license ends files and pays within 30 days (§ 20-416(D)). Also read § 20-416."),
+  row("CA", "Cal. Ins. Code §§ 1775.1, 1775.5; CDTFA Tax Guide for Insurance Tax; California Department of Insurance, Surplus Line Tax Calendar (FS-006)", "https://www.cdtfa.ca.gov/taxes-and-fees/tax-on-insurers/getting-started.htm", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "annual return and payment for the preceding calendar year" }] }, "Every surplus line broker files the annual return and pays by March 1 for the prior year.", "required", "For monthly payers, a zero voucher is still required for a month with no tax due (CDI calendar). A separate " +
+    "zero-premium annual return form exists per CDI notices (not read).", "", "A broker whose tax for the year before was $20,000 or more also pays monthly: each month's business " +
+    "is due on the 1st of the third month after it (January's by April 1).", "Two official sources read: the CDTFA guide (annual March 1) and the Department of Insurance's surplus " +
+    "line tax calendar for the monthly schedule. The statute text was not read for this table. Paid to the " +
+    "California Department of Insurance (checks payable to the State Controller). The stamping fee is separate."),
+  row("CT", "Conn. Gen. Stat. § 38a-743(c)", "https://www.cga.ct.gov/current/pub/chap_701d.htm#sec_38a-743", "quarterly", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "October 1 to December 31 of the preceding year" }, { "month": 5, "day": 15, "covers": "January 1 to March 31" }, { "month": 8, "day": 15, "covers": "April 1 to June 30" }, { "month": 11, "day": 15, "covers": "July 1 to September 30" }] }, "For nonadmitted insurance placed from July 1, 2011 (Connecticut home state), the broker pays the tax " +
+    "and files the return quarterly by the 15th of the second month after each quarter.", "not-required", "The Insurance Department's FAQ says $0 filings are not required.", "", "", "§ 38a-743(a) (older policies) used the 1st of the month (May 1, August 1, November 1, February 1); subsection " +
+    "(c) with the 15th applies to policies procured, continued or renewed on or after July 1, 2011. Late " +
+    "payment: 10% penalty plus 1% interest a month (subsection (d)). The CID FAQ lists the same four dates " +
+    "for the SL-9 return."),
+  row("DC", "D.C. Code § 31-2502.40(a)", "https://code.dccouncil.gov/us/dc/council/code/sections/31-2502.40", "semiannual", { "kind": "dates", "dates": [{ "month": 2, "day": 1, "covers": "six months ending December 31" }, { "month": 8, "day": 1, "covers": "six months ending June 30" }] }, "The licensed surplus lines producer pays the 2% tax twice a year, on February 1 for July to December and on August 1 for January to June.", "not-stated", "", "", "A sworn affidavit of the prior month's transactions is filed with the Department by the 10th of each month.", "Paid through the Commissioner (to the Collector of Taxes, an office since abolished per the editor's note). Failure to pay or to file the monthly affidavit can lead to license revocation (subsection (b))."),
+  row("DE", "18 Del. C. §§ 1924(a), 1925(e)", "https://delcode.delaware.gov/title18/c019/sc02/index.html", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of the preceding calendar year" }] }, "The broker files a verified annual statement and pays the premium tax by March 1 for the prior calendar year, unless the Commissioner orders more frequent reporting and payment.", "not-stated", "", "", "", "The Commissioner may require more frequent reporting and payment; no such order was checked. An insured who independently procures coverage files its own report and pays by March 1 (§ 1926) - a separate filing. Late filing or payment is fined per day (§ 1927)."),
+  row("FL", "Fla. Stat. §§ 626.932(2)(a), 626.931(1)", "https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0600-0699/0626/Sections/0626.931.html", "quarterly", { "kind": "days", "period": "quarter", "days": 45 }, "The surplus lines agent files a quarterly affidavit with the Florida Surplus Lines Service Office within 45 days after each calendar quarter and pays that quarter's tax at the same time.", "not-stated", "", "", "", "Paid to the Florida Surplus Lines Service Office, which forwards it to the Department of Financial Services within 10 days. The service fee (§ 626.9325) is also due within 45 days after each quarter but is a separate charge. Also read § 626.932."),
+  row("GA", "Georgia Office of Commissioner of Insurance and Safety Fire, Non-Admitted Insurance Premium Tax FAQs (citing O.C.G.A. §§ 33-40-5, 33-5-29)", "https://oci.georgia.gov/regulatory-filings/premium-tax/non-admitted-insurance/non-admitted-insurance-premium-tax-faqs", "quarterly", { "kind": "dates", "dates": [{ "month": 1, "day": 15, "covers": "business of October to December" }, { "month": 4, "day": 15, "covers": "business of January to March" }, { "month": 7, "day": 15, "covers": "business of April to June" }, { "month": 10, "day": 15, "covers": "business of July to September" }] }, "Brokers file and pay quarterly, by the 15th of the month after each calendar quarter ends (January, " +
+    "April, July, October). Payment is electronic; filings are invoiced through SLIP after each quarter closes.", "not-required", "The department asks brokers to file only when there is business to report; paper zero affidavits are " +
+    "not to be sent, and SLIP does not require zero filings.", "", "", "Department FAQ page; the statute text itself was not opened. The page says SLIP invoices non-admitted " +
+    "filers starting the day after each quarter ends. The page lists the four months without naming the quarter " +
+    "each covers; each is read here as the calendar quarter that ended the month before."),
+  row("HI", "Hawaii Insurance Division, Hawaii Surplus Lines Tax FAQs (rev. 7/26/23), question 7 (HRS § 431:8-315)", "https://cca.hawaii.gov/wp-content/uploads/2026/02/HI-SL-Tax-FAQs-Rev-7-26-23.pdf", "quarterly", { "kind": "period", "period": "quarter", "months": 2, "day": 15 }, "Quarterly tax statement and payment, due on the 15th of the second month after each calendar quarter: May 15, August 15, November 15 and February 15. A policy falls in the quarter of its effective date (the later of bound date or coverage start).", "not-required", "No statement is needed for a quarter in which no surplus lines business was transacted.", "", "", "Filed through OPTins with forms 104, 104A, 104B and 104C; payment is electronic only. Also covers individuals who independently procure with Hawaii as home state (HRS § 431:8-205). The FAQ PDF is linked from the Insurance Division's surplus lines tax page. Filings missing return-premium support are treated as incomplete and late."),
+  row("IA", "Iowa Admin. Code r. 191—21.3(2), (3) (under Iowa Code § 515I.5(6))", "https://www.legis.iowa.gov/docs/iac/chapter/02-18-2026.191.21.rtf", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "policies issued during the preceding calendar year" }] }, "Once a year, by March 1, the producer files the premium tax information and a sworn report electronically with the Insurance Division for policies issued in the prior calendar year and pays the tax due on them.", "not-required", "No report is needed if no business was issued in the prior calendar year.", "", "", "Iowa Code § 515I.5(6) leaves timing to the commissioner's rule; the rule (chapter 21 as published 2/18/2026, ARC 7737C) sets March 1. Independently procured insurance (§ 515I.10) is a separate filing by the insured, on a schedule set by rule."),
+  row("ID", "Idaho Code § 41-1229(1)", "https://legislature.idaho.gov/statutesrules/idstat/Title41/T41CH12/SECT41-1229/", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of the preceding calendar year" }] }, "Each broker pays the tax to the director once a year, by March 1, on the prior calendar year's business as shown on the broker's annual statement.", "not-stated", "", "", "", "Statute read on the legislature's site. The broker's annual statement, which the tax is measured by, is referred to in the same subsection. The stamping office (Surplus Line Association of Idaho) pages were not read for this."),
+  row("IL", "Surplus Line Association of Illinois, Calculating & Remitting SL Taxes: Due Dates; Mid Year and Year End Tax Statements (215 ILCS 5/445; § 412)", "https://www.slai.org/docs/surplus-line-filing-taxes/remitting-taxes-due-dates/", "semiannual", { "kind": "dates", "dates": [{ "month": 2, "day": 1, "covers": "policies and endorsements filed with the Association July to December" }, { "month": 8, "day": 1, "covers": "policies and endorsements filed with the Association January to June" }] }, "Twice a year: the statement and tax for business filed January to June are due August 1, and for July " +
+    "to December by February 1. The Association mails preprinted statements; the check goes to the Department " +
+    "of Insurance with the statement.", "required", "A statement must be returned even with no activity and no tax due.", "", "The Fire Marshal tax statement for the calendar year is due with the year-end statement on February 1.", "The Association is the stamping office 215 ILCS 5/445 names, and the dates are read on its page. The " +
+    "statute and the Department of Insurance's rule (50 Ill. Adm. Code 2701) could not be read for this table, " +
+    "so their own wording was not read. Section 412 deems a return received on the mailing date (postmark), " +
+    "per the SLAI page."),
+  row("KS", "Kan. Stat. Ann. § 40-246c(a)", "https://www.ksrevisor.gov/statutes/chapters/ch40/040_002_0046c.html", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "premiums of the preceding calendar year" }] }, "Once a year, on March 1, the licensed agent pays the tax on the prior calendar year's gross premiums less returns, with the statement and policy reporting form filed online.", "required", "Department instructions (rev. 12/2025) ask an agent with no business in the prior year to complete an online attestation form instead of the statement.", "Department instructions say that in 2026 March 1 fell on a Sunday, so the due date moved to March 2.", "", "Statute read on the Revisor's site; filing details from the Kansas Insurance Department's instructions, rev. 12/2025), which cover all agents who held a Kansas surplus lines license in the prior year. Penalty up to double the tax for late filing or payment (§ 40-246c(c))."),
+  row("KY", "Ky. Rev. Stat. § 304.10-180(1)", "https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=48240", "quarterly", { "kind": "days", "period": "quarter", "days": 30 }, "The broker remits the 3% surplus lines tax to the commissioner within 30 days after each calendar quarter ends, measured by the quarterly statement filed under KRS 304.10-170.", "not-stated", "", "", "", "This covers only the 3% surplus lines tax to the Department of Insurance. The broker also owes the premium surcharge (to the Department of Revenue, KRS 136.392) and the local government premium tax (to the city/county, KRS 91A.080), on their own schedules, not covered here. Statute effective July 14, 2018."),
+  row("LA", "La. R.S. 22:439(A)(2), (3); LDI Form 1265", "https://legis.la.gov/Legis/Law.aspx?d=507056", "quarterly", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of October to December" }, { "month": 6, "day": 1, "covers": "business of January to March" }, { "month": 9, "day": 1, "covers": "business of April to June" }, { "month": 12, "day": 1, "covers": "business of July to September" }] }, "Each broker files a tax report and pays the tax four times a year, on March 1, June 1, September 1 and " +
+    "December 1, each for the prior calendar quarter. New and renewal policies go in the quarter of their " +
+    "effective date; other transactions in the quarter of the invoice.", "not-required", "No quarterly report is required for a quarter with no premium, but the March 1 report must be filed " +
+    "in any case to certify the year's business or that there was none.", "", "The March 1 report also certifies all of the prior calendar year's surplus lines business (or none). " +
+    "An insured who places coverage directly reports and pays the tax within 30 days of the transaction (§ " +
+    "22:439(B)(2)); that is not the broker's filing.", "Statute shows Acts 2025, No. 79, eff. July 1, 2026 as the latest amendment. The quarter for each date " +
+    "is from LDI Form 1265, which quotes the statute's 'prior calendar quarter' wording. LDI Bulletin 2026-03 " +
+    "(March 3, 2026): from July 1, 2026, policies effective on or after that date are reported and taxes " +
+    "paid through SLIP+ for States (FSLSO), with a 0.175% transaction fee; it does not change the due dates."),
+  row("MA", "Mass. Gen. Laws ch. 175, § 168(d)(2)", "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleXXII/Chapter175/Section168", "annual", { "kind": "dates", "dates": [{ "month": 1, "day": 31, "covers": "business of the preceding calendar year (year ending December 31)" }] }, "The special insurance broker files a sworn statement of the prior calendar year's gross premiums and return premiums by January 31 each year and pays the 4% amount when filing.", "not-stated", "", "", "Per policy: affidavit filed with the commissioner for each placement with an unauthorized insurer for a Massachusetts home-state insured, within 20 days of the procurement of the policy.", "The statute says 'special insurance broker' and calls the charge a fee. The statement goes to the state treasurer. No affidavit is needed if one for the same risk was filed within the prior 12 months (§ 168(c))."),
+  row("MD", "Md. Code, Ins. § 3-325(a)", "https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gin&section=3-325&enactments=false", "semiannual", { "kind": "dates", "dates": [{ "month": 3, "day": 15, "covers": "business of July to December of the prior year" }, { "month": 9, "day": 15, "covers": "business of January to June" }] }, "A surplus lines broker who did surplus lines business in Maryland files the premium receipts tax report " +
+    "and pays the tax twice a year, by March 15 and September 15, for the preceding half calendar year, unless " +
+    "the Commissioner sets another interval.", "not-stated", "", "", "", "Filed with and paid to the Maryland Insurance Commissioner. The statute lets the Commissioner direct " +
+    "a different interval and sets report content by regulation (not read). A separate quarterly affidavit " +
+    "under § 3-307 exists but is not the tax return. The half-year mapping (March 15 for July-December, September " +
+    "15 for January-June) follows from 'preceding half calendar year'."),
+  row("ME", "36 M.R.S. § 2531(3), applying § 2521-A", "https://legislature.maine.gov/statutes/36/title36sec2521-A.html", "mixed", { "kind": "dates", "dates": [{ "month": 3, "day": 15, "covers": "final return for the prior calendar year" }, { "month": 4, "day": 30, "covers": "first estimated payment for the current year" }, { "month": 6, "day": 25, "covers": "second estimated payment for the current year" }, { "month": 10, "day": 31, "covers": "third estimated payment for the current year" }] }, "The surplus lines producer files and pays as an insurer does under § 2521-A: estimated tax by the last " +
+    "day of April (35%), June 25 (35%) and the last day of October (15%), then a final return with the balance " +
+    "by March 15 for the prior calendar year. A surplus lines producer may base each estimate on premiums " +
+    "actually written in that period.", "not-stated", "", "", "A filer whose yearly tax is $1,000 or less may instead file one annual return with payment by March 15 for the prior calendar year.", "§ 2531 (read on the legislature's site) sends the nonadmitted premium tax return and payment through " +
+    "§ 2521-A's requirements; payment goes to the State Tax Assessor (Maine Revenue Services). Percentages " +
+    "are of the prior year's tax or the current year's expected tax, as § 2521-A states."),
+  row("MI", "Mich. Comp. Laws § 500.1905(3)(d)", "https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-500-1905", "semiannual", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "the 6 months ending the preceding December 31 (July to December)" }, { "month": 8, "day": 15, "covers": "the 6 months ending June 30 (January to June)" }] }, "The surplus lines licensee files a sworn statement of premiums placed and returned for each half year by February 15 and August 15, paying the 2% tax and the 0.5% regulatory fee when filing.", "not-stated", "", "", "", "Filed with and paid to the Michigan insurance commissioner (now director). Insurance an insured procures directly falls under § 500.1951, not read for dates here."),
+  row("MN", "Minn. Stat. § 297I.30, subd. 2; § 297I.35, subd. 1", "https://www.revisor.mn.gov/statutes/cite/297I.30", "semiannual", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "the six months ending the preceding December 31 (July to December)" }, { "month": 8, "day": 15, "covers": "the six months ending June 30 (January to June)" }] }, "A surplus lines broker files a return for each six-month period by February 15 and August 15; the tax is due by the date the return is due.", "not-stated", "", "", "", "Filed with the Minnesota Commissioner of Revenue. Payment timing comes from § 297I.35 subd. 1 (taxes paid by the return's due date), which also requires electronic payment once yearly liability reaches $10,000. The commissioner may extend filing up to six months for good cause (§ 297I.30 subd. 9). No direct-procurement return schedule found in 297I.30 (subd. 3 repealed)."),
+  row("MO", "Mo. Rev. Stat. § 384.059.1 (payment); § 384.057 (reports)", "https://revisor.mo.gov/main/OneSection.aspx?section=384.059", "annual", { "kind": "dates", "dates": [{ "month": 4, "day": 15, "covers": "net premiums of the preceding calendar year, as shown on the annual statement" }] }, "The tax on the prior year's net premiums must be paid before April 16 each year (so by April 15).", "not-stated", "", "", "Under § 384.057 the licensee also files a sworn annual statement for the prior calendar year before March 2 (by March 1), and a sworn quarterly statement within 45 days after each calendar quarter ends.", "Filed with the Missouri director of insurance. 'Before April 16' is read as due April 15."),
+  row("MT", "Montana Commissioner of Securities and Insurance, Montana Surplus Lines Premium and Fire Tax Payment " +
+    "and Transaction Fee Schedule (under Mont. Code Ann. §§ 33-2-310, 33-2-311)", "https://csimt.gov/wp-content/uploads/2025/11/Montana-Surplus-Lines-Premium-and-Fire-Tax-Payment-and-Transaction-Fee-Schedule-1.pdf", "annual", { "kind": "dates", "dates": [{ "month": 4, "day": 1, "covers": "all four quarters of the preceding tax (calendar) year" }] }, "From tax year 2026, quarterly tax invoices are issued in SLIP+ but all of a tax year's premium and fire " +
+    "tax is due April 1 of the next year; paying quarterly is allowed, not required.", "not-stated", "", "", "", "The statutes (§ 33-2-310 and § 33-2-311, read on mca.legmt.gov) leave the reporting date and period " +
+    "to the commissioner by rule; the rule itself (ARM 6.6.2810) was not read. The department schedule applies " +
+    "to tax year 2026 and later; tax year 2025 and earlier run through the legacy portal (dates not stated). " +
+    "A separate 0.175% SLIP+ transaction fee is due quarterly (Feb 15, May 15, Aug 15, Nov 15) and is not " +
+    "the tax."),
+  row("NC", "N.C. Gen. Stat. § 58-21-85(b1)", "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_58/GS_58-21-85.pdf", "quarterly", { "kind": "days", "period": "quarter", "days": 30 }, "A surplus lines licensee invoiced through the North Carolina Surplus Lines Stamping Office's SLIP system pays the premium receipts tax 30 days after each quarter ends. For risk purchasing groups the tax is due when the licensee files its quarterly report.", "not-stated", "", "", "", "The 30-day rule applies to licensees billed through the stamping office's SLIP invoices (in practice all licensees placing NC home-state business); risk purchasing groups follow the quarterly report date instead. The old annual-report subsection (b) was repealed effective January 1, 2017. The HTML page could not be read for this table, the official PDF of the section was read."),
+  row("ND", "N.D. Cent. Code §§ 26.1-44-03.1(3), 26.1-44-06.1(1)-(2)", "https://ndlegis.gov/cencode/t26-1c44.pdf", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "business of the preceding calendar year" }] }, "The surplus lines producer files the annual tax statement for the prior calendar year by March 1 and pays the tax with it.", "not-required", "No annual statement is needed if the producer placed no surplus lines business in the prior year.", "", "Premium-changing endorsements, audits and cancellations are filed quarterly: March 1, June 1, September 1 and December 1, each for the quarter ended two months earlier (§ 26.1-44-06.1(3)).", "Filed with the Insurance Commissioner (OPTins or paper with check). The department's surplus lines page gives the same March 1 date and says no zero report is needed."),
+  row("NE", "Neb. Rev. Stat. § 44-5506", "https://nebraskalegislature.gov/laws/statutes.php?statute=44-5506", "quarterly", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "quarter ending the preceding December 31 (October to December)" }, { "month": 6, "day": 1, "covers": "quarter ending March 31 (January to March)" }, { "month": 9, "day": 1, "covers": "quarter ending June 30 (April to June)" }, { "month": 12, "day": 1, "covers": "quarter ending September 30 (July to September)" }] }, "Each licensee doing surplus lines business files a quarterly statement and pays the 3% tax with it, due March 1, June 1, September 1 and December 1 for the quarter that ended two months before.", "not-stated", "", "", "", "Filed with and paid to the Nebraska Director of Insurance. The statute does not say whether a no-business quarter needs a statement."),
+  row("NH", "N.H. Rev. Stat. § 405:29, I", "https://gc.nh.gov/rsa/html/XXXVII/405/405-mrg.htm", "annual", { "kind": "dates", "dates": [{ "month": 1, "day": 31, "covers": "business of the preceding calendar year" }] }, "The surplus lines licensee files a sworn statement of the prior calendar year's net premiums by January 31 each year and pays the 3% tax to the state treasurer when filing.", "not-stated", "", "", "Per policy: monthly statement of policies procured in the prior month (RSA 405:25), within 10 days of the end of the month the policies were procured (due the 10th of the next month).", "Late filing or payment adds a penalty of 3% (1-30 days), 6% (31-60) or 12% (over 60) of the tax (RSA 405:29, II). The old gencourt.state.nh.us address redirects to gc.nh.gov."),
+  row("NJ", "N.J.A.C. 11:19-3.3(b), as adopted at 47 N.J.R. 5(2) (May 18, 2015) and readopted at 54 N.J.R. (Aug. " +
+    "15, 2022); N.J.S.A. 17:22-6.59 (P.L. 2011, c. 119, § 2)", "https://nj.gov/dobi/proposed/aa150518.pdf", "quarterly", { "kind": "dates", "dates": [{ "month": 2, "day": 14, "covers": "business of October to December (prior year)" }, { "month": 5, "day": 15, "covers": "business of January to March" }, { "month": 8, "day": 14, "covers": "business of April to June" }, { "month": 11, "day": 14, "covers": "business of July to September" }] }, "Each surplus lines producer files a quarterly tax return through the state's surplus lines portal and " +
+    "remits the premium tax (and the fire surcharge) on four fixed dates: May 15, August 14, November 14 " +
+    "and February 14, each for the quarter just ended. The statute has the agent send the tax with the quarterly " +
+    "report.", "not-stated", "", "", "", "Filed by the licensed surplus lines producer with the Department of Banking and Insurance through SLIP " +
+    "(njslasuite.com). N.J.S.A. 17:22-6.59 (read in P.L. 2011, c. 119 on pub.njleg.gov) says the check goes " +
+    "with the quarterly report under 17:22-6.58; the four dates come from the rule. The 2015 adopted amendment " +
+    "set the dates; the 2015 readoption (47 N.J.R. 9(2)) reprints the same dates; the 2022 readoption (effective " +
+    "July 18, 2022, expires July 18, 2029), also opened, made only cross-reference changes to 11:19-3.5. " +
+    "The current statute text on the legislature's site was not read for this table. Insured-procured insurance " +
+    "is reported separately under 17:22-6.64 (within 30 days)."),
+  row("NM", "Taxation and Revenue Department Form TRD-41397, Insurance Premium Surplus Lines Tax Quarterly Return " +
+    "and instructions (Rev. 04/01/2020), under the Insurance Premium Tax Act (NMSA 1978, ch. 7, art. 40)", "https://realfile.tax.newmexico.gov/trd-41397.pdf", "quarterly", { "kind": "days", "period": "quarter", "days": 60 }, "The surplus lines broker files the quarterly surplus lines premium tax return and pays the tax for the " +
+    "quarter within 60 days after each calendar quarter ends.", "required", "The department's instructions say filers with zero premiums must still file quarterly.", "", "", "Since January 1, 2020 the premium tax is collected by the Taxation and Revenue Department (not the Office " +
+    "of Superintendent of Insurance), filed via TAP. The insurer premium tax schedule (April 15, July 15, " +
+    "October 15, January 15 estimates plus an April 15 annual return, NMSA 7-40-7(A), read in the general " +
+    "IPT instructions is for insurers, not surplus lines brokers. The statute text on nmonesource.com could " +
+    "not be read for this table, so the 60-day rule is read on the department form only; the zero-filing " +
+    "line is in the general IPT instructions, whose wording is aimed at companies."),
+  row("NV", "NRS 685A.175(2); NRS 685A.180(1)", "https://www.leg.state.nv.us/NRS/NRS-685A.html", "quarterly", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "quarter ending the preceding December 31 (October to December)" }, { "month": 5, "day": 15, "covers": "quarter ending March 31 (January to March)" }, { "month": 8, "day": 15, "covers": "quarter ending June 30 (April to June)" }, { "month": 11, "day": 15, "covers": "quarter ending September 30 (July to September)" }] }, "A broker who placed Nevada home-state coverage files a quarterly report and pays the tax by the 15th of the second month after each calendar quarter.", "not-stated", "", "", "Per policy: a report of each placement under NRS 685A.050, within 90 days of the date the insurance is effected.", "Paid to the Nevada Commissioner of Insurance. NRS 685A.180(2) puts insureds who procure directly on the same quarterly dates."),
+  row("NY", "N.Y. Ins. Law § 2118(d)", "https://www.nysenate.gov/legislation/laws/ISC/2118", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 15, "covers": "policies procured in the preceding calendar year" }] }, "The excess line licensee pays the tax to the superintendent once a year, on March 15, for all policies placed during the prior calendar year, and files a return in the superintendent's form on the same day.", "not-stated", "", "", "", "Paid by the licensed excess line broker to the Department of Financial Services. Only the statute was read; ELANY and DFS filing pages were not checked for any interim estimated-payment practice."),
+  row("OH", "Ohio Rev. Code § 3905.36(B)", "https://codes.ohio.gov/ohio-revised-code/section-3905.36", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 31, "covers": "the year's payment (the section does not name the period)" }] }, "The surplus lines licensee pays the 5% tax to the state once a year, on or before March 31. Late payment adds a 25% penalty plus interest, and the license is not renewed until paid.", "not-stated", "", "", "", "Paid by the surplus lines broker licensed under § 3905.30 to the Department of Insurance. An insured who procures directly files and pays by the same March 31 date under division (A), a separate filing. Payment counts as made when received. The section does not name the period the payment covers. The department's surplus lines page was not read for this table."),
+  row("OK", "Okla. Admin. Code 365:25-3-13(c)(1); Oklahoma Insurance Department, Surplus Lines Broker FAQs (updated 02/02/2026)", "https://www.oid.ok.gov/wp-content/uploads/2024/06/Chapter-25-Adopted-Rule-Text.pdf", "quarterly", { "kind": "period", "period": "quarter", "months": 1, "day": "last" }, "Taxes collected by the surplus lines broker are remitted to the Insurance Commissioner by the end of " +
+    "the month after each calendar quarter: April 30, July 31, October 31 and January 31.", "not-stated", "For the quarterly tax, not stated. The FAQ says the annual statement under 36 O.S. § 1114 is required even with no business.", "", "Annual statement of the prior calendar year's surplus lines business due on or before April 1 (36 O.S. " +
+    "§ 1114,; the FAQ says it is required even with no business.", "The department's FAQ shows quarterly SLIP+ reporting by the last day of the quarter, the invoice issued " +
+    "the next day, and invoice payment due April 30, July 31, October 31 and January 31, matching the rule. " +
+    "Filing and payment are electronic only (SLIP+/OPTins). 36 O.S. § 1115 itself sets no date. Retrospective " +
+    "premium adjustments are remitted within 30 days after the adjustment period ends (365:25-3-13(c)(2)(C))."),
+  row("OR", "Or. Rev. Stat. § 735.470(2)", "https://www.oregonlegislature.gov/bills_laws/ors/ors735.html", "quarterly", { "kind": "days", "period": "quarter", "days": 45 }, "Surplus lines taxes are due on the 45th day after the calendar quarter in which the premium was collected. If the licensee's license ends or is not renewed, the taxes are due 30 days after that.", "not-stated", "", "", "", "Paid by the surplus lines licensee. The section does not give a separate date for the 0.3% State Fire Marshal tax in (1)(b). A separate monthly report of business on Oregon home-state risks over the preceding 90 days is due by the end of each month (ORS 735.465)."),
+  row("PA", "Pa. Department of Revenue, Surplus Lines Agents Tax page; Form RCT-123 instructions (2024); 40 P.S. § 991.1621", "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforbusinesses/corporationtax/documents/2024/2024_rct-123.pdf", "annual", { "kind": "dates", "dates": [{ "month": 1, "day": 31, "covers": "the preceding calendar year ended December 31" }] }, "The surplus lines agent files the annual gross premiums tax report (RCT-123) and pays the tax by January " +
+    "31 for the prior calendar year, whether or not any business was written. A 60-day extension to file " +
+    "can be requested by the due date, but it does not extend payment.", "required", "The department says the report is due even if no business was produced.", "If January 31 is a Saturday, Sunday or holiday, the report is due the next business day.", "", "Filed with and paid to the Department of Revenue (myPATH; payments of $1,000 or more electronically), " +
+    "plus an image of the report uploaded to the Pennsylvania Surplus Lines Association's EFS; copies of " +
+    "the monthly 1620 reports filed with PSLA go with it. The monthly 1620 report to PSLA (within 30 days " +
+    "after each month) is a separate report, not the tax filing. The statute text itself was not opened for " +
+    "this table."),
+  row("RI", "R.I. Division of Taxation, Publication 2018-03 (Surplus lines brokers/licensees: guide to tax filings " +
+    "and payments) and Advisory ADV 2021-12; R.I. Gen. Laws § 27-3-38(e)", "https://tax.ri.gov/sites/g/files/xkgbur541/files/notice/Guide_to_tax_filings_for_surplus_lines_03_27_18.pdf", "annual", { "kind": "dates", "dates": [{ "month": 4, "day": 1, "covers": "the preceding calendar year" }] }, "The surplus lines broker files the annual return (Form T-71A) with the Division of Taxation by April " +
+    "1 for the prior calendar year. No extension is available. If the year's tax is expected to exceed $500, " +
+    "estimated payments of 25% each are due April 15, June 15, September 15 and December 15 of the current " +
+    "year.", "required", "A return is required every year while the license is held, even if no business was written.", "If April 1 (or an estimate date) falls on a weekend or holiday, it moves to the next business day.", "Quarterly estimated payments (25% each) on April 15, June 15, September 15 and December 15 when the year's liability is expected to exceed $500.", "Tax goes to the Division of Taxation; licensing and a separate annual report go to the Department of " +
+    "Business Regulation. The statute (§ 27-3-38(e), read at ties the filing to the producer license renewal " +
+    "and states no calendar day; the April 1 date (first day of the fourth month after the year) is the Division's, " +
+    "confirmed in ADV 2021-12. The guide is dated March 27, 2018; electronic filing via the taxpayer portal " +
+    "is available per the 2021 advisory."),
+  row("SC", "S.C. Code § 38-45-20(5) (resident brokers); § 38-45-30(4) (nonresident brokers); § 38-45-90(A) (annual report)", "https://www.scstatehouse.gov/code/t38c045.php", "quarterly", { "kind": "days", "period": "quarter", "days": 30 }, "The broker pays the broker's premium tax to the Department of Insurance within 30 days after each of March 31, June 30, September 30 and December 31.", "not-stated", "", "", "Each broker who did business in the state during the year also files a detailed annual report of that business with the department within 30 days after December 31 (by January 30), in the director's form.", "Same four-date schedule for resident (§ 38-45-20(5)) and nonresident (§ 38-45-30(4)) brokers. The statute names the payee as 'the department'. No late-payment penalty, zero-filing or weekend rule in these sections."),
+  row("SD", "S.D. Codified Laws § 58-32-44", "https://sdlegislature.gov/api/Statutes/58-32-44.html", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 31, "covers": "business of the preceding calendar year (the statute says before April 1)" }] }, "Each broker remits the year's surplus lines tax to the state treasurer, through the Division of Insurance " +
+    "director, before April 1. A broker who remitted more than $5,000 of surplus lines tax in a prior calendar " +
+    "year pays quarterly in the following year instead.", "not-stated", "", "", "Quarterly remittance applies the year after a broker remitted over $5,000; § 58-32-44 gives no quarterly " +
+    "due dates itself. It applies the tax 'in the manner provided by § 10-44-2', and § 10-44-2 (insurer premium " +
+    "tax) sets insurer quarterly dates of April 30, July 31, October 31 and January 31, but the surplus lines " +
+    "section does not say those dates govern brokers, so they are not counted here.", "The annual date counted is the statute's 'before the first day of April' (so March 31 at the latest). " +
+    "The Division of Insurance pages and forms (dlr.sd.gov: surplus lines broker information page, annual " +
+    "filing checklist, premium tax report, reconciliation form) could not be read for this table, so the " +
+    "Division's current filing practice (SLIP/Clearinghouse invoicing, quarterly dates, zero filings) was " +
+    "not read."),
+  row("TX", "Texas Comptroller of Public Accounts, Insurance Premium Tax (Surplus Lines/Purchasing Groups) page (Insurance Code Chapter 225)", "https://comptroller.texas.gov/taxes/insurance/surplus-lines.php", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "premiums received in the previous calendar year" }] }, "The Texas-licensed surplus lines agent reports and pays the tax once a year by March 1 for the prior " +
+    "calendar year's premiums. An agent who accrues $70,000 or more of tax in a month makes a prepayment " +
+    "by the 15th of the next month.", "not-stated", "", "", "Prepayments: when the agent accrues $70,000 or more in premium tax in a month, a prepayment is due by " +
+    "the 15th of the following month; the yearly March 1 report covers the whole year.", "Filed by the Texas-licensed surplus lines agent when Texas is the insured's home state, to the Comptroller. " +
+    "The Insurance Code chapter itself was not read for this table. The page does not address zero reports " +
+    "or weekend dates."),
+  row("VA", "Va. Code § 38.2-4809(A)(2), (B)(1); Virginia Tax, Insurance Premiums License Tax page (Forms 801 and 802)", "https://www.tax.virginia.gov/insurance-premiums-license-tax", "quarterly", { "kind": "dates", "dates": [{ "month": 1, "day": 30, "covers": "quarterly report and payment, October to December" }, { "month": 4, "day": 30, "covers": "quarterly report and payment, January to March" }, { "month": 7, "day": 30, "covers": "quarterly report and payment, April to June" }, { "month": 10, "day": 30, "covers": "quarterly report and payment, July to September" }] }, "A broker whose yearly premium license tax is expected to exceed $1,500 files a quarterly report (Form " +
+    "801) with the Department of Taxation and pays the tax shown within 30 days after each calendar quarter " +
+    "(the 30th of April, July, October and January). Every licensed broker also files a sworn annual report " +
+    "(Form 802) by March 1 for the prior year.", "required", "No quarterly report is needed when the expected yearly tax is $1,500 or less, when there was no liability " +
+    "for the quarter, or when credits or returned premiums cover it; the annual Form 802 is required from " +
+    "every broker licensed during the year even with no business.", "", "Annual reconciliation report (Form 802) due on or before March 1 of the following year from every broker " +
+    "licensed during the year; refunds come through it. Brokers under the $1,500 threshold report only annually.", "Filed with and paid to the Virginia Department of Taxation for insureds whose home state is Virginia. " +
+    "The statute (§ 38.2-4809(B)(1)) and the Department's page agree: 30 calendar days after each quarter, " +
+    "which the Department states as the 30th of April, July, October and January. Late annual report: $50 " +
+    "per day fine. The SCC Bureau of Insurance has its own separate annual assessment, not counted here. " +
+    "The annual report is filed even with no business; a quarterly report is not filed for a quarter with " +
+    "nothing due."),
+  row("VT", "8 V.S.A. § 5034 (quarterly report); § 5035(b) (remittance)", "https://legislature.vermont.gov/statutes/section/08/138/05034", "quarterly", { "kind": "period", "period": "quarter", "months": 1, "day": "last" }, "Each surplus lines broker files a verified report of the quarter's surplus lines business with the Commissioner of Taxes by the end of the month after each calendar quarter, and pays the premium receipts tax with that report.", "not-stated", "", "", "", "Tax is collected from the insured on delivery of the policy and remitted by the broker to the Commissioner of Taxes (Department of Taxes), not the Department of Financial Regulation. The Department of Taxes surplus lines page (tax.vermont.gov/business/misc-taxes/surplus-lines-direct-ins) and the DFR broker tax duties page could not be read for this table, so their weekend and no-business rules were not read here."),
+  row("WA", "RCW 48.15.120(1) (tax); RCW 48.15.110(1) (annual statement); OIC Premium tax filing instructions for surplus line brokers 2025", "https://app.leg.wa.gov/RCW/default.aspx?cite=48.15.120", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "premiums of the preceding calendar year" }] }, "Each surplus line broker files a verified annual statement and pays the year's surplus line premium " +
+    "tax to the state treasurer, through the insurance commissioner, by March 1 after the calendar year.", "required", "The commissioner's instructions require every licensed surplus line business entity, and every licensed " +
+    "individual not affiliated with one, to file the annual form even when no Washington business was transacted.", "When March 1 falls on a weekend, the form and payment count as on time if received the next business day (OIC filing instructions).", "", "Filed online with the Office of the Insurance Commissioner; paper is not accepted. The Surplus Line " +
+    "Association of Washington enters the premiums before the form opens; late items go on an amendment for " +
+    "the correct tax year. Weekend and zero rules come from (the 2025 tax year page)."),
+  row("WI", "Wis. Admin. Code Ins 6.17(5) (under Wis. Stat. § 618.43(3))", "https://docs.legis.wisconsin.gov/code/admin_code/ins/6/17", "annual", { "kind": "dates", "dates": [{ "month": 3, "day": 1, "covers": "insurance procured, renewed or continued in the preceding calendar year" }] }, "The surplus lines agent reports and forwards all surplus lines premium tax collected to the commissioner once a year, by March 1, for the previous calendar year, through the office's electronic filing system.", "not-stated", "", "", "", "Wis. Stat. § 618.43(3) leaves the time of payment to the commissioner's rule; Ins 6.17(5) sets March 1. Agent and policyholder are jointly liable; late tax carries a 25% penalty plus 1% a month (§ 618.43(1)(c)). The 60-day report in § 618.42(2) is for directly procured insurance, not surplus lines."),
+  row("WY", "Wyo. Stat. § 26-11-117(a) (affidavit report); § 26-11-118(e) (payment)", "https://wyoleg.gov/statutes/compress/title26.pdf", "quarterly", { "kind": "dates", "dates": [{ "month": 2, "day": 15, "covers": "October to December" }, { "month": 5, "day": 15, "covers": "January to March" }, { "month": 8, "day": 15, "covers": "April to June" }, { "month": 11, "day": 15, "covers": "July to September" }] }, "Each surplus lines broker files a quarterly affidavit report with the commissioner by February 15, May " +
+    "15, August 15 and November 15 for the preceding quarter, and pays that quarter's premium tax when filing " +
+    "it.", "not-stated", "", "", "Per policy: policy transaction report through the SLAS Clearinghouse (Insurance Department page), within 45 days of the coverage effective date.", "Filed through the SLAS Clearinghouse. The Insurance Department's surplus lines page says invoices go " +
+    "out in April, July, October and January, with no grace period, fines up to $25 a day and 9% interest " +
+    "on late tax. § 26-11-118(e) allows a different reporting and payment period under a compact, reciprocal " +
+    "agreement or clearinghouse. The statute says the report is filed 'if applicable' and does not say more " +
+    "about a quarter with no business.")
+];
+var NOT_READ = {
+  AR: "Not counted: the department’s page lists quarterly due days with no year (May 30, August 29, November 29), which may be one year’s dates, and the statute was not read for the rule behind them (November 28, 2026).",
+  CO: "Not read: the Division of Insurance pages and its regulation could not be read for this table on November 28, 2026; the dates found were only on the processing platform’s own page, which no Colorado source read names.",
+  IN: "Not read: the current Indiana Code could not be read as text on the legislature’s site on November 28, 2026, and the department pages read name the filings but give no dates.",
+  MS: "Not read on a state source: the dates found were in the surplus lines association’s producer manual, which does not say which half-year each covers, and the statute could not be read for this table on November 28, 2026.",
+  TN: "Not read: no Tennessee department or Secretary of State page could be read for this table on November 28, 2026, so no date was read.",
+  UT: "Not read on a state source: the rule could not be read for this table on November 28, 2026, and the stamping office’s page dates the payment from its own monthly statement, not from the calendar.",
+  WV: "Not counted: the only dated source that opened on November 28, 2026 was a marked-up copy of the Insurance Commissioner’s rule with two sets of dates; the code sections could not be read for this table."
+};
+var SL_DUE_DATES = {
+  id: "surplus-lines-tax-filing-due-dates",
+  label: "state surplus lines premium tax filing due dates",
+  checkedOn: CHECKED,
+  members: REF_US_STATES_DC,
+  rows: ROWS,
+  notCovered: REF_US_STATES_DC.filter((m) => !ROWS.some((r) => r.code === m.code)).map((m) => ({ code: m.code, reason: NOT_READ[m.code] ?? "Not yet read from an official source for this table." })),
+  // slai.org: the Surplus Line Association of Illinois, the stamping office 215 ILCS 5/445 names; its due-dates page was read.
+  officialHosts: ["slai.org"]
+};
+var num = (day) => civilDayNumber(parseCivilDate(day));
+var fromNum = (n) => formatCivilDate(civilFromDayNumber(n));
+var iso = (y, m, d) => formatCivilDate({ year: y, month: m, day: d });
+var shiftMonth = (y, m, n) => {
+  const idx = y * 12 + (m - 1) + n;
+  const yy = Math.floor(idx / 12);
+  return { y: yy, m: idx - yy * 12 + 1 };
+};
+var isWeekend = (day) => {
+  const w = weekdayName(day);
+  return w === "Saturday" || w === "Sunday";
+};
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+function slPeriodLabel(period, end) {
+  const e = parseCivilDate(end);
+  const len = SL_PERIOD_MONTHS[period];
+  if (period === "year") return `the year ${e.year}`;
+  if (len === 1) return `${MONTHS[e.month - 1]} ${e.year}`;
+  return `${MONTHS[e.month - len]} to ${MONTHS[e.month - 1]} ${e.year}`;
+}
+var HORIZON_DAYS = 800;
+function dueForPeriodEndA(s, end) {
+  if (s.kind === "days") return fromNum(num(end) + s.days);
+  const e = parseCivilDate(end);
+  const t = shiftMonth(e.year, e.month, s.months);
+  const dim = daysInMonth(t.y, t.m);
+  return iso(t.y, t.m, s.day === "last" ? dim : Math.min(s.day, dim));
+}
+function hitsA(s, from, until) {
+  const y0 = parseCivilDate(from).year;
+  const y1 = parseCivilDate(until).year;
+  const out = [];
+  if (s.kind === "dates") {
+    for (let y = y0 - 1; y <= y1 + 1; y += 1) {
+      for (const d of s.dates) {
+        const day = iso(y, d.month, Math.min(d.day, daysInMonth(y, d.month)));
+        if (day >= from && day < until) out.push({ due: day, covers: d.covers });
+      }
+    }
+  } else {
+    const len = SL_PERIOD_MONTHS[s.period];
+    for (let y = y0 - 2; y <= y1 + 1; y += 1) {
+      for (let m = len; m <= 12; m += len) {
+        const end = iso(y, m, daysInMonth(y, m));
+        const due = dueForPeriodEndA(s, end);
+        if (due >= from && due < until) out.push({ due, covers: `business of ${slPeriodLabel(s.period, end)}` });
+      }
+    }
+  }
+  return out.sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : 0);
+}
+function hitOnB(s, n) {
+  const c = civilFromDayNumber(n);
+  const dim = daysInMonth(c.year, c.month);
+  if (s.kind === "dates") {
+    for (const d of s.dates) if (c.month === d.month && c.day === Math.min(d.day, dim)) return d.covers;
+    return null;
+  }
+  const len = SL_PERIOD_MONTHS[s.period];
+  if (s.kind === "days") {
+    const end = civilFromDayNumber(n - s.days);
+    const next = civilFromDayNumber(n - s.days + 1);
+    if (next.day === 1 && end.month % len === 0) return `business of ${slPeriodLabel(s.period, fromNum(n - s.days))}`;
+    return null;
+  }
+  const want = s.day === "last" ? dim : Math.min(s.day, dim);
+  if (c.day !== want) return null;
+  let first = n - c.day + 1;
+  for (let i = 0; i < s.months; i += 1) {
+    const prevLast = civilFromDayNumber(first - 1);
+    first -= prevLast.day;
+  }
+  const p = civilFromDayNumber(first);
+  if (p.month % len !== 0) return null;
+  return `business of ${slPeriodLabel(s.period, iso(p.year, p.month, daysInMonth(p.year, p.month)))}`;
+}
+function hitsB(s, from, until) {
+  const out = [];
+  for (let n = num(from); n < num(until); n += 1) {
+    const covers = hitOnB(s, n);
+    if (covers !== null) out.push({ due: fromNum(n), covers });
+  }
+  return out;
+}
+function slDueScheduleProblem(s) {
+  if (!s || typeof s !== "object") return "no schedule";
+  const whole = (n, lo, hi) => Number.isSafeInteger(n) && n >= lo && n <= hi;
+  if (s.kind === "dates") {
+    if (!Array.isArray(s.dates) || s.dates.length < 1 || s.dates.length > 12) return "one to twelve dates a year";
+    const seen = /* @__PURE__ */ new Set();
+    let prev = 0;
+    for (const d of s.dates) {
+      if (!whole(d.month, 1, 12) || !whole(d.day, 1, daysInMonth(2025, d.month))) return "not a calendar date (February 29 is not one every year)";
+      if (typeof d.covers !== "string" || d.covers.trim().length < 6) return "a date with no words for the business it covers";
+      const key = d.month * 100 + d.day;
+      if (seen.has(String(key))) return "the same date twice";
+      if (key <= prev) return "dates not in calendar order";
+      seen.add(String(key));
+      prev = key;
+    }
+    return "";
+  }
+  if (!(s.period in SL_PERIOD_MONTHS)) return "unknown period";
+  if (s.kind === "period") return whole(s.months, 0, 12) && (s.day === "last" || whole(s.day, 1, 31)) ? "" : "months must be 0 to 12 and the day 1 to 31 or last";
+  if (s.kind === "days") return whole(s.days, 1, 366) ? "" : "days must be 1 to 366";
+  return "unknown kind of schedule";
+}
+var FREQUENCIES = ["monthly", "quarterly", "semiannual", "annual", "mixed", "per-policy"];
+function checkSlDueTable(table = SL_DUE_DATES) {
+  const checks = new CheckList();
+  checks.addAll(refCheckTable(table));
+  const rows = Array.isArray(table.rows) ? table.rows : [];
+  const bad = [];
+  const badFreq = [];
+  const badText = [];
+  for (const r of rows) {
+    if (r.status === "counted") {
+      const p = slDueScheduleProblem(r.schedule);
+      if (p) bad.push(`${r.code} (${p})`);
+    } else if (r.status === "not-counted") {
+      if (r.schedule) bad.push(`${r.code} (has a schedule but is marked not counted)`);
+    } else bad.push(`${r.code} (unknown status)`);
+    if (!FREQUENCIES.includes(r.frequency)) badFreq.push(`${r.code} (unknown frequency)`);
+    else if (r.status === "counted" && r.schedule) {
+      const s = r.schedule;
+      const n = s.kind === "dates" ? s.dates.length : 12 / SL_PERIOD_MONTHS[s.period];
+      const want = n === 12 ? "monthly" : n === 4 ? "quarterly" : n === 2 ? "semiannual" : n === 1 ? "annual" : "mixed";
+      if (r.frequency !== want && !(r.frequency === "mixed" && s.kind === "dates")) badFreq.push(`${r.code} (${r.frequency}, but the schedule has ${n} dates a year)`);
+    }
+    if (!["required", "not-required", "not-stated"].includes(r.zero)) badText.push(`${r.code} (zero report)`);
+    if (typeof r.ruleText !== "string" || r.ruleText.trim().length < 20) badText.push(`${r.code} (rule wording)`);
+    for (const k of ["zeroText", "weekendText", "alsoText", "notes"]) if (typeof r[k] !== "string") badText.push(`${r.code} (${k})`);
+    if (r.status !== "counted" && (typeof r.notes !== "string" || r.notes.trim().length < 20)) badText.push(`${r.code} (the reason it gives no date)`);
+  }
+  checks.that("sl-due-schedules", "Every counted row has a schedule whose numbers are in range, and no other row has one", bad.length === 0, bad.join("; "));
+  checks.that("sl-due-frequency", "Every row names how often it is filed, and a counted row’s frequency is the number of dates its schedule gives a year", badFreq.length === 0, badFreq.join("; "));
+  checks.that("sl-due-text", "Every row states its rule in words, says whether a report with no business is filed, and a row with no date says why", badText.length === 0, badText.join("; "));
+  return checks.all;
+}
+function yearLater(day) {
+  const c = parseCivilDate(day);
+  return iso(c.year + 1, c.month, Math.min(c.day, daysInMonth(c.year + 1, c.month)));
+}
+function slDueDates(fromDate, table = SL_DUE_DATES) {
+  const from = formatCivilDate(parseCivilDate(fromDate, "date"));
+  const until = yearLater(from);
+  const far = fromNum(num(from) + HORIZON_DAYS);
+  const name = (code) => refMemberName(table.members, code);
+  const entries2 = table.rows.map((row2) => {
+    if (row2.status !== "counted" || !row2.schedule) {
+      return { row: row2, name: name(row2.code), next: null, after: null, year: [], nextWeekday: null, nextOnWeekend: false, noDateReason: "Read, but not dated by the calendar (see the row)." };
+    }
+    const hits = hitsA(row2.schedule, from, far);
+    const next = hits[0] ?? null;
+    return {
+      row: row2,
+      name: name(row2.code),
+      next,
+      after: hits[1] ?? null,
+      year: hits.filter((x) => x.due < until),
+      nextWeekday: next ? weekdayName(next.due) : null,
+      nextOnWeekend: next ? isWeekend(next.due) : false,
+      noDateReason: next ? "" : "No due date found in the next two years."
+    };
+  });
+  const dated = entries2.filter((e) => e.next !== null).sort((a, b) => a.next.due < b.next.due ? -1 : a.next.due > b.next.due ? 1 : a.name.localeCompare(b.name));
+  const undated = entries2.filter((e) => e.next === null).sort((a, b) => a.name.localeCompare(b.name));
+  const result = { from, until, dated, undated, notRead: table.notCovered };
+  return { ...result, checks: verifySlDueDates(result, table) };
+}
+var hitText = (h) => h ? `${h.due} (${h.covers})` : "none";
+var listText2 = (hs) => hs.map(hitText).join(", ");
+function verifySlDueDates(r, table = SL_DUE_DATES) {
+  const checks = new CheckList();
+  checks.addAll(checkSlDueTable(table));
+  const byCode = new Map(table.rows.map((row2) => [row2.code, row2]));
+  const far = fromNum(num(r.from) + HORIZON_DAYS);
+  const until = yearLater(r.from);
+  const wrongNext = [];
+  if (r.until !== until) wrongNext.push(`the twelve months end ${r.until}, not ${until}`);
+  const wrongOrder = [];
+  const wrongYear = [];
+  for (const e of r.dated) {
+    const row2 = byCode.get(e.row.code);
+    if (!row2 || row2.status !== "counted" || !row2.schedule) {
+      wrongNext.push(`${e.row.code} (no counted schedule in the table)`);
+      continue;
+    }
+    const again = hitsB(row2.schedule, r.from, far);
+    if (hitText(again[0] ?? null) !== hitText(e.next)) wrongNext.push(`${e.row.code} (${hitText(e.next)} first way, ${hitText(again[0] ?? null)} second way)`);
+    if (hitText(again[1] ?? null) !== hitText(e.after)) wrongNext.push(`${e.row.code} (after: ${hitText(e.after)} first way, ${hitText(again[1] ?? null)} second way)`);
+    if (e.next && e.next.due < r.from) wrongOrder.push(`${e.row.code} (next ${e.next.due} is before ${r.from})`);
+    if (e.next && e.after && e.after.due <= e.next.due) wrongOrder.push(`${e.row.code} (after ${e.after.due} is not later than next ${e.next.due})`);
+    const yearAgain = again.filter((x) => x.due < until);
+    if (listText2(yearAgain) !== listText2(e.year)) wrongYear.push(`${e.row.code} (${e.year.length} dates first way, ${yearAgain.length} second way)`);
+    if (e.year.some((x) => x.due < r.from || x.due >= until)) wrongYear.push(`${e.row.code} (a date outside ${r.from} to ${r.until})`);
+  }
+  for (const e of r.undated) {
+    const row2 = byCode.get(e.row.code);
+    if (row2?.status === "counted" && row2.schedule && hitsB(row2.schedule, r.from, far).length > 0) wrongNext.push(`${e.row.code} (listed with no date, but its schedule gives one)`);
+    if (e.next !== null || e.after !== null || e.year.length > 0) wrongNext.push(`${e.row.code} (listed with no date, but carries dates)`);
+  }
+  checks.that("sl-due-next", "Every next due date, and the one after it, counted again by asking of each day in turn whether it is a due date, is the same date for the same business", wrongNext.length === 0, wrongNext.join("; "));
+  checks.that("sl-due-after-date", "Every next due date is on or after the date given, and the one after it is later", wrongOrder.length === 0, wrongOrder.join("; "));
+  checks.that("sl-due-year", "Every state’s due dates in the twelve months from the date given are the same list counted both ways", wrongYear.length === 0, wrongYear.join("; "));
+  const order = [];
+  for (let i = 1; i < r.dated.length; i += 1) if (r.dated[i - 1].next.due > r.dated[i].next.due) order.push(`${r.dated[i - 1].row.code} before ${r.dated[i].row.code}`);
+  checks.that("sl-due-order", "The states are listed soonest first", order.length === 0, order.join("; "));
+  const seen = /* @__PURE__ */ new Map();
+  for (const e of [...r.dated, ...r.undated]) seen.set(e.row.code, (seen.get(e.row.code) ?? 0) + 1);
+  for (const g of r.notRead) seen.set(g.code, (seen.get(g.code) ?? 0) + 1);
+  const off = table.members.filter((m) => seen.get(m.code) !== 1).map((m) => m.code);
+  checks.that("sl-due-every-state", "Every state is listed once: with a date, read with no date and why, or not read", off.length === 0 && seen.size === table.members.length, `Listed other than once: ${off.join(", ")}`);
+  const unreadDated = r.dated.filter((e) => !byCode.has(e.row.code) || table.notCovered.some((g) => g.code === e.row.code)).map((e) => e.row.code);
+  checks.that("sl-due-unread", "No state that was not read is given a date", unreadDated.length === 0, unreadDated.join(", "));
+  const weekdayWrong = r.dated.filter((e) => e.next !== null && (e.nextOnWeekend !== [0, 6].includes(((num(e.next.due) + 4) % 7 + 7) % 7) || e.nextWeekday !== weekdayName(e.next.due))).map((e) => e.row.code);
+  checks.that("sl-due-weekday", "Each next due date’s weekday is worked out again from its day number", weekdayWrong.length === 0, weekdayWrong.join(", "));
+  const weekend = r.dated.filter((e) => e.nextOnWeekend).map((e) => `${e.row.code} ${e.next.due} (${e.nextWeekday})`);
+  checks.that("sl-due-weekend", "No next due date falls on a Saturday or Sunday (one that does is shown as the rule dates it, not moved; the row says what its source says about weekends)", weekend.length === 0, `On a weekend: ${weekend.join("; ")}`, "warning");
+  return checks.all;
+}
+var ZERO_WORDS = { required: "Filed even with no business", "not-required": "Not filed with no business", "not-stated": "Not stated" };
+var slDueZeroWords = (r) => r.zeroText ? `${ZERO_WORDS[r.zero]}: ${r.zeroText}` : ZERO_WORDS[r.zero];
+var FREQ_WORDS = { monthly: "Monthly", quarterly: "Quarterly", semiannual: "Twice a year", annual: "Once a year", mixed: "Mixed", "per-policy": "Per policy" };
+var slDueFrequencyWords = (r) => FREQ_WORDS[r.frequency];
+
 // packages/agents/src/tables/index.ts
 var MEMBER_SHAPE = /^(?:[A-Za-z]{1,3}|\d{4}-[A-Za-z]{1,3})$/;
 var DAY_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
@@ -621,13 +1050,13 @@ var stampingFees = /* @__PURE__ */ (() => ({
   pick(code, date) {
     const all = sfRowsFor(code);
     if (all.length === 0) return { rows: [], notCovered: gapReason(this.notCovered, code, "Not read for this table yet."), notes: [] };
-    const row = sfRowOn(code, date);
-    if (!row) {
+    const row2 = sfRowOn(code, date);
+    if (!row2) {
       return { rows: [], notCovered: `The table holds this state's fee for policy effective dates ${all.map(sfWindowText).join("; ")}. ${date} is outside them: a fee for that date was not read.`, notes: [] };
     }
-    const notes = [`The row in force for a policy effective ${date} (its window: ${sfWindowText(row)}).`];
-    if (date > row.checkedOn) notes.push(...asReadNotes([row], date));
-    return { rows: [row], notes };
+    const notes = [`The row in force for a policy effective ${date} (its window: ${sfWindowText(row2)}).`];
+    if (date > row2.checkedOn) notes.push(...asReadNotes([row2], date));
+    return { rows: [row2], notes };
   }
 }))();
 var surplusTax = /* @__PURE__ */ (() => ({
@@ -661,7 +1090,49 @@ var surplusTax = /* @__PURE__ */ (() => ({
     return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
   }
 }))();
-var AGENT_TABLES = [surplusTax, stampingFees];
+var SL_DUE_STATUS = /* @__PURE__ */ (() => ({ counted: "Counted", "not-counted": "Read, not counted" }))();
+var slDueTable = /* @__PURE__ */ (() => ({
+  id: "surplus-lines-tax-filing-due-dates",
+  page: "insurance-commissions/surplus-lines-tax-filing-due-dates",
+  section: "insurance-commissions",
+  title: "Surplus lines premium tax filing due dates by state",
+  pageTitle: "Surplus Lines Tax Filing Due Dates by State, with the next due date",
+  description: "When each state's surplus lines premium tax report and payment is due and how often (monthly, quarterly, twice a year or once a year), as the state's statute, rule or insurance department page dates it, whether a report is filed for a period with no business where the source says, and any other filing it names; with a date given, the next due date and the business it covers. Use it when someone asks when surplus lines (excess and surplus) premium tax is due in a state, or the next filing date.",
+  question: "When is the next surplus lines premium tax filing due in Nebraska?",
+  subject: "surplus lines premium tax filing due dates by state",
+  notAdvice: "Mathproven gives dates only, not legal or tax advice. It does not say who has to file in a state, or what. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency or stamping office whose rules are cited here.",
+  memberNoun: STATE_NOUN,
+  memberHelp: STATES_HELP,
+  members: SL_DUE_DATES.members,
+  table: SL_DUE_DATES,
+  rows: SL_DUE_DATES.rows,
+  notCovered: SL_DUE_DATES.notCovered,
+  check: once(() => checkSlDueTable(SL_DUE_DATES)),
+  codeOf: (r) => r.code,
+  sources: (r) => [{ citation: r.citation, sourceUrl: r.sourceUrl, checkedOn: r.checkedOn }],
+  rowText: (r) => joinText([
+    `Status: ${SL_DUE_STATUS[r.status]}`,
+    `How often: ${slDueFrequencyWords(r)}`,
+    `Due (our words): ${r.ruleText}`,
+    `Report with no business: ${slDueZeroWords(r)}`,
+    r.weekendText && `Weekends (our summary of the source): ${r.weekendText}`,
+    r.alsoText && `Also (our summary): ${r.alsoText}`,
+    r.notes && `Notes (our summary): ${r.notes}`
+  ]),
+  dateRule: `${AS_READ_RULE} For a counted row, the date is also the day the next due date is counted from (that day included).`,
+  pick(code, date) {
+    const picked = asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+    const row2 = picked.rows[0];
+    if (!row2 || row2.status !== "counted" || date < row2.checkedOn) return picked;
+    const result = slDueDates(date);
+    if (result.checks.some((c) => !c.passed && c.severity === "error")) return picked;
+    const e = result.dated.find((x) => x.row.code === row2.code);
+    if (!e?.next) return picked;
+    const after = e.after ? ` The one after that is ${e.after.due} (${e.after.covers}).` : "";
+    return { ...picked, notes: [...picked.notes, `From ${date}, the next due date is ${e.next.due}, a ${e.nextWeekday}, for ${e.next.covers}, counted two ways.${after}`] };
+  }
+}))();
+var AGENT_TABLES = [surplusTax, stampingFees, slDueTable];
 function tablePageUrl(t, ref) {
   return `${SITE}/${t.page}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 }
@@ -742,6 +1213,11 @@ var EXAMPLES = {
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
   ],
+  "charity-registration-fees-by-state": [
+    { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
+    { label: "Michigan registers charities with no fee", args: { member: "MI", date: "2026-12-01" }, verified: true, contains: ["Status: No fee"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-01" }, verified: true, contains: ["not covered"] }
+  ],
   "charity-registration-renewal-dates-by-state": [
     { label: "Pennsylvania's rule, from the page's worked example", args: { member: "PA", date: "2026-11-25" }, verified: true, contains: ["Status: Counted", "Renewal rule (our words):", "Extension:"] },
     { label: "Georgia is not covered: not read for this table", args: { member: "GA" }, verified: true, contains: ["not covered"] }
@@ -814,6 +1290,12 @@ var EXAMPLES = {
     { label: "Michigan is not covered: not read", args: { member: "MI", date: "2026-12-15" }, verified: true, contains: ["not covered"] },
     { label: "A policy date before every window the table holds is not covered", args: { member: "NY", date: "2022-06-01" }, verified: true, contains: ["not covered", "a fee for that date was not read"] }
   ],
+  "surplus-lines-tax-filing-due-dates": [
+    { label: "The page's worked example: Florida, counting from December 1, 2026", args: { member: "FL", date: "2026-12-01" }, verified: true, contains: ["How often: Quarterly", "the next due date is 2027-02-14, a Sunday, for business of October to December 2026", "https://"] },
+    { label: "Nebraska, due the day counted from", args: { member: "NE", date: "2026-12-01" }, verified: true, contains: ["the next due date is 2026-12-01"] },
+    { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
+    { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
+  ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
     { label: "A date before the row was read: the earlier rule is not covered", args: { member: "PA", date: "2024-06-30" }, verified: true, contains: ["not covered here"] }
@@ -868,6 +1350,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...INSURANCE_COMMISSIONS, ...lookupEntries()];
-var names = ["insurance_commission_calculator", "commission_statement_to_excel", "commission_summary_by_carrier", "commission_tracking_template", "commission_expected_vs_paid_reconciliation", "missing_insurance_commission_finder", "producer_commission_split_calculator", "surplus_lines_tax_on_policy_list", "surplus_lines_tax_rates", "surplus_lines_stamping_fees"];
+var names = ["insurance_commission_calculator", "commission_statement_to_excel", "commission_summary_by_carrier", "commission_tracking_template", "commission_expected_vs_paid_reconciliation", "missing_insurance_commission_finder", "producer_commission_split_calculator", "surplus_lines_tax_on_policy_list", "surplus_lines_tax_rates", "surplus_lines_stamping_fees", "surplus_lines_tax_filing_due_dates"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.4", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.5", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

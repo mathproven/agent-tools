@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -12,27 +12,29 @@ import {
   TRUCKING_NOT_FOR_AGENTS
 } from "./lib/trucking.mjs";
 import {
+  PROPERTY_MANAGEMENT,
+  PROPERTY_MANAGEMENT_NOT_FOR_AGENTS
+} from "./lib/property-management.mjs";
+import "./lib/strPayout.mjs";
+import {
   CONSTRUCTION,
   CONSTRUCTION_NOT_FOR_AGENTS
 } from "./lib/construction.mjs";
 import "./lib/payappcheck.mjs";
 import "./lib/promptPay.mjs";
 import "./lib/lienWaiver.mjs";
-import {
-  PROPERTY_MANAGEMENT,
-  PROPERTY_MANAGEMENT_NOT_FOR_AGENTS
-} from "./lib/property-management.mjs";
-import "./lib/strPayout.mjs";
 import "./lib/percent.mjs";
-import {
-  GENERAL
-} from "./lib/general.mjs";
 import {
   BOOKKEEPING,
   BOOKKEEPING_NOT_FOR_AGENTS
 } from "./lib/bookkeeping.mjs";
+import "./lib/cardRec.mjs";
 import "./lib/dormancyPeriods.mjs";
 import "./lib/recDifference.mjs";
+import "./lib/duplicates.mjs";
+import {
+  GENERAL
+} from "./lib/general.mjs";
 import "./lib/cells.mjs";
 import {
   INSURANCE_COMMISSIONS,
@@ -451,7 +453,7 @@ async function runEntry(entry, rawArgs, ctx) {
 }
 
 // packages/agents/src/version.ts
-var AGENTS_VERSION = "0.1.0";
+var AGENTS_VERSION = "0.1.4";
 
 // packages/agents/src/mcp.ts
 var LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -825,6 +827,11 @@ var EXAMPLES = {
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
   ],
+  "charity-registration-fees-by-state": [
+    { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
+    { label: "Michigan registers charities with no fee", args: { member: "MI", date: "2026-12-01" }, verified: true, contains: ["Status: No fee"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-01" }, verified: true, contains: ["not covered"] }
+  ],
   "charity-registration-renewal-dates-by-state": [
     { label: "Pennsylvania's rule, from the page's worked example", args: { member: "PA", date: "2026-11-25" }, verified: true, contains: ["Status: Counted", "Renewal rule (our words):", "Extension:"] },
     { label: "Georgia is not covered: not read for this table", args: { member: "GA" }, verified: true, contains: ["not covered"] }
@@ -896,6 +903,12 @@ var EXAMPLES = {
     { label: "The page's worked example: New York, a policy effective January 15, 2027", args: { member: "NY", date: "2027-01-15" }, verified: true, contains: ["0.17%", "2027-01-01 on"] },
     { label: "Michigan is not covered: not read", args: { member: "MI", date: "2026-12-15" }, verified: true, contains: ["not covered"] },
     { label: "A policy date before every window the table holds is not covered", args: { member: "NY", date: "2022-06-01" }, verified: true, contains: ["not covered", "a fee for that date was not read"] }
+  ],
+  "surplus-lines-tax-filing-due-dates": [
+    { label: "The page's worked example: Florida, counting from December 1, 2026", args: { member: "FL", date: "2026-12-01" }, verified: true, contains: ["How often: Quarterly", "the next due date is 2027-02-14, a Sunday, for business of October to December 2026", "https://"] },
+    { label: "Nebraska, due the day counted from", args: { member: "NE", date: "2026-12-01" }, verified: true, contains: ["the next due date is 2026-12-01"] },
+    { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
+    { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
   ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
@@ -2513,4 +2526,4 @@ var NOT_FOR_AGENTS = [
 // mp-entry:mp-entry:main
 var all = [...ENTRIES];
 var entries = all.filter((e) => e.kind !== "lookup");
-runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.4", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });
+runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.5", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });

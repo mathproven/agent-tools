@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.4. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -121,6 +121,243 @@ function verifyCam(r) {
   return checks.all;
 }
 
+// packages/core/src/property/camCap.ts
+var CAM_CAP_TYPES = ["cumulative-compounding", "cumulative-simple", "noncumulative-compounding", "noncumulative-simple"];
+var CAM_CAP_TYPE_LABELS = {
+  "cumulative-compounding": "Cumulative, compounding",
+  "cumulative-simple": "Cumulative, non-compounding",
+  "noncumulative-compounding": "Non-cumulative, compounding",
+  "noncumulative-simple": "Non-cumulative, non-compounding"
+};
+var camCapIsCumulative = (t) => t === "cumulative-compounding" || t === "cumulative-simple";
+var isCompounding = (t) => t === "cumulative-compounding" || t === "noncumulative-compounding";
+var MAX_YEARS = 30;
+var MAX_INCREASE_BP = 1e5;
+function mulDivRound(a, num, den) {
+  const n = a * num;
+  const negative = n < 0n !== den < 0n;
+  const an = n < 0n ? -n : n;
+  const ad = den < 0n ? -den : den;
+  let q = an / ad;
+  if (2n * (an % ad) >= ad) q += 1n;
+  if (q > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("An amount is too large to work with.");
+  const result = Number(q);
+  return negative && result !== 0 ? -result : result;
+}
+function validate(input) {
+  assertCents(input.baseControllable, "base-year controllable expenses");
+  if (input.baseControllable < 0) throw new Error("Base-year controllable expenses cannot be negative.");
+  if (!Number.isSafeInteger(input.increaseBp) || input.increaseBp < 0 || input.increaseBp > MAX_INCREASE_BP) {
+    throw new Error("The allowed increase must be a percentage from 0 to 1,000 a year.");
+  }
+  if (!CAM_CAP_TYPES.includes(input.type)) throw new Error("The cap type must be cumulative or non-cumulative, compounding or non-compounding.");
+  if (!Array.isArray(input.years) || input.years.length === 0) throw new Error("Enter at least one year after the base year.");
+  if (input.years.length > MAX_YEARS) throw new Error(`At most ${MAX_YEARS} years after the base year can be worked out.`);
+  input.years.forEach((y, i) => {
+    const name = y.label || `Year ${i + 1}`;
+    assertCents(y.controllable, `controllable expenses for ${name}`);
+    assertCents(y.uncontrollable, `uncontrollable expenses for ${name}`);
+    if (y.controllable < 0) throw new Error(`Controllable expenses for ${name} are negative. Enter zero or more.`);
+    if (y.uncontrollable < 0) throw new Error(`Uncontrollable expenses for ${name} are negative. Enter zero or more.`);
+  });
+  if (input.tenantShareBp !== void 0 && (!Number.isSafeInteger(input.tenantShareBp) || input.tenantShareBp < 0 || input.tenantShareBp > 1e4)) {
+    throw new Error("The tenant share must be a percentage from 0 to 100.");
+  }
+}
+function runType(input, type) {
+  const B = BigInt(input.baseControllable);
+  const r = BigInt(input.increaseBp);
+  const step = mulDivRound(B, r, 10000n);
+  const caps = [];
+  const billed = [];
+  const yoy = [];
+  let prior = input.baseControllable;
+  let growth = 1n;
+  let scale = 1n;
+  input.years.forEach((y, i) => {
+    const n = i + 1;
+    growth *= 10000n + r;
+    scale *= 10000n;
+    const yearOverYear = isCompounding(type) ? mulDivRound(BigInt(prior), 10000n + r, 10000n) : prior + step;
+    let cap;
+    if (type === "cumulative-compounding") cap = mulDivRound(B, growth, scale);
+    else if (type === "cumulative-simple") cap = input.baseControllable + mulDivRound(B, r * BigInt(n), 10000n);
+    else cap = yearOverYear;
+    const b = Math.min(y.controllable, cap);
+    caps.push(cap);
+    billed.push(b);
+    yoy.push(yearOverYear);
+    prior = b;
+  });
+  return { caps, billed, yoy };
+}
+function computeCamCap(input) {
+  validate(input);
+  const run = runType(input, input.type);
+  const share = input.tenantShareBp;
+  let room = 0;
+  const years = input.years.map((y, i) => {
+    const cap = run.caps[i];
+    const billed = run.billed[i];
+    const recoverable = y.uncontrollable + billed;
+    const carried = camCapIsCumulative(input.type) ? Math.min(room, Math.max(0, billed - run.yoy[i])) : 0;
+    room += cap - billed - carried;
+    return {
+      ...y,
+      n: i + 1,
+      cap,
+      billedControllable: billed,
+      excess: y.controllable - billed,
+      unusedRoom: cap - billed,
+      carriedRoomUsed: carried,
+      recoverable,
+      tenantShare: share === void 0 ? null : mulDivRound(BigInt(recoverable), BigInt(share), 10000n)
+    };
+  });
+  const comparison = CAM_CAP_TYPES.map((type) => {
+    const t = runType(input, type);
+    const billed = sum(t.billed);
+    return { type, lastCap: t.caps[t.caps.length - 1], billedControllable: billed, excess: sum(input.years.map((y) => y.controllable)) - billed };
+  });
+  const result = {
+    input,
+    baseIncrease: mulDivRound(BigInt(input.baseControllable), BigInt(input.increaseBp), 10000n),
+    years,
+    totals: {
+      controllable: sum(years.map((y) => y.controllable)),
+      uncontrollable: sum(years.map((y) => y.uncontrollable)),
+      billedControllable: sum(years.map((y) => y.billedControllable)),
+      excess: sum(years.map((y) => y.excess)),
+      carriedRoomUsed: sum(years.map((y) => y.carriedRoomUsed)),
+      recoverable: sum(years.map((y) => y.recoverable)),
+      tenantShare: share === void 0 ? null : sum(years.map((y) => y.tenantShare ?? 0))
+    },
+    comparison
+  };
+  return { ...result, checks: verifyCamCap(result) };
+}
+function halfUp(base, num, den) {
+  return (2n * base * num + den) / (2n * den);
+}
+function isRounded(amount, base, num, den) {
+  return BigInt(amount) === halfUp(base, num, den);
+}
+function typeAgain(input, type) {
+  const B = BigInt(input.baseControllable);
+  const rate = BigInt(input.increaseBp);
+  const step = halfUp(B, rate, 10000n);
+  let prior = B;
+  let lastCap = 0n;
+  let billed = 0n;
+  input.years.forEach((y, i) => {
+    const n = BigInt(i + 1);
+    let cap;
+    if (type === "cumulative-compounding") cap = halfUp(B, (10000n + rate) ** n, 10000n ** n);
+    else if (type === "cumulative-simple") cap = B + halfUp(B * n, rate, 10000n);
+    else if (type === "noncumulative-compounding") cap = halfUp(prior, 10000n + rate, 10000n);
+    else cap = prior + step;
+    const c = BigInt(y.controllable);
+    const b = c < cap ? c : cap;
+    billed += b;
+    prior = b;
+    lastCap = cap;
+  });
+  return { lastCap, billed };
+}
+function verifyCamCap(r) {
+  const input = r.input;
+  const checks = new CheckList();
+  const B = BigInt(input.baseControllable);
+  const rate = BigInt(input.increaseBp);
+  const type = input.type;
+  const ys = r.years;
+  const changed = input.years.flatMap((y, i) => {
+    const o = ys[i];
+    return o && o.label === y.label && o.controllable === y.controllable && o.uncontrollable === y.uncontrollable && o.n === i + 1 ? [] : [y.label || `Year ${i + 1}`];
+  });
+  checks.that("years-as-entered", "Every year entered is here, in order, with the amounts entered", changed.length === 0 && ys.length === input.years.length, `Years changed or missing: ${changed.join(", ") || `${ys.length} years for ${input.years.length} entered`}`);
+  checks.that("base-increase", "Increase a year on the base = base-year controllable × the allowed increase, to the cent", isRounded(r.baseIncrease, B, rate, 10000n), `${formatUSD(r.baseIncrease)} is not the base × the increase`);
+  const badCaps = [];
+  let exactNum = B;
+  let exactDen = 1n;
+  ys.forEach((y, i) => {
+    exactNum *= 10000n + rate;
+    exactDen *= 10000n;
+    const prior = BigInt(i === 0 ? input.baseControllable : ys[i - 1].billedControllable);
+    let ok;
+    if (type === "cumulative-compounding") ok = isRounded(y.cap, exactNum, 1n, exactDen);
+    else if (type === "cumulative-simple") ok = isRounded(y.cap - input.baseControllable, B * BigInt(i + 1), rate, 10000n);
+    else if (type === "noncumulative-compounding") ok = isRounded(y.cap, prior, 10000n + rate, 10000n);
+    else ok = BigInt(y.cap) === prior + BigInt(r.baseIncrease);
+    if (!ok) badCaps.push(y.label || `Year ${i + 1}`);
+  });
+  const capRule = {
+    "cumulative-compounding": "Each cap = base-year controllable × (1 + increase) for each year since the base, rounded once",
+    "cumulative-simple": "Each cap = base-year controllable + the base × the increase × years since the base",
+    "noncumulative-compounding": "Each cap = the prior year's billed controllable × (1 + increase)",
+    "noncumulative-simple": "Each cap = the prior year's billed controllable + the base × the increase"
+  };
+  checks.that("caps", capRule[type], badCaps.length === 0, `Caps that do not follow the rule: ${badCaps.join(", ")}`);
+  const badYears = ys.filter(
+    (y) => y.billedControllable !== Math.min(y.controllable, y.cap) || y.excess !== y.controllable - y.billedControllable || y.unusedRoom !== y.cap - y.billedControllable || y.recoverable !== y.uncontrollable + y.billedControllable || y.excess < 0 || y.unusedRoom < 0
+  ).map((y) => y.label);
+  checks.that("year-arithmetic", "Each year: billed = the lesser of controllable and the cap, billed + excess = controllable, uncontrollable + billed = recoverable", badYears.length === 0, `Years that do not add up: ${badYears.join(", ")}`);
+  const badCarried = ys.filter((y, i) => {
+    if (!camCapIsCumulative(type)) return y.carriedRoomUsed !== 0;
+    const left = BigInt(sum(ys.slice(0, i).map((e) => e.cap - e.billedControllable - e.carriedRoomUsed)));
+    const prior = BigInt(i === 0 ? input.baseControllable : ys[i - 1].billedControllable);
+    const yoy = type === "cumulative-compounding" ? halfUp(prior, 10000n + rate, 10000n) : prior + halfUp(B, rate, 10000n);
+    const over = BigInt(y.billedControllable) - yoy;
+    const used = over > 0n ? over < left ? over : left : 0n;
+    return BigInt(y.carriedRoomUsed) !== used;
+  }).map((y) => y.label);
+  checks.that("carried-room", "Room carried from earlier years and used = billed above a year-over-year cap, at most the room earlier years left unused (cumulative caps only)", badCarried.length === 0, `Years whose carried room does not match: ${badCarried.join(", ")}`);
+  const t = r.totals;
+  const controllable = sum(input.years.map((y) => y.controllable));
+  const uncontrollable = sum(input.years.map((y) => y.uncontrollable));
+  checks.cents("controllable-total", "Controllable expenses total = the years entered, added up", controllable, t.controllable);
+  checks.cents("billed-plus-excess", "Billed controllable + excess not billed = controllable expenses, over all years", controllable, t.billedControllable + t.excess);
+  checks.cents("recoverable-two-ways", "Recoverable total = uncontrollable + controllable − excess, from the totals", uncontrollable + controllable - t.excess, t.recoverable);
+  const shown = [
+    ["uncontrollable", t.uncontrollable, uncontrollable],
+    ["billed controllable", t.billedControllable, sum(ys.map((y) => y.billedControllable))],
+    ["excess", t.excess, sum(ys.map((y) => y.excess))],
+    ["carried room used", t.carriedRoomUsed, sum(ys.map((y) => y.carriedRoomUsed))],
+    ["recoverable", t.recoverable, sum(ys.map((y) => y.recoverable))],
+    ["tenant share", t.tenantShare, input.tenantShareBp === void 0 ? null : sum(ys.map((y) => y.tenantShare ?? 0))]
+  ];
+  const wrong = shown.filter(([, a, b]) => a !== b).map(([name]) => name);
+  checks.that("summary-totals", "The summary totals match the years", wrong.length === 0, `Totals that do not match: ${wrong.join(", ")}`);
+  if (input.tenantShareBp !== void 0) {
+    const s = BigInt(input.tenantShareBp);
+    const off = ys.filter((y) => y.tenantShare === null || !isRounded(y.tenantShare, BigInt(y.recoverable), s, 10000n)).map((y) => y.label);
+    checks.that("tenant-share", "Each year's tenant share = recoverable × the tenant's share, to the cent", off.length === 0, `Shares that do not match: ${off.join(", ")}`);
+  } else {
+    checks.that("tenant-share", "No tenant share is shown when none is entered", ys.every((y) => y.tenantShare === null) && t.tenantShare === null, "A tenant share is shown with no share entered");
+  }
+  const mine = r.comparison.find((c) => c.type === type);
+  checks.that(
+    "comparison-matches",
+    "The comparison row for the chosen type matches the years shown",
+    !!mine && mine.billedControllable === t.billedControllable && mine.excess === t.excess && mine.lastCap === (ys[ys.length - 1]?.cap ?? -1),
+    "The chosen type in the comparison does not match the years shown"
+  );
+  const badRows = CAM_CAP_TYPES.filter((type2) => {
+    const c = r.comparison.find((x) => x.type === type2);
+    if (!c) return true;
+    const again = typeAgain(input, type2);
+    return BigInt(c.billedControllable) !== again.billed || BigInt(c.lastCap) !== again.lastCap || c.billedControllable + c.excess !== controllable;
+  }).map((type2) => CAM_CAP_TYPE_LABELS[type2]);
+  checks.that("comparison-rows", "Each type in the comparison is worked out again from its own rule, and billed + excess = controllable expenses", badRows.length === 0 && r.comparison.length === CAM_CAP_TYPES.length, `Rows that do not match their rule: ${badRows.join(", ") || "a type is missing"}`);
+  checks.that("increase-entered", "An allowed increase is entered", input.increaseBp > 0, "The allowed increase is 0%, so every cap equals the base year (or the prior year billed)", "warning");
+  checks.that("base-entered", "Base-year controllable expenses are entered", input.baseControllable > 0, "Base-year controllable expenses are zero, so the caps are zero", "warning");
+  if (!camCapIsCumulative(type)) {
+    const lost = sum(ys.slice(0, -1).map((y) => y.unusedRoom));
+    checks.that("room-lost", "No room under the cap is lost before the last year", lost === 0, `Under a non-cumulative cap, ${formatUSD(lost)} of room under the caps is lost before the last year: a low year lowers the caps after it`, "warning");
+  }
+  return checks.all;
+}
+
 // packages/core/src/property/camGrossUp.ts
 var MAX_AREA = 1e9;
 var MAX_READINGS = 366;
@@ -128,7 +365,7 @@ function gcd(a, b) {
   while (b !== 0n) [a, b] = [b, a % b];
   return a;
 }
-function mulDivRound(a, num, den) {
+function mulDivRound2(a, num, den) {
   if (den === 0n) throw new Error("division by zero");
   const n = BigInt(a) * num;
   const negative = n < 0n !== den < 0n;
@@ -152,7 +389,7 @@ function capAmountOf(cap) {
   return cap.kind === "amount" ? cap.amount : cap.priorYear + applyRate(cap.priorYear, cap.increaseBp);
 }
 function grossUpVariable(amounts, num, den) {
-  const total = mulDivRound(sum(amounts), num, den);
+  const total = mulDivRound2(sum(amounts), num, den);
   const exact = amounts.map((a) => BigInt(a) * num);
   const floors = exact.map((e) => e / den);
   let leftover = BigInt(total) - floors.reduce((a, b) => a + b, 0n);
@@ -164,7 +401,7 @@ function grossUpVariable(amounts, num, den) {
   }
   return { total, lines: floors.map((f) => Number(f)) };
 }
-function validate(input) {
+function validate2(input) {
   const area = input.totalLeasableSqFt;
   if (!Number.isSafeInteger(area) || area <= 0 || area > MAX_AREA) {
     throw new Error("Total leasable area must be a positive whole number of square feet.");
@@ -215,7 +452,7 @@ function grossUpFactorText(factor, places = 4) {
   return places > 0 ? `${whole}.${frac}` : `${whole}`;
 }
 function computeCamGrossUp(input) {
-  validate(input);
+  validate2(input);
   const { num, den, applies } = rawFactor(input);
   const variableIdx = input.lines.flatMap((l, i) => l.variable ? [i] : []);
   const grossed = grossUpVariable(variableIdx.map((i) => input.lines[i].amount), num, den);
@@ -275,7 +512,7 @@ function computeCamGrossUp(input) {
       controllable,
       capAmount,
       capReduction,
-      wholePoolGrossedUp: mulDivRound(fixed + variableActual, num, den)
+      wholePoolGrossedUp: mulDivRound2(fixed + variableActual, num, den)
     },
     pool,
     unleased: split.landlordShare,
@@ -312,20 +549,20 @@ function verifyCamGrossUp(r) {
   checks.that("lines-as-entered", "Each line keeps the amount and the variable and controllable marks entered", changed.length === 0 && r.lines.length === input.lines.length, `Lines changed or missing: ${changed.join(", ") || `${r.lines.length} lines for ${input.lines.length} entered`}`);
   checks.cents("fixed-not-grossed", "Fixed lines are not grossed up: they enter at their actual amounts", fixedActual, sum(fixedLines.map((l) => l.grossedUp)));
   checks.equal("factor", "Gross-up factor = gross-up occupancy ÷ actual occupancy (1 when actual is at or above it)", factorOk ? `${num / lowest}/${den / lowest}` : "no actual occupancy", `${r.factor.numerator}/${r.factor.denominator}`);
-  checks.cents("variable-grossed", "Grossed-up variable lines = actual variable × factor, rounded once to the cent", mulDivRound(variableActual, num, den), variableGrossed);
+  checks.cents("variable-grossed", "Grossed-up variable lines = actual variable × factor, rounded once to the cent", mulDivRound2(variableActual, num, den), variableGrossed);
   const offLines = variableLines.filter((l) => !withinCent2(l.grossedUp, l.amount, num, den)).map((l) => l.category);
   checks.that("lines-factor", "Each variable line = its actual amount × factor, to the cent", offLines.length === 0, `Not within a cent of actual × factor: ${offLines.join(", ")}`);
   let capAmount = null;
   if (input.cap) {
     const c = input.cap;
-    capAmount = c.kind === "amount" ? c.amount : mulDivRound(c.priorYear, 10000n + BigInt(c.increaseBp), 10000n);
+    capAmount = c.kind === "amount" ? c.amount : mulDivRound2(c.priorYear, 10000n + BigInt(c.increaseBp), 10000n);
     if (c.kind === "increase") checks.cents("cap-amount", "Cap = prior-year controllable expenses + the allowed increase", capAmount, r.totals.capAmount ?? 0);
     const controllable = sum(controllableLines.map((l) => l.grossedUp));
     checks.cents("cap-applied", "Controllable lines in the pool = the lesser of their grossed-up total and the cap", Math.min(controllable, capAmount), sum(controllableLines.map((l) => l.inPool)));
   }
   const badLines = r.lines.filter((l) => l.inPool !== l.grossedUp - l.capReduction || l.capReduction < 0 || l.capReduction > l.grossedUp || l.capReduction !== 0 && (!l.controllable || !input.cap)).map((l) => l.category);
   checks.that("line-arithmetic", "Each line: grossed up − cap reduction = in pool, with reductions on controllable lines only", badLines.length === 0, `Lines that do not add up: ${badLines.join(", ")}`);
-  const increase = mulDivRound(variableActual, num - den, den);
+  const increase = mulDivRound2(variableActual, num - den, den);
   const capReduction = capAmount === null ? 0 : Math.max(0, sum(controllableLines.map((l) => l.grossedUp)) - capAmount);
   checks.cents("pool-lines", "Grossed-up pool = the lines in the pool, added line by line", sum(r.lines.map((l) => l.inPool)), r.pool);
   checks.cents("pool-two-ways", "Grossed-up pool = fixed + actual variable + gross-up increase − cap reduction, from the totals", fixedActual + variableActual + increase - capReduction, r.pool);
@@ -340,7 +577,7 @@ function verifyCamGrossUp(r) {
     ["controllable", t.controllable, sum(controllableLines.map((l) => l.grossedUp))],
     ["cap", t.capAmount, capAmount],
     ["cap reduction", t.capReduction, capReduction],
-    ["factor on every line", t.wholePoolGrossedUp, mulDivRound(fixedActual + variableActual, num, den)],
+    ["factor on every line", t.wholePoolGrossedUp, mulDivRound2(fixedActual + variableActual, num, den)],
     ["actual occupancy", r.occupancy.actualBp, Number((occupiedScaled * 2n + readingsArea) / (2n * readingsArea))],
     ["occupied-area figures", r.occupancy.readings, input.occupiedSqFt.length],
     ["whether a gross-up applies", Number(r.occupancy.applies), Number(applies)]
@@ -381,7 +618,7 @@ function gcd2(a, b) {
   while (b !== 0n) [a, b] = [b, a % b];
   return a;
 }
-function mulDivRound2(a, num, den) {
+function mulDivRound3(a, num, den) {
   if (den === 0n) throw new Error("division by zero");
   const n = BigInt(a) * num;
   const negative = n < 0n !== den < 0n;
@@ -401,7 +638,7 @@ function factorOf(grossUpBp, area, occupied) {
   return { num: target, den: actual, applies: true };
 }
 function grossUpVariable2(amounts, num, den) {
-  const total = mulDivRound2(sum(amounts), num, den);
+  const total = mulDivRound3(sum(amounts), num, den);
   const exact = amounts.map((a) => BigInt(a) * num);
   const floors = exact.map((e) => e / den);
   let leftover = BigInt(total) - floors.reduce((a, b) => a + b, 0n);
@@ -423,7 +660,7 @@ function adjustYear(amounts, variable, num, den) {
   });
   return out;
 }
-function validate2(input) {
+function validate3(input) {
   const area = input.totalLeasableSqFt;
   if (!Number.isSafeInteger(area) || area <= 0 || area > MAX_AREA2) throw new Error("Total leasable area must be a positive whole number of square feet.");
   const b = input.base;
@@ -475,7 +712,7 @@ function yearOf(actual, adjusted, f, occupied, area) {
   };
 }
 function computeExpenseStop(input) {
-  validate2(input);
+  validate3(input);
   const area = input.totalLeasableSqFt;
   const isBaseYear = input.base.kind === "base-year";
   const variable = input.lines.map((l) => l.variable);
@@ -572,7 +809,7 @@ function verifyExpenseStop(r) {
   checks.cents(
     "current-variable",
     "Comparison year variable lines = actual × factor, rounded once to the cent",
-    mulDivRound2(sum(variable.map((l) => l.currentAmount)), fc.num, fc.den),
+    mulDivRound3(sum(variable.map((l) => l.currentAmount)), fc.num, fc.den),
     sum(variable.map((l) => l.currentAdjusted))
   );
   const offCurrent = variable.filter((l) => !withinCent3(l.currentAdjusted, l.currentAmount, fc.num, fc.den)).map((l) => l.category);
@@ -581,7 +818,7 @@ function verifyExpenseStop(r) {
     checks.cents(
       "base-variable",
       "Base year variable lines = actual × factor, rounded once to the cent",
-      mulDivRound2(sum(variable.map((l) => l.baseAmount)), fb.num, fb.den),
+      mulDivRound3(sum(variable.map((l) => l.baseAmount)), fb.num, fb.den),
       sum(variable.map((l) => l.baseAdjusted))
     );
     const offBase = variable.filter((l) => !withinCent3(l.baseAdjusted, l.baseAmount, fb.num, fb.den)).map((l) => l.category);
@@ -2376,7 +2613,103 @@ var ownerTemplate = {
     }
   ]
 };
-var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
+var camCap = {
+  name: "cam_cap_controllable_expenses",
+  page: `${SECTION}/cam-cap-calculator`,
+  section: SECTION,
+  kind: "tool",
+  title: "CAM cap: each year’s cap on controllable expenses under the four cap types",
+  description: "Works out each year’s cap on controllable CAM expenses from a base year and an allowed increase, under the cap type a lease names: cumulative or non-cumulative (measured from the base year, or from the prior year’s billed amount), compounding or non-compounding. For each year: the cap, the controllable expenses billed under it, the excess not billed, the room left (carried or lost), room carried from earlier years and used, uncontrollable expenses passed through uncapped, the recoverable amount and an optional tenant share; and the same years under all four types side by side. Each cap is checked against the exact figure it rounds from, and the totals two ways. Use it when someone asks what a CAM or operating expense cap allows each year, whether a cap is cumulative or compounding, or how much a cap kept out. Not for gross-ups, base years or expense stops, and not for deciding what a lease’s cap wording means.",
+  question: "Our lease caps controllable CAM at 5% a year, cumulative and compounding, from a 2022 base of $100,000. What could be billed each year since?",
+  inputs: [
+    { name: "baseYear", kind: "year", label: "Base year", description: "The base year the cap starts from, such as 2022. The years given after it are numbered from the next year.", required: true },
+    { name: "baseControllable", kind: "amount", label: "Base-year controllable expenses", description: "The base year’s controllable expenses, zero or more.", required: true },
+    { name: "increasePercent", kind: "number", label: "Allowed increase a year, percent", description: "The cap’s allowed increase a year as a percent, such as 5 or 3.5.", required: true },
+    { name: "capType", kind: "choice", label: "Cap type", description: "cumulative-compounding, cumulative-simple (non-compounding), noncumulative-compounding, or noncumulative-simple (non-compounding).", required: true, choices: CAM_CAP_TYPES },
+    { name: "controllable", kind: "amounts", label: "Controllable expenses by year", description: 'Each year’s controllable expenses before the cap, in order from the year after the base year, like ["98,000.00", "112,000.00"]. At most 30.', required: true },
+    { name: "uncontrollable", kind: "amounts", label: "Uncontrollable expenses by year", description: "Optional. Each year’s uncontrollable expenses (passed through uncapped), one for each controllable figure; zero when not given.", required: false },
+    { name: "tenantSharePercent", kind: "number", label: "Tenant share percent", description: "Optional. A tenant’s pro rata share as a percent, such as 12.5, for that tenant’s part of each year’s recoverable amount.", required: false },
+    { name: "property", kind: "text", label: "Property", description: "Optional. The property’s name, for the result’s heading.", required: false }
+  ],
+  limits: "site",
+  notAdvice: "Mathproven calculates from the base year, increase, cap type and expenses given; it does not decide what a lease’s cap covers or which type its wording makes.",
+  run({ values }) {
+    const baseYear = Number(values.baseYear);
+    if (!Number.isSafeInteger(baseYear)) throw new AgentInputError('"baseYear" must be a four-digit year, such as 2022.');
+    const base = cents(values.baseControllable);
+    if (base === void 0) throw new AgentInputError('"baseControllable" is needed.');
+    const type = String(values.capType ?? "");
+    if (!CAM_CAP_TYPES.includes(type)) throw new AgentInputError(`"capType" must be one of ${CAM_CAP_TYPES.join(", ")}.`);
+    const controllable = Array.isArray(values.controllable) ? values.controllable : [];
+    if (controllable.length === 0) throw new AgentInputError('"controllable" needs at least one year’s amount.');
+    const uncontrollable = Array.isArray(values.uncontrollable) ? values.uncontrollable : [];
+    if (uncontrollable.length > 0 && uncontrollable.length !== controllable.length) throw new AgentInputError(`"uncontrollable" has ${uncontrollable.length} amounts for ${controllable.length} years: give one for each year, or none.`);
+    const share = values.tenantSharePercent === void 0 ? void 0 : percentValue(values.tenantSharePercent, "The tenant share", true);
+    const r = computeCamCap({
+      property: text(values.property) ?? "",
+      baseLabel: String(baseYear),
+      baseControllable: base,
+      increaseBp: percentValue(values.increasePercent, "The allowed increase"),
+      type,
+      years: controllable.map((c, i) => ({ label: String(baseYear + i + 1), controllable: c, uncontrollable: uncontrollable[i] ?? 0 })),
+      ...share !== void 0 ? { tenantShareBp: share } : {}
+    });
+    const t = r.totals;
+    const cumulative = camCapIsCumulative(type);
+    const lastYear = r.years[r.years.length - 1];
+    const carried = cumulative ? `; ${formatUSD(t.carriedRoomUsed)} of what is billed is room carried from earlier years` : "";
+    const tenant = t.tenantShare !== null ? `; the tenant’s ${formatPercentBp(share)} share is ${formatUSD(t.tenantShare)}` : "";
+    return {
+      summary: `${CAM_CAP_TYPE_LABELS[type]} cap of ${formatPercentBp(r.input.increaseBp)} a year from ${formatUSD(base)} in ${baseYear}: the ${lastYear.label} cap is ${formatUSD(lastYear.cap)}. Over ${r.years.length} year(s) of ${formatUSD(t.controllable)} controllable expenses, ${formatUSD(t.billedControllable)} can be billed and ${formatUSD(t.excess)} is kept out${carried}. With ${formatUSD(t.uncontrollable)} of uncontrollable expenses passed through, the recoverable total is ${formatUSD(t.recoverable)}${tenant}.`,
+      tables: [
+        {
+          name: "Years",
+          rows: [
+            ["Year", "Controllable", "Cap", "Billed controllable", "Excess not billed", "Unused room", "Carried room used", "Uncontrollable", "Recoverable", "Tenant share"],
+            ...r.years.map((y) => [y.label, d(y.controllable), d(y.cap), d(y.billedControllable), d(y.excess), `${d(y.unusedRoom)}${y.unusedRoom ? cumulative ? " carried" : " lost" : ""}`, d(y.carriedRoomUsed), d(y.uncontrollable), d(y.recoverable), y.tenantShare === null ? "" : d(y.tenantShare)]),
+            ["Total", d(t.controllable), "", d(t.billedControllable), d(t.excess), "", d(t.carriedRoomUsed), d(t.uncontrollable), d(t.recoverable), t.tenantShare === null ? "" : d(t.tenantShare)]
+          ]
+        },
+        {
+          name: "The four cap types compared",
+          rows: [
+            ["Cap type", "Last year’s cap", "Billed controllable, all years", "Excess not billed, all years"],
+            ...r.comparison.map((c) => [`${CAM_CAP_TYPE_LABELS[c.type]}${c.type === type ? " (chosen)" : ""}`, d(c.lastCap), d(c.billedControllable), d(c.excess)])
+          ]
+        }
+      ],
+      checks: r.checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: a 2022 base of $100,000.00, 5% cumulative and compounding, four years, a 12.5% tenant share",
+      args: {
+        baseYear: "2022",
+        baseControllable: "100,000.00",
+        increasePercent: "5",
+        capType: "cumulative-compounding",
+        controllable: ["98,000.00", "112,000.00", "109,000.00", "121,000.00"],
+        uncontrollable: ["60,000.00", "62,000.00", "65,000.00", "66,000.00"],
+        tenantSharePercent: "12.5",
+        property: "Example Plaza"
+      },
+      verified: true,
+      contains: [
+        "the 2026 cap is $121,550.63",
+        "$438,250.00 can be billed and $1,750.00 is kept out",
+        "$13,550.00 of what is billed is room carried from earlier years",
+        "the recoverable total is $691,250.00",
+        "$86,406.25",
+        "| 2024 | 112000.00 | 110250.00 | 110250.00 | 1750.00 | 0.00 | 7000.00 | 62000.00 | 172250.00 | 21531.25 |",
+        "| Cumulative, non-compounding | 120000.00 | 437000.00 | 3000.00 |",
+        "| Non-cumulative, compounding | 113447.25 | 422392.25 | 17607.75 |",
+        "| Non-cumulative, non-compounding | 113000.00 | 422000.00 | 18000.00 |"
+      ]
+    }
+  ]
+};
+var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
 var PROPERTY_MANAGEMENT_NOT_FOR_AGENTS = [];
 
 export {

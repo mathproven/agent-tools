@@ -165,3 +165,17 @@ Inputs:
 - `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
 
 Mathproven gives renewal rules only, not legal or tax advice. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency whose rules are cited here.
+
+## Charity registration fees by state: first registration and renewal (`charity_registration_fees_by_state`)
+
+What each state charges to register a charity for charitable solicitation and to renew that registration (or file the annual report that keeps it in force): a flat fee, or a fee in tiers by a figure such as the year's revenue or contributions, with each tier's boundary as the source words it; late and amendment fees named but not counted; states with no charity registration or no fee say so. Use it when someone asks what a nonprofit pays to register or renew its charity registration in a state. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_registration_fees_by_state --member '<text>'
+```
+
+Inputs:
+- `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
+
+Mathproven gives fees only, not legal or tax advice. Fees change; the linked official source has the full schedule. Mathproven is not affiliated with any agency whose fees are cited here.

@@ -1,11 +1,11 @@
 ---
 name: insurance-agency-commissions
-description: "Checked math for insurance agency commissions, run where the assistant runs. Lookup tables, each answer with its citation and official source: surplus lines premium tax rates by state; surplus lines stamping fees by state and policy date. Tools for the person's own records and figures: insurance commission on one policy, with the chargeback on a cancellation; commission statement to clean rows, tied to the statement total; commission summary by carrier and line of business, tied to each statement; and 5 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"A $4,800 policy written January 15 at 15% new business commission cancelled May 15. What is the chargeback and what do I keep?\" or \"Can you turn this commission statement into clean rows and check that it adds up to the $1,064 we were paid?\""
+description: "Checked math for insurance agency commissions, run where the assistant runs. Lookup tables, each answer with its citation and official source: surplus lines premium tax rates by state; surplus lines stamping fees by state and policy date; surplus lines premium tax filing due dates by state. Tools for the person's own records and figures: insurance commission on one policy, with the chargeback on a cancellation; commission statement to clean rows, tied to the statement total; and 6 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"A $4,800 policy written January 15 at 15% new business commission cancelled May 15. What is the chargeback and what do I keep?\" or \"Can you turn this commission statement into clean rows and check that it adds up to the $1,064 we were paid?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.4"
+  version: "0.1.5"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -44,3 +44,4 @@ Each tool's inputs and what it checks are in [references/tools.md](references/to
 - `surplus_lines_tax_on_policy_list`: Surplus lines premium tax on a policy list, with totals by home state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_tax_on_policy_list --policyList '<path to a .csv or .xlsx file>'`
 - `surplus_lines_tax_rates`: Surplus lines premium tax rates by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_tax_rates --member '<text>'`
 - `surplus_lines_stamping_fees`: Surplus lines stamping fees by state and policy effective date. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_stamping_fees --member '<text>'`
+- `surplus_lines_tax_filing_due_dates`: Surplus lines premium tax filing due dates by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_tax_filing_due_dates --member '<text>'`
