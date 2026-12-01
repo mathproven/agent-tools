@@ -11,7 +11,7 @@ node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs crypto_capital_gains_worksheet -
 ```
 
 Inputs:
-- `--tradeExport` (needed): Trade export. A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date (and time), type (buy or sell), asset, quantity and total cost or proceeds are needed; fee and account are used when present. Rows of any other type (transfers, rewards, conversions or swaps) are listed and not used, except Convert rows in an exchange history whose layout is recognised from its header and whose own cells show the value received, each read as a sale and a purchase from its Notes; in any other file a Convert row is listed and not used. In a workbook, a sheet named Trades is the one read.
+- `--tradeExport` (needed): Trade export. A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date (and time), type (buy or sell), asset, quantity and total cost or proceeds are needed; fee and account are used when present. Rows of any other type (transfers, rewards, conversions or swaps) are listed and not used, except Convert rows in an exchange history whose layout is recognised from its header and whose own cells show the value received, each read as a sale and a purchase from its Notes; in any other file a Convert row is listed and not used. A trades export with a trading pair on each row (txid, pair, type, price, cost, fee, vol, margin), a fills export with a product on each row (product, side, size, price, fee, total) and an app export with a Transaction Kind on each row are recognised from their header words and read with their own columns; in them a row priced in anything but US dollars cannot be read, and a ledger export (two rows per trade, paired by refid) is refused. In a workbook, a sheet named Trades is the one read.
 - `--method` (needed): Lot method. "first in first out" takes the oldest lot first; "highest cost first" takes the lot with the highest cost per unit first. The person chooses; it is not picked for them.
 - `--fees` (needed): Fees. "added": each purchase fee is added to its cost and each sale fee is subtracted from its proceeds. "left out": fees are not used. The person chooses; it is not picked for them.
 - `--columns` (optional): Columns of the trade export. Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date (and time) = Date (and time) received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date (and time), Type (buy or sell), Asset, Quantity, Total cost or proceeds. Used when present: Fee, Cost basis listed for a sale, Account or wallet.
@@ -27,7 +27,7 @@ node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs crypto_proceeds_tie_out --tradeE
 ```
 
 Inputs:
-- `--tradeExport` (needed): Trade or sales export. A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date, asset and proceeds are needed; type, quantity, fee, cost basis and account are used when present. With a type column only sales are added up; with none, every row is a sale. In a workbook, a sheet named Trades is the one read.
+- `--tradeExport` (needed): Trade or sales export. A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date, asset and proceeds are needed; type, quantity, fee, cost basis and account are used when present. With a type column only sales are added up; with none, every row is a sale. A trades export with a trading pair on each row, a fills export with a product on each row (a sale's proceeds are its total plus its fee there) and an app export with a Transaction Kind on each row are recognised from their header words and read with their own columns; in them a row priced in anything but US dollars cannot be read. In a workbook, a sheet named Trades is the one read.
 - `--statementProceeds` (optional): Total proceeds on the statement. The total proceeds printed on the broker statement, when the export has one account or no account column. For several accounts, give statementByAccount instead.
 - `--statementBasis` (optional): Cost basis on the statement. Optional, with statementProceeds: the total cost basis printed on the statement.
 - `--statementSales` (optional): Number of sales on the statement. Optional, with statementProceeds: the number of sales the statement lists, a whole number.
@@ -81,6 +81,25 @@ Inputs:
 - `--accountCount` (optional): Number of accounts and wallets. Optional. How many numbered rows the Accounts sheet starts with, a whole number from 1 to 50; 2 when not given, as on the page.
 
 Mathproven builds a layout to fill in; it holds values only, with no formulas, so it does not calculate, and it does not say what to report.
+
+## Coinbase transaction history to a capital gains worksheet, tied to the 1099-DA (`coinbase_capital_gains_and_1099da_tie_out`)
+
+Reads a Coinbase transaction history CSV in its recognised layout (the 2024-on, 2021-23 and older USD headers; any other file is refused) and builds a lot-by-lot gains worksheet over the whole history under the method chosen (first in, first out, or highest cost first). The sales of one tax year, by their UTC time, are shown per lot with proceeds, cost basis and gain or loss, split into one year or less and more than one year. Their proceeds are tied to the gross proceeds typed from Coinbase's Form 1099-DA, sale by sale back to the worksheet, and a difference the same size as the year's fees, Convert rows, an asset or a month is named. Convert rows are valued from their Notes where the cells show the value received; Send, Receive, rewards and staking rows are listed by type. Use it when someone has a Coinbase history and a 1099-DA and needs gains per sale for the year. Not a tax form; it does not pick the method or say what to report. Mathproven is not affiliated with Coinbase.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs coinbase_capital_gains_and_1099da_tie_out --tradeExport '<path to a .csv or .xlsx file>' --taxYear '<YYYY>' --method '<first in first out|highest cost first>' --fees '<added|left out>'
+```
+
+Inputs:
+- `--tradeExport` (needed): Coinbase transaction history. Coinbase's transaction history CSV for all dates (a path, or the CSV text), with or without the lines above its header row. Its columns are recognised from the header: Timestamp, Transaction Type, Asset, Quantity Transacted, the Subtotal, the Total inclusive of fees, the Fees and Notes. Buy and Sell rows are used, and Convert rows whose cells show the value received; every other row is listed by its type. A file in any other layout is refused.
+- `--taxYear` (needed): Tax year. The tax year of the 1099-DA: the sales whose time, as Coinbase writes it in UTC, falls in this year are shown and tied. The worksheet is built over the whole history.
+- `--method` (needed): Lot method. "first in first out" takes the oldest lot first; "highest cost first" takes the lot with the highest cost per unit first. The person chooses; it is not picked for them.
+- `--fees` (needed): Fees. "added": each purchase fee is added to its cost and each sale fee is subtracted from its proceeds, for the worksheet and the tie alike. "left out": fees are not used. The person chooses; it is not picked for them.
+- `--formProceeds` (optional): Gross proceeds on the 1099-DA. Optional. The gross proceeds printed on the 1099-DA for the tax year. Without it the year is shown and not compared.
+- `--formTransactions` (optional): Number of sale transactions on the 1099-DA. Optional, with formProceeds: the number of sale transactions the 1099-DA lists, a whole number.
+- `--columns` (optional): Columns of the coinbase transaction history. Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date (and time) = Date (and time) received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date (and time), Type (buy or sell), Asset, Quantity, Total cost or proceeds. Used when present: Fee, Cost basis listed for a sale, Account or wallet.
+
+Mathproven builds a worksheet of your own trades under the method you picked, set against the figure you typed; it is not a tax form, is not in any agency's form layout, and does not say which figure is right or what to report. Mathproven is not affiliated with Coinbase.
 
 ## Long-term capital gains rate thresholds (0%, 15%, 20%) by filing status (`capital_gains_rate_thresholds`)
 

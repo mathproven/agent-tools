@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -23,7 +23,11 @@ var BK_LAYOUTS = [
   L("discover-card", "Discover card export", "Discover", "card", "Charges are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
   // The same header may come from a Citi checking download, so the account chosen decides (kinds: card and bank).
   L("citi-card", "Citi export", "Citi", "card", "Read as a card account: the Debit column is charges and the Credit column payments and credits; a credit written as a negative number is taken by its size.", true),
-  L("apple-card", "Apple Card export", "Apple Card", "card", "Purchases are written as positive numbers and payments and credits as negative ones, so the signs are read as written.")
+  L("apple-card", "Apple Card export", "Apple Card", "card", "Purchases are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
+  // 1 Dec 2026 (job J4b): public samples ally-a and ally-b, two owners; one header with or without spaces after the commas.
+  L("ally-checking", "Ally Bank checking export", "Ally Bank", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written."),
+  // 1 Dec 2026: public samples usaa-a and usaa-c, two owners, one exact header.
+  L("usaa-checking", "USAA checking export", "USAA", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written.")
 ];
 var layoutOf = (id) => BK_LAYOUTS.find((l) => l.id === id);
 var norm = (cell) => (cell ?? "").replace(/^\uFEFF/, "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -91,6 +95,21 @@ var SPECS = [
     variants: [["transaction date", "clearing date", "description", "merchant", "category", "type", "amount (usd)", "purchased by"]],
     roles: { date: "transaction date", description: "description", amount: "amount (usd)" },
     extra: { otherDate: "clearing date", merchant: "merchant", category: "category", type: "type", member: "purchased by" }
+  },
+  {
+    // Ally writes "Date, Time, Amount, Type, Description" (a space after each comma; trimmed here like every cell) or
+    // the same without the spaces. Dates are written YYYY-MM-DD.
+    id: "ally-checking",
+    variants: [["date", "time", "amount", "type", "description"]],
+    roles: { date: "date", description: "description", amount: "amount" },
+    extra: { time: "time", type: "type" }
+  },
+  {
+    // USAA: Status is Posted or Pending (read through bkLayoutPageMapping, as Citi's Cleared or Pending).
+    id: "usaa-checking",
+    variants: [["date", "description", "original description", "category", "amount", "status"]],
+    roles: { date: "date", description: "description", amount: "amount" },
+    extra: { memo: "original description", category: "category", status: "status" }
   }
 ];
 var ROLES = ["date", "description", "amount", "debit", "credit", "balance"];
@@ -162,6 +181,26 @@ function bkLayoutMappingFor(match, kind) {
   const turn = kind !== match.layout.kind && m.columns.amount >= 0;
   return { ...m, columns: { ...m.columns }, flipSigns: turn ? !m.flipSigns : m.flipSigns };
 }
+var statusWordOf = (match) => match.layout.id === "usaa-checking" ? "Posted" : "Cleared";
+function bkLayoutPageMapping(match, kind) {
+  return bkLayoutWithStatus(match, bkLayoutMappingFor(match, kind));
+}
+function bkLayoutWithStatus(match, mapping) {
+  const status = match.extra?.status;
+  if (status === void 0 || (mapping.status ?? -1) >= 0 || mapping.headerRow !== match.mapping.headerRow) return mapping;
+  if (Object.values(mapping.columns).includes(status) || mapping.direction === status) return mapping;
+  return { ...mapping, status, statusWord: statusWordOf(match) };
+}
+function bkLayoutStatusRule(match) {
+  if (match.extra?.status === void 0) return null;
+  return `Rows whose Status is Pending are on no statement yet, so they are left out and not summed; a Status other than ${statusWordOf(match)} or Pending is a row that cannot be read.`;
+}
+function bkPendingNote(pending) {
+  const rows = pending ?? [];
+  if (rows.length === 0) return null;
+  const list = rows.slice(0, 10).map((p) => `row ${p.rowNumber}`).join(", ") + (rows.length > 10 ? `, and ${rows.length - 10} more` : "");
+  return `${rows.length === 1 ? "1 Pending row" : `${rows.length} Pending rows`} listed and not summed (on no statement yet): ${list}.`;
+}
 function amountsRead(kind, flip) {
   if (kind === "card") return flip ? "a negative amount is read as a charge and a positive one as a payment or credit" : "a positive amount is read as a charge and a negative one as a payment or credit";
   return flip ? "a positive amount is read as money out and a negative one as money in" : "a positive amount is read as money in and a negative one as money out";
@@ -187,6 +226,7 @@ function direction(amount, kind) {
   return a > 0n ? "out" : "in";
 }
 var DETAILS = { debit: "out", check: "out", credit: "in", dslip: "in" };
+var ALLY_TYPES = /* @__PURE__ */ new Map([["withdrawal", "out"], ["deposit", "in"]]);
 var CARD_TYPES = { sale: "out", purchase: "out", fee: "out", interest: "out", debit: "out", installment: "out", payment: "in", return: "in", refund: "in", credit: "in" };
 var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
 var AUTOPAY = /\bauto[ -]?pay\b/i;
@@ -245,6 +285,13 @@ function bkLayoutChecks(match, rows, extract, kind = match.layout.kind) {
     signCheck(checks, "layout-details-sign", "Each row's Details (DEBIT or CHECK: money out; CREDIT or DSLIP: money in) agrees with its sign as read", "Details", rows, extract, kind, (row) => {
       const text = cellAt(row, extra.details);
       const expect = DETAILS[text.toLowerCase()];
+      return expect ? { expect, text } : null;
+    });
+  }
+  if (id === "ally-checking" && extra.type !== void 0) {
+    signCheck(checks, "layout-deposit-sign", "Each row's Type (Withdrawal: money out; Deposit: money in) agrees with its sign as read", "Types", rows, extract, kind, (row) => {
+      const text = cellAt(row, extra.type);
+      const expect = ALLY_TYPES.get(text.toLowerCase());
       return expect ? { expect, text } : null;
     });
   }
@@ -307,6 +354,10 @@ export {
   BK_LAYOUTS,
   bkRecognizeLayout,
   bkLayoutMappingFor,
+  bkLayoutPageMapping,
+  bkLayoutWithStatus,
+  bkLayoutStatusRule,
+  bkPendingNote,
   bkLayoutSignRule,
   bkLayoutChecks
 };

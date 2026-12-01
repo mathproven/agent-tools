@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -12,7 +12,41 @@ import {
   bkPettyCashTables
 } from "./pettyCash.mjs";
 import {
-  bkAccountView,
+  BK_AMEX_PAGE,
+  bkAmexExport,
+  bkCardPaymentWording
+} from "./amexExport.mjs";
+import {
+  BK_APPLE_CARD_PAGE,
+  bkAppleCardExport
+} from "./appleCardExport.mjs";
+import {
+  BK_CHASE_PAGE,
+  BK_CITI_PAGE,
+  bkChaseExport,
+  bkCheckNumbers,
+  bkCitiExport,
+  bkNotCarriedNote
+} from "./citiExport.mjs";
+import {
+  BK_CATEGORY_TURNED,
+  bkCardNumberLost,
+  bkDateCell,
+  bkDateColumnUsed,
+  bkDatePairs,
+  bkDatedByNote,
+  bkDebitCreditCells,
+  bkDebitCreditCheck,
+  bkLastFour,
+  bkSignedCells,
+  bkWordSignCheck
+} from "./cardExportChecks.mjs";
+import {
+  BK_GROUP_TOTALS_MONEY,
+  bkGroupTotals,
+  bkGroupTotalsTable
+} from "./groupTotals.mjs";
+import {
   bkBalancesSheet,
   bkBuildStatement,
   bkExportBase,
@@ -33,6 +67,13 @@ import {
   bkRecDiffGuessColumns,
   bkRecDiffTables
 } from "./recDifference.mjs";
+import {
+  bkLayoutChecks,
+  bkLayoutPageMapping,
+  bkLayoutWithStatus,
+  bkPendingNote,
+  bkRecognizeLayout
+} from "./layouts.mjs";
 import {
   BK_CARD_REC_DEFAULT_WINDOW,
   BK_CARD_REC_LEDGER_LABELS,
@@ -87,12 +128,7 @@ import {
   sheetRowChecks
 } from "./sheetInput.mjs";
 import {
-  BK_LAYOUTS,
-  bkLayoutChecks,
-  bkLayoutMappingFor,
-  bkRecognizeLayout
-} from "./layouts.mjs";
-import {
+  BK_DIRECTION_LABEL,
   BK_ROLE_LABELS,
   BK_STATEMENT_ROLES,
   bkCellToIsoDate,
@@ -109,179 +145,6 @@ import {
   toDecimal,
   warnings
 } from "./money.mjs";
-
-// packages/core/src/bookkeeping/checkNumbers.ts
-var BK_CHECKNUM = /^[A-Za-z0-9]{1,12}$/;
-function bkCheckNumberInDescription(description) {
-  const m = /\b(?:check|chk|ck)\b\s*(?:#|no\.?|number|num)?\s*:?\s*(\d{1,12})\b/i.exec(description);
-  return m ? m[1] : "";
-}
-var sameNumber = (a, b) => a.replace(/^0+(?=.)/, "") === b.replace(/^0+(?=.)/, "");
-function bkCheckNumbers(rows) {
-  const numbers = rows.map((r) => r.checkNumber.trim());
-  const checks = new CheckList();
-  const filled = rows.map((r, i) => ({ r, n: numbers[i] })).filter((x) => x.n !== "");
-  const bad = filled.filter((x) => !BK_CHECKNUM.test(x.n));
-  checks.that(
-    "check-number-cells",
-    `Every check number in the file can be carried into the OFX file as written (${filled.length} check number${filled.length === 1 ? "" : "s"})`,
-    bad.length === 0,
-    bad.length ? `${bad.length} cell(s) are not 1 to 12 letters or digits, so the OFX file is written without them; first: row ${bad[0].r.rowNumber} ("${bad[0].n}")` : void 0
-  );
-  const carried = numbers.map((n) => n === "" || BK_CHECKNUM.test(n) ? n : "");
-  const notCarried = bad.map((x) => x.r.rowNumber);
-  const seen = /* @__PURE__ */ new Map();
-  for (const { n } of filled) seen.set(n, (seen.get(n) ?? 0) + 1);
-  const repeated = [...seen].filter(([, c]) => c > 1).map(([n]) => n);
-  checks.that("check-number-repeat", "No check number is on two rows", repeated.length === 0, `${repeated.length} check number(s) are on more than one row; first: ${repeated[0] ?? ""}`, "warning");
-  let judged = 0;
-  const wrong = [];
-  rows.forEach((r, i) => {
-    const named = bkCheckNumberInDescription(r.description);
-    if (!named) return;
-    judged++;
-    if (!sameNumber(named, numbers[i])) wrong.push(`row ${r.rowNumber} (description ${named}, column ${numbers[i] || "blank"})`);
-  });
-  if (judged > 0) {
-    checks.that(
-      "check-number-description",
-      `Where the description names a check number, the check number column holds the same number (${judged} row${judged === 1 ? "" : "s"})`,
-      wrong.length === 0,
-      `${wrong.length} of ${judged} differ; first: ${wrong[0] ?? ""}`,
-      "warning"
-    );
-  }
-  return { numbers, carried, notCarried, count: filled.length, repeated, checks: checks.all };
-}
-
-// packages/core/src/bookkeeping/groupTotals.ts
-function bkGroupTotals(rows, by, id, blankName, statement) {
-  const byKey = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const key = r.key.trim();
-    let g = byKey.get(key);
-    if (!g) {
-      g = { name: key === "" ? blankName : key, blank: key === "", count: 0, charges: 0, credits: 0, net: 0 };
-      byKey.set(key, g);
-    }
-    g.count += 1;
-    if (r.amount > 0) g.charges += r.amount;
-    else if (r.amount < 0) g.credits -= r.amount;
-    g.net = g.charges - g.credits;
-  }
-  const groups = [...byKey.values()];
-  let net = 0n;
-  let count = 0;
-  for (const g of groups) {
-    net += BigInt(g.charges) - BigInt(g.credits);
-    count += g.count;
-  }
-  const checks = new CheckList();
-  const wantNet = BigInt(statement.net);
-  checks.that(
-    id,
-    `The ${by} totals add up to the statement: ${groups.length} group${groups.length === 1 ? "" : "s"}, ${count} transaction${count === 1 ? "" : "s"}`,
-    net === wantNet && count === statement.count,
-    `the groups hold ${count} transactions and net ${toDecimal(Number(net))}; the statement has ${statement.count} and ${toDecimal(statement.net)}`
-  );
-  return { by, groups, count, net: Number(net), checks: checks.all };
-}
-function bkGroupTotalsTable(t) {
-  const charges = t.groups.reduce((s, g) => s + g.charges, 0);
-  const credits = t.groups.reduce((s, g) => s + g.credits, 0);
-  return [
-    [t.by, "Transactions", "Charges", "Payments and credits", "Net"],
-    ...t.groups.map((g) => [g.name, g.count, toDecimal(g.charges), toDecimal(g.credits), toDecimal(g.net)]),
-    ["Total", t.count, toDecimal(charges), toDecimal(credits), toDecimal(charges - credits)]
-  ];
-}
-var BK_GROUP_TOTALS_MONEY = ["Charges", "Payments and credits", "Net"];
-
-// packages/core/src/bookkeeping/chaseExport.ts
-var BK_CHASE_LAYOUTS = ["chase-checking", "chase-card"];
-var BK_CHASE_PAGE = { bank: "Chase", own: BK_CHASE_LAYOUTS, listOrder: "newest-first" };
-function bkNotCarriedNote(rows) {
-  return `${rows.length === 1 ? `The check number on row ${rows[0]} is` : `The check numbers on ${rows.length} rows (first: row ${rows[0]}) are`} not 1 to 12 letters or digits, so the OFX file is written without ${rows.length === 1 ? "it" : "them"}; the workbook keeps ${rows.length === 1 ? "it" : "them"} as the file writes ${rows.length === 1 ? "it" : "them"}, and the result is not verified.`;
-}
-function bkIsoOrAsWritten(cell) {
-  const s = (cell ?? "").trim();
-  try {
-    return s === "" ? "" : bkCellToIsoDate(s, "mdy");
-  } catch {
-    return s;
-  }
-}
-function bkChaseExport(rows, options = {}) {
-  const base = bkExportBase(rows, BK_CHASE_PAGE, options);
-  const id = base.layout?.layout.id;
-  const checks = new CheckList();
-  checks.addAll(base.checks);
-  const notes = [...base.notes];
-  const extras = [];
-  let columns;
-  let checkNumbers = null;
-  let categories = null;
-  const fileOptions = { ...options.ofx ? { ofx: options.ofx } : {} };
-  if (id === "chase-checking") {
-    checkNumbers = bkCheckNumbers(base.rows.map((r) => ({ rowNumber: r.rowNumber, description: r.description, checkNumber: r.extra.checkNumber ?? "" })));
-    checks.addAll(checkNumbers.checks);
-    fileOptions.checkNumbers = checkNumbers.carried;
-    const numberOf = new Map(base.rows.map((r, i) => [r.rowNumber, checkNumbers.numbers[i]]));
-    columns = [
-      { header: "Row in file", cell: (r) => r.rowNumber },
-      { header: "Posting Date", cell: (r) => r.date },
-      { header: "Details", cell: (r) => (r.extra.details ?? "").trim() },
-      { header: "Type", cell: (r) => (r.extra.type ?? "").trim() },
-      { header: "Check or Slip #", cell: (r) => numberOf.get(r.rowNumber) ?? "" },
-      { header: "Description", cell: (r) => r.description },
-      { header: "Amount", money: true, cell: (r) => toDecimal(r.amount) },
-      { header: "Balance in the file", money: true, cell: (r) => r.fileBalance === void 0 ? "" : toDecimal(r.fileBalance) },
-      { header: "Balance", money: true, cell: (r) => toDecimal(r.balance) }
-    ];
-    const withNumber = base.rows.filter((r) => (numberOf.get(r.rowNumber) ?? "") !== "");
-    if (withNumber.length > 0) {
-      extras.push({
-        title: "Checks and slips",
-        name: "Checks and slips",
-        rows: [["Row in file", "Posting Date", "Check or Slip #", "Description", "Amount"], ...withNumber.map((r) => [r.rowNumber, r.date, numberOf.get(r.rowNumber), r.description, toDecimal(r.amount)])],
-        money: ["Amount"]
-      });
-    }
-    const carriedCount = checkNumbers.count - checkNumbers.notCarried.length;
-    if (carriedCount > 0) notes.push(`${carriedCount === 1 ? "1 row has a" : `${carriedCount} rows have a`} Check or Slip # the OFX file can carry; ${carriedCount === 1 ? "it is" : "each is"} written into the OFX file as that transaction's check number.`);
-    if (checkNumbers.notCarried.length > 0) notes.push(bkNotCarriedNote(checkNumbers.notCarried));
-  } else if (id === "chase-card") {
-    categories = bkGroupTotals(
-      base.rows.map((r) => ({ amount: r.amount, key: r.extra.category ?? "" })),
-      "Category",
-      "category-totals",
-      "(no category)",
-      { count: base.result.totals.count, net: base.result.totals.net }
-    );
-    checks.addAll(categories.checks);
-    extras.push({ title: "Totals by category", name: "Category totals", rows: bkGroupTotalsTable(categories), money: [...BK_GROUP_TOTALS_MONEY] });
-    columns = [
-      { header: "Row in file", cell: (r) => r.rowNumber },
-      { header: "Transaction Date", cell: (r) => bkIsoOrAsWritten(r.extra.otherDate) },
-      { header: "Post Date", cell: (r) => r.date },
-      { header: "Description", cell: (r) => r.description },
-      { header: "Category", cell: (r) => (r.extra.category ?? "").trim() },
-      { header: "Type", cell: (r) => (r.extra.type ?? "").trim() },
-      { header: "Memo", cell: (r) => r.extra.memo ?? "" },
-      { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) },
-      { header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) },
-      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) }
-    ];
-    notes.push("Chase writes a charge as a negative number and a payment or return as a positive one; read as a card account the signs are turned round, so a charge is more owed. The OFX file and the CSV are in the account’s view, as the export writes them: a charge is money out (negative), a payment money in (positive).");
-  } else {
-    columns = bkPlainColumns(base);
-  }
-  const files = bkExportFiles(base, rows, fileOptions);
-  checks.addAll(files.checks);
-  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
-  checks.addAll(bkWorkbookReadBack(sheets).checks);
-  return { base, files, sheets, extras, notes, checks: checks.all, checkNumbers, categories };
-}
 
 // packages/core/src/bookkeeping/wellsFargoExport.ts
 var BK_WELLS_FARGO_LAYOUTS = ["wells-fargo-checking"];
@@ -446,174 +309,102 @@ function bkBofaExport(rows, options = {}) {
   return { base, files, sheets, extras, notes, checks: checks.all, summary };
 }
 
-// packages/core/src/bookkeeping/referenceIds.ts
-var ID_OK = /^[A-Za-z0-9._-]{1,255}$/;
-function bkCleanReference(cell) {
-  const s = cell.trim();
-  const quoted = /^'(.*)'$/.exec(s) ?? /^'(.*)$/.exec(s);
-  return (quoted ? quoted[1] : s).trim();
-}
-function bkReferenceIds(references, built) {
-  if (references.length !== built.length) throw new Error("One reference is needed for each transaction.");
-  const cleaned = references.map(bkCleanReference);
-  const counts = /* @__PURE__ */ new Map();
-  for (const r of cleaned) if (r !== "") counts.set(r, (counts.get(r) ?? 0) + 1);
-  const repeated = [...counts].filter(([, n]) => n > 1).map(([r]) => r);
-  let blank = 0;
-  let unusable = 0;
-  const fromReference = [];
-  const ids = cleaned.map((r, i) => {
-    const ok = r !== "" && ID_OK.test(r) && counts.get(r) === 1;
-    if (r === "") blank++;
-    else if (!ID_OK.test(r)) unusable++;
-    fromReference.push(ok);
-    return ok ? r : built[i];
-  });
-  const checks = new CheckList();
-  if (counts.size > 0) {
-    checks.that(
-      "reference-unique",
-      `No Reference in the file is on two rows (${references.length - blank} with a Reference)`,
-      repeated.length === 0,
-      `${repeated.length} Reference(s) are on more than one row, which can mean a transaction is in the file twice; those rows keep the built id. First: ${repeated[0] ?? ""}`,
-      "warning"
-    );
-  }
-  const distinct = new Set(ids).size;
-  checks.that("ids-unique", `Every transaction id is different (${fromReference.filter(Boolean).length} from the file's Reference, ${ids.length - fromReference.filter(Boolean).length} built)`, distinct === ids.length, `${ids.length - distinct} id(s) repeat`);
-  return { ids, fromReference, blank, unusable, repeated, checks: checks.all };
-}
-
-// packages/core/src/bookkeeping/amexExport.ts
-var BK_AMEX_LAYOUTS = ["amex-card"];
-var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
-var AUTOPAY = /\bauto[ -]?pay\b/i;
-var PAYMENT_WORD = /\b(payments?|pymt|pmt)\b/i;
-var NOT_PAYMENT = /\b(fees?|charges?|interest|late|returned|reversal|reversed|reverse|protection|insurance|plan)\b/i;
-function bkCardPaymentWording(description) {
-  const d = description;
-  if (d.trim() === "" || NOT_PAYMENT.test(d)) return false;
-  return CARD_PAYMENT.test(d) || AUTOPAY.test(d) && PAYMENT_WORD.test(d);
-}
-var WORDING = "thank you, payment received, an internet payment, autopay with payment, or a description starting with payment";
-var norm2 = (cell) => (cell ?? "").replace(/^﻿/, "").trim().replace(/\s+/g, " ").toLowerCase();
-var ISSUER_WORDS = /\bthank you\b|\bpayment received\b/i;
-function bkIssuerPaymentWording(description) {
-  return bkCardPaymentWording(description) && ISSUER_WORDS.test(description);
-}
-function bkAmexThreeColumns(rows) {
-  const first = rows.findIndex((r) => r.some((c) => c.trim() !== ""));
-  if (first < 0) return null;
-  const head = (rows[first] ?? []).map(norm2);
-  while (head.length > 0 && head[head.length - 1] === "") head.pop();
-  if (head.join("|") !== "date|description|amount") return null;
-  const layout = BK_LAYOUTS.find((l) => l.id === "amex-card");
-  const match = { layout, mapping: { headerRow: first, columns: { date: 0, description: 1, amount: 2, debit: -1, credit: -1, balance: -1 }, dateOrder: "mdy", flipSigns: false }, extra: {} };
-  const payments = rows.slice(first + 1).filter((r) => bkIssuerPaymentWording(r[1] ?? "")).length;
-  const evidence = payments > 0 ? `${payments === 1 ? "1 row is" : `${payments} rows are`} worded as the card issuer words a payment it received (thank you or payment received), and each must read as less owed.` : "No row is worded as the card issuer words a payment it received (thank you or payment received), so nothing in the file shows which way its signs run, and the result is not verified.";
-  return {
-    match,
-    line: `Read as the American Express card export with three columns (Date, Description, Amount), since this is the American Express page: other files use the same three headers, so the issuer's own payment rows are the evidence for its signs. ${evidence} Charges are read as positive.`
-  };
-}
-var BK_AMEX_PAGE = { bank: "American Express", own: BK_AMEX_LAYOUTS, kind: "card", context: bkAmexThreeColumns };
-var EXTRA_BEFORE = [
-  ["member", "Card Member"],
-  ["account", "Account #"]
-];
-var EXTRA_AFTER = [
-  ["memo", "Extended Details"],
-  ["merchant", "Appears On Your Statement As"]
-];
-var EXTRA_LAST = [
-  ["reference", "Reference"],
-  ["category", "Category"]
-];
-function bkAmexExport(rows, options = {}) {
-  const base = bkExportBase(rows, BK_AMEX_PAGE, options);
+// packages/core/src/bookkeeping/capitalOneExport.ts
+var BK_CAPITAL_ONE_LAYOUTS = ["capital-one-card"];
+var BK_CAPITAL_ONE_PAGE = { bank: "Capital One", own: BK_CAPITAL_ONE_LAYOUTS, kind: "card" };
+var BK_CAPITAL_ONE_PAYMENT_CATEGORY = "Payment/Credit";
+var ACCOUNT_OK = /^[A-Za-z0-9-]{1,22}$/;
+function bkCapitalOneExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_CAPITAL_ONE_PAGE, options);
   const checks = new CheckList();
   checks.addAll(base.checks);
-  if (base.layout) {
-    const descCol = base.mapping.columns.description;
-    const textOf = (r) => descCol < 0 ? "" : rows[r.rowNumber - 1]?.[descCol] ?? "";
-    let judged = 0;
-    const wrong = [];
-    for (const r of base.rows) {
-      if (!bkCardPaymentWording(textOf(r)) || r.amount === 0) continue;
-      judged++;
-      if (r.amount > 0) wrong.push(r.rowNumber);
-    }
-    checks.that(
-      "amex-payment-sign",
-      `Every row worded as a card payment (${WORDING}) reads as less owed (${judged} row${judged === 1 ? "" : "s"} judged)`,
-      wrong.length === 0,
-      `${wrong.length} of ${judged} read as more owed, which means the signs may be read the wrong way round; first: row ${wrong[0] ?? ""}`,
-      base.context ? "error" : "warning"
-    );
-    if (base.context) {
-      let found = 0;
-      const against = [];
-      for (const r of base.rows) {
-        if (!bkIssuerPaymentWording(textOf(r)) || r.amount === 0) continue;
-        found++;
-        if (r.amount > 0) against.push(r.rowNumber);
-      }
-      checks.that(
-        "amex-sign-evidence",
-        `Read through the three-column rule, the file shows which way its signs run: at least one row is worded as the card issuer words a payment it received (thank you or payment received) and reads as less owed (${found} row${found === 1 ? "" : "s"})`,
-        found > 0 && against.length === 0,
-        found === 0 ? "no row is worded as the card issuer words a payment it received (thank you or payment received), so nothing in the file shows which way its signs run; the three plain headers are used by other files too" : `${against.length} of ${found} such rows read as more owed, so the signs run the other way; first: row ${against[0]}`
-      );
-    }
-  }
   const notes = [...base.notes];
   const extras = [];
-  const fileOptions = { ...options.ofx ? { ofx: options.ofx } : {} };
-  let members = null;
+  const fileOptions = options.ofx ? { ofx: { ...options.ofx } } : {};
   let categories = null;
-  let references = null;
+  let cards = null;
+  let cardNumber = null;
+  let cardNumberInOfx = false;
+  let dates = [];
   let columns;
-  const statementTotals = { count: base.result.totals.count, net: base.result.totals.net };
   if (base.layout) {
+    const own = base.layout.mapping.columns;
     const extra = base.layout.extra ?? {};
-    notes.push(
-      "American Express writes a charge as a positive number and a payment or credit as a negative one, so the file is read as a card account: a positive amount is more owed. A program that takes a positive amount as money in would read each charge as a deposit; in the OFX file and the CSV written here a charge is money out (negative) and a payment or credit money in (positive)."
+    const order = base.mapping.dateOrder;
+    const cellOf = (r, at) => at < 0 ? "" : rows[r.rowNumber - 1]?.[at] ?? "";
+    const cardOf = (r) => bkLastFour(r.extra.account);
+    const signed = [.../* @__PURE__ */ new Set([...bkSignedCells(base, rows, own.debit), ...bkSignedCells(base, rows, own.credit)])].sort((a, b) => a - b);
+    checks.that(
+      "capone-unsigned",
+      `Every Debit and Credit cell is a plain positive number, as Capital One writes both columns (${base.rows.length} row${base.rows.length === 1 ? "" : "s"})`,
+      signed.length === 0,
+      `${signed.length} row(s) have a cell written with a minus sign, brackets, CR or DR; first: row ${signed[0] ?? ""}. The reader takes each cell by its size, so that sign is not used, and the row may be read the wrong way round.`
     );
-    if (extra.member !== void 0) {
-      members = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: r.extra.member ?? "" })), "Card Member", "member-totals", "(no Card Member)", statementTotals);
-      checks.addAll(members.checks);
-      extras.push({ title: "Totals per Card Member", name: "Card Member totals", rows: bkGroupTotalsTable(members), money: [...BK_GROUP_TOTALS_MONEY] });
-    }
+    checks.addAll(bkDebitCreditCheck(base, rows, { debit: own.debit, credit: own.credit }, "capone-debit-credit", "Each charge is its row’s Debit cell and each payment or credit its Credit cell"));
+    checks.addAll(
+      bkWordSignCheck(
+        base,
+        "capone-payment-category",
+        `Rows in Capital One's ${BK_CAPITAL_ONE_PAYMENT_CATEGORY} category read as less owed (one that says refund, return, reversal or adjustment is not judged)`,
+        (r) => {
+          const word = (r.extra.category ?? "").trim();
+          return word.toLowerCase() === BK_CAPITAL_ONE_PAYMENT_CATEGORY.toLowerCase() && !BK_CATEGORY_TURNED.test(cellOf(r, own.description)) ? { expect: "in", word } : null;
+        },
+        "warning"
+      )
+    );
+    const datedBy = bkDateColumnUsed(base, rows, own.date, "Posted Date");
+    const pairs = bkDatePairs(base, (r) => ({ first: r.extra.otherDate ?? "", second: cellOf(r, own.date) }), { first: "Transaction Date", second: "Posted Date" }, order, datedBy.name);
+    dates = pairs.pairs;
+    checks.addAll(pairs.checks);
+    const statementTotals = { count: base.result.totals.count, net: base.result.totals.net };
     if (extra.category !== void 0) {
       categories = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: r.extra.category ?? "" })), "Category", "category-totals", "(no category)", statementTotals);
       checks.addAll(categories.checks);
       extras.push({ title: "Totals by category", name: "Category totals", rows: bkGroupTotalsTable(categories), money: [...BK_GROUP_TOTALS_MONEY] });
     }
-    if (extra.reference !== void 0) {
-      const built = bkFitIds(bkAccountView(base.result).transactions);
-      references = bkReferenceIds(base.rows.map((r) => r.extra.reference ?? ""), built);
-      checks.addAll(references.checks);
-      fileOptions.fitIds = references.ids;
-      const used2 = references.fromReference.filter(Boolean).length;
-      notes.push(`${used2} of ${base.rows.length} transaction ids in the OFX file are the row's own Reference${used2 < base.rows.length ? "; the rest are built from the date, the place within the day and the amount" : ""}.`);
+    if (extra.account !== void 0) {
+      cards = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: cardOf(r) })), "Card No.", "card-totals", "(no card number)", statementTotals);
+      checks.addAll(cards.checks);
+      extras.push({ title: "Totals per card", name: "Card totals", rows: bkGroupTotalsTable(cards), money: [...BK_GROUP_TOTALS_MONEY] });
+      const lost = base.rows.filter((r) => bkCardNumberLost(r.extra.account)).map((r) => r.rowNumber);
+      if (lost.length > 0) {
+        notes.push(
+          `The Card No. on ${lost.length === 1 ? `row ${lost[0]} is` : `${lost.length} rows (first: row ${lost[0]}) is`} stored in scientific notation, as a spreadsheet keeps a long number, so its last digits are lost: it is left blank here, ${lost.length === 1 ? "that row is" : "those rows are"} totalled as (no card number), and no account id is taken from the file.`
+        );
+      }
+      const only = lost.length === 0 && cards.groups.length === 1 && !cards.groups[0].blank ? cards.groups[0].name : null;
+      cardNumber = only;
+      const typed = (options.ofx?.accountId ?? "").trim();
+      if (typed === "" && only !== null && ACCOUNT_OK.test(only)) {
+        fileOptions.ofx = { ...fileOptions.ofx ?? {}, accountId: only };
+        cardNumberInOfx = true;
+        notes.push(
+          `The file holds one card (${only}) and no account id was typed, so the OFX file's account id is ${only}. A month in which another card on the same account also has rows gives no one card number, and the OFX file then keeps its default account id; a typed account id is used as typed in every month.`
+        );
+      } else if (cards.groups.length > 1) {
+        notes.push(
+          `The file holds ${cards.groups.length} cards (${cards.groups.map((g) => g.name).join(", ")}); each card's total is below, and together they add up to the statement.${typed === "" ? " No account id was typed, and with more than one card no one card's number is the account's, so the OFX file keeps its default account id." : ""}`
+        );
+      }
     }
-    const of = (list) => list.filter(([key]) => extra[key] !== void 0).map(([key, header2]) => ({ header: header2, cell: (r) => r.extra[key] ?? "" }));
-    const used = /* @__PURE__ */ new Set([...Object.values(base.mapping.columns).filter((c) => c >= 0), ...Object.values(extra).filter((c) => typeof c === "number")]);
-    const header = rows[base.layout.mapping.headerRow] ?? [];
-    const rest = header.map((name, at) => ({ name: name.replace(/^﻿/, "").trim(), at })).filter(({ name, at }) => name !== "" && !used.has(at)).map(({ name, at }) => ({ header: name, cell: (r) => rows[r.rowNumber - 1]?.[at] ?? "" }));
-    const idOf = new Map(base.rows.map((r, i) => [r.rowNumber, references ? references.ids[i] : ""]));
+    notes.push(
+      "Capital One writes each charge in its Debit column and each payment or credit in its Credit column, both as positive numbers. Read as a card account, a Debit is more owed and a Credit less owed; in the OFX file and the CSV a charge is money out (negative) and a payment or credit money in (positive)."
+    );
+    notes.push(bkDatedByNote(datedBy, "Posted Date", ", the date the statement lists it under", "Transaction Date"));
+    const dayOf = new Map(dates.map((p) => [p.rowNumber, p]));
     columns = [
       { header: "Row in file", cell: (r) => r.rowNumber },
-      { header: "Date", cell: (r) => r.date },
+      { header: "Transaction Date", cell: (r) => bkDateCell(r.extra.otherDate, order) },
+      { header: "Posted Date", cell: (r) => bkDateCell(cellOf(r, own.date), order) },
+      { header: "Days to post", cell: (r) => dayOf.get(r.rowNumber)?.days ?? "" },
+      { header: "Card No.", cell: (r) => cardOf(r) },
       { header: "Description", cell: (r) => r.description },
-      ...of(EXTRA_BEFORE),
-      { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Category", cell: (r) => (r.extra.category ?? "").trim() },
+      { header: "Debit", money: true, cell: (r) => bkDebitCreditCells(r, "card")[0] },
+      { header: "Credit", money: true, cell: (r) => bkDebitCreditCells(r, "card")[1] },
       { header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) },
-      ...of(EXTRA_AFTER),
-      ...rest,
-      ...of(EXTRA_LAST),
-      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) },
-      ...references ? [{ header: "OFX transaction id", cell: (r) => idOf.get(r.rowNumber) ?? "" }] : []
+      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) }
     ];
   } else {
     columns = bkPlainColumns(base);
@@ -621,30 +412,125 @@ function bkAmexExport(rows, options = {}) {
   const files = bkExportFiles(base, rows, fileOptions);
   checks.addAll(files.checks);
   const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
-  const readBack = bkWorkbookReadBack(sheets);
-  checks.addAll(readBack.checks);
-  const detailsAt = sheets[0].rows[0].indexOf("Extended Details");
-  const fileAt = base.layout?.extra?.memo;
-  if (base.layout && detailsAt >= 0 && fileAt !== void 0) {
-    const back = readBack.sheets[0] ?? [];
-    let filled = 0;
-    let multi = 0;
-    const wrong = [];
-    base.rows.forEach((r, i) => {
-      const cell = rows[r.rowNumber - 1]?.[fileAt] ?? "";
-      if (cell === "") return;
-      filled++;
-      if (/\r?\n/.test(cell)) multi++;
-      if ((back[i + 1]?.[detailsAt] ?? "") !== cell) wrong.push(r.rowNumber);
-    });
-    checks.that(
-      "details-intact",
-      `Every Extended Details cell is in the workbook exactly as in the file (${filled} cell${filled === 1 ? "" : "s"}, ${multi} with more than one line)`,
-      wrong.length === 0,
-      `${wrong.length} cell(s) differ; first: row ${wrong[0] ?? ""}`
+  checks.addAll(bkWorkbookReadBack(sheets).checks);
+  return { base, files, sheets, extras, notes, checks: checks.all, categories, cards, cardNumber, cardNumberInOfx, dates };
+}
+
+// packages/core/src/bookkeeping/discoverExport.ts
+var BK_DISCOVER_LAYOUTS = ["discover-card"];
+var BK_DISCOVER_PAGE = { bank: "Discover", own: BK_DISCOVER_LAYOUTS, kind: "card" };
+var BK_DISCOVER_CASHBACK_CATEGORY = "Awards and Rebate Credits";
+var PAYMENT_CATEGORY = /^payments?( and credits)?$/i;
+var isCashback = (category) => category.trim().toLowerCase() === BK_DISCOVER_CASHBACK_CATEGORY.toLowerCase();
+var BK_DISCOVER_KIND_NAMES = {
+  charge: "Purchases, fees and interest",
+  payment: "Payments",
+  cashback: "Cashback and rebate credits",
+  credit: "Refunds and other credits"
+};
+function bkDiscoverKind(amount, category, description) {
+  if (amount >= 0) return "charge";
+  if (isCashback(category)) return "cashback";
+  if (PAYMENT_CATEGORY.test(category.trim()) || bkCardPaymentWording(description)) return "payment";
+  return "credit";
+}
+function bkDiscoverActivity(rows) {
+  const order = ["charge", "payment", "cashback", "credit"];
+  return order.map((kind) => {
+    const of = rows.filter((r) => r.kind === kind);
+    return { kind, count: of.length, total: of.reduce((s, r) => s + r.amount, 0) };
+  });
+}
+function bkDiscoverActivityTable(kinds) {
+  return [
+    ["Kind", "Transactions", "Amount"],
+    ...kinds.map((k) => [BK_DISCOVER_KIND_NAMES[k.kind], k.count, toDecimal(k.total)]),
+    ["Total", kinds.reduce((s, k) => s + k.count, 0), toDecimal(kinds.reduce((s, k) => s + k.total, 0))]
+  ];
+}
+function bkDiscoverExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_DISCOVER_PAGE, options);
+  const checks = new CheckList();
+  checks.addAll(base.checks);
+  const notes = [...base.notes];
+  const extras = [];
+  let categories = null;
+  let kinds = null;
+  let cashback = null;
+  let dates = [];
+  let columns;
+  if (base.layout) {
+    const own = base.layout.mapping.columns;
+    const order = base.mapping.dateOrder;
+    const cellOf = (r, at) => at < 0 ? "" : rows[r.rowNumber - 1]?.[at] ?? "";
+    const descOf = (r) => cellOf(r, own.description);
+    const postDateOf = (r) => bkDateCell(cellOf(r, own.date), order);
+    const categoryOf = (r) => (r.extra.category ?? "").trim();
+    checks.addAll(
+      bkWordSignCheck(
+        base,
+        "discover-credit-category",
+        `Rows in Discover's own payment and credit categories (Payments and Credits, ${BK_DISCOVER_CASHBACK_CATEGORY}) read as less owed (one that says refund, return, reversal or adjustment is not judged)`,
+        (r) => {
+          const word = categoryOf(r);
+          if (!(isCashback(word) || PAYMENT_CATEGORY.test(word)) || BK_CATEGORY_TURNED.test(descOf(r))) return null;
+          return { expect: "in", word };
+        },
+        "warning"
+      )
     );
+    const kindOf = new Map(base.rows.map((r) => [r.rowNumber, bkDiscoverKind(r.amount, categoryOf(r), descOf(r))]));
+    kinds = bkDiscoverActivity(base.rows.map((r) => ({ amount: r.amount, kind: kindOf.get(r.rowNumber) })));
+    extras.push({ title: "The activity by kind", name: "Activity by kind", rows: bkDiscoverActivityTable(kinds), money: ["Amount"] });
+    notes.push(`The activity by kind: ${kinds.map((k) => `${BK_DISCOVER_KIND_NAMES[k.kind].toLowerCase()} ${k.count} (${toDecimal(k.total)})`).join(", ")}.`);
+    const cash = base.rows.filter((r) => isCashback(categoryOf(r)));
+    if (cash.length > 0) {
+      const total = cash.reduce((s, r) => s - r.amount, 0);
+      cashback = { rows: cash, total };
+      extras.push({
+        title: `Cashback and rebate credits (Discover's ${BK_DISCOVER_CASHBACK_CATEGORY})`,
+        name: "Cashback credits",
+        rows: [["Row in file", "Post Date", "Description", "Amount"], ...cash.map((r) => [r.rowNumber, postDateOf(r), r.description, toDecimal(r.amount)])],
+        money: ["Amount"]
+      });
+      notes.push(
+        `${cash.length === 1 ? "1 row is" : `${cash.length} rows are`} in Discover's ${BK_DISCOVER_CASHBACK_CATEGORY} category (cashback redeemed as a statement credit), ${toDecimal(total)} in all. ${cash.length === 1 ? "It is a credit" : "They are credits"} to the account but not ${cash.length === 1 ? "a payment" : "payments"}: listed on ${cash.length === 1 ? "its" : "their"} own here, and in the OFX file and the CSV money in like a payment, under ${cash.length === 1 ? "its" : "their"} own description.`
+      );
+    }
+    const datedBy = bkDateColumnUsed(base, rows, own.date, "Post Date");
+    const pairs = bkDatePairs(base, (r) => ({ first: r.extra.otherDate ?? "", second: cellOf(r, own.date) }), { first: "Trans. Date", second: "Post Date" }, order, datedBy.name);
+    dates = pairs.pairs;
+    checks.addAll(pairs.checks);
+    if ((base.layout.extra ?? {}).category !== void 0) {
+      categories = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: r.extra.category ?? "" })), "Category", "category-totals", "(no category)", { count: base.result.totals.count, net: base.result.totals.net });
+      checks.addAll(categories.checks);
+      extras.push({ title: "Totals by category", name: "Category totals", rows: bkGroupTotalsTable(categories), money: [...BK_GROUP_TOTALS_MONEY] });
+    }
+    notes.push(
+      "Discover writes a charge as a positive number and a payment or credit as a negative one, so the file is read as a card account: a positive amount is more owed. In the OFX file and the CSV a charge is money out (negative) and a payment or credit money in (positive)."
+    );
+    notes.push(bkDatedByNote(datedBy, "Post Date", ", the date the statement lists it under", "Trans. Date"));
+    const dayOf = new Map(dates.map((p) => [p.rowNumber, p]));
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Trans. Date", cell: (r) => bkDateCell(r.extra.otherDate, order) },
+      { header: "Post Date", cell: (r) => postDateOf(r) },
+      { header: "Days to post", cell: (r) => dayOf.get(r.rowNumber)?.days ?? "" },
+      { header: "Description", cell: (r) => r.description },
+      { header: "Category", cell: (r) => categoryOf(r) },
+      { header: "Kind", cell: (r) => BK_DISCOVER_KIND_NAMES[kindOf.get(r.rowNumber) ?? "charge"] },
+      { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) },
+      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) }
+    ];
+  } else {
+    columns = bkPlainColumns(base);
   }
-  return { base, files, sheets, extras, notes, checks: checks.all, members, categories, references };
+  const files = bkExportFiles(base, rows, options.ofx ? { ofx: options.ofx } : {});
+  checks.addAll(files.checks);
+  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
+  checks.addAll(bkWorkbookReadBack(sheets).checks);
+  return { base, files, sheets, extras, notes, checks: checks.all, categories, kinds, cashback, dates };
 }
 
 // packages/agents/src/present.ts
@@ -955,8 +841,13 @@ function assertDistinct(file, c, mapping, label, inputName) {
     }
   }
 }
-var SAME_PART = Object.fromEntries(BK_STATEMENT_ROLES.map((r) => [r, r]));
-var bankFile = (guess) => ({ columns: { roles: BK_STATEMENT_ROLES, labels: BK_ROLE_LABELS, required: ["date"], guess }, toStatement: SAME_PART });
+var BANK_PARTS = [...BK_STATEMENT_ROLES, "direction"];
+var SAME_PART = Object.fromEntries(BANK_PARTS.map((r) => [r, r]));
+var withWords = (g) => ({ headerRow: g.headerRow, columns: { ...g.columns, direction: g.direction ?? -1 } });
+var bankFile = (guess) => ({
+  columns: { roles: BANK_PARTS, labels: { ...BK_ROLE_LABELS, direction: BK_DIRECTION_LABEL }, required: ["date"], guess: (rows, at) => withWords(guess(rows, at)) },
+  toStatement: SAME_PART
+});
 var BANK_FILE = bankFile((rows, at) => bkGuessStatementColumns(rows, at));
 var STATEMENT_ROWS_FILE = bankFile((rows, at) => bkRecDiffGuessColumns("statement", rows, at));
 var LEDGER_ROLES = ["date", "description", "amount", "moneyOut", "moneyIn", "balance"];
@@ -1004,7 +895,12 @@ function rowFileMapping(file, kind, override, label, inputName, dateOrder, flipS
   const m = mapColumns(file, c, override, label);
   assertDistinct(file, c, m, label, inputName);
   const columns = Object.fromEntries(BK_STATEMENT_ROLES.map((r) => [r, -1]));
-  for (const r of c.roles) columns[kind.toStatement[r]] = m.columns[r];
+  let direction = -1;
+  for (const r of c.roles) {
+    const part = kind.toStatement[r];
+    if (part === "direction") direction = m.columns[r];
+    else columns[part] = m.columns[r];
+  }
   const name = (part) => shortLabel(c.labels[c.roles.find((r) => kind.toStatement[r] === part)]);
   const header = file.rows[m.headerRow] ?? [];
   const at = (part) => `"${(header[columns[part]] ?? "").trim()}"`;
@@ -1018,7 +914,12 @@ function rowFileMapping(file, kind, override, label, inputName, dateOrder, flipS
       `The ${label.toLowerCase()} (${file.name}) has no amount column that could be identified. Its headers are: ${headerText(file, m.headerRow)}. Name one signed amount column with "${inputName}", for example "${name("amount")} = <header>", or the two columns, "${name("debit")} = <header>, ${name("credit")} = <header>".`
     );
   }
-  return { headerRow: m.headerRow, columns, dateOrder, flipSigns };
+  if (direction >= 0 && columns.amount < 0) {
+    throw new AgentInputError(
+      `The ${label.toLowerCase()} (${file.name}) is read with a Debit or Credit word column ("${(header[direction] ?? "").trim()}") and money out and money in columns; the word column goes with one amount column. Add "${name("direction")} = none" to "${inputName}" to read the two columns, or name one amount column.`
+    );
+  }
+  return { headerRow: m.headerRow, columns, dateOrder, flipSigns, ...direction >= 0 ? { direction } : {} };
 }
 var STATEMENT_FILE_DESCRIPTION = "A .csv or .xlsx file (a path, or the CSV text itself) with a header row, then one row per transaction: a date, and either one signed amount column (money in positive) or money out and money in columns; a description and a running balance are read when present. Rows already in a file, not a PDF or a scan.";
 var TOTAL_WORD = /^(grand |sub ?)?totals?:?$/i;
@@ -1370,10 +1271,11 @@ var duplicateTransactions = {
     const { match, mapping, line } = layoutRead(
       file,
       "bank",
-      values.columns !== void 0 || values.flipSigns !== void 0,
+      values.columns !== void 0 || values.flipSigns === true,
       () => rowFileMapping(file, BANK_FILE, values.columns, "Transaction rows", "columns", dateOrderOf(values.dateOrder), values.flipSigns === true),
       BK_AGENT_LAYOUTS["duplicate-transactions"],
-      values.dateOrder
+      values.dateOrder,
+      values.flipSigns === void 0 ? void 0 : values.flipSigns === true
     );
     const nearText = values.nearDays === void 0 ? "" : String(values.nearDays).trim();
     if (nearText !== "" && !/^\d{1,4}$/.test(nearText)) throw new AgentInputError(`"nearDays" must be a whole number of days from 0 to ${BK_DUP_MAX_DAYS}, or left out.`);
@@ -1424,7 +1326,7 @@ var STATEMENT_BALANCE_INPUTS = [
 ];
 var ORDERS = { auto: "auto", "oldest first": "asWritten", "newest first": "reverse" };
 var STATEMENT_COMPARISONS = ["balance", "second-pass", "export-closing", "deposits-total", "deposits-count", "withdrawals-total", "withdrawals-count", "summary-formula"];
-var CHECKING_LAYOUTS = ["chase-checking", "bofa-checking", "wells-fargo-checking"];
+var CHECKING_LAYOUTS = ["chase-checking", "bofa-checking", "wells-fargo-checking", "ally-checking", "usaa-checking"];
 var CARD_LAYOUTS = ["chase-card", "capital-one-card", "amex-card", "discover-card", "citi-card", "apple-card"];
 var BK_AGENT_LAYOUTS = {
   "statement-to-excel": [...CHECKING_LAYOUTS, ...CARD_LAYOUTS],
@@ -1433,22 +1335,29 @@ var BK_AGENT_LAYOUTS = {
   "statement-batch-merge": CHECKING_LAYOUTS,
   "credit-card-reconciliation": CARD_LAYOUTS
 };
-function layoutRead(file, kind, chosen, hand, allowed, dateOrder) {
+function layoutRead(file, kind, chosen, hand, allowed, dateOrder, flipSigns) {
   const found = bkRecognizeLayout(file.rows);
   const match = found && allowed.includes(found.layout.id) ? found : null;
   if (!match) return { match, mapping: hand(), line: "" };
-  if (chosen) return { match, mapping: hand(), line: `Recognised: ${match.layout.name}, read with the columns given.` };
-  const own = bkLayoutMappingFor(match, kind);
-  return { match, mapping: dateOrder === void 0 ? own : { ...own, dateOrder: dateOrderOf(dateOrder) }, line: `Recognised: ${match.layout.name}, read with its own columns and sign rule.` };
+  if (chosen) return { match, mapping: bkLayoutWithStatus(match, hand()), line: `Recognised: ${match.layout.name}, read with the columns given.` };
+  const own = bkLayoutPageMapping(match, kind);
+  const signed = flipSigns === void 0 || own.columns.amount < 0 ? own : { ...own, flipSigns };
+  const turned = signed.flipSigns !== own.flipSigns;
+  return {
+    match,
+    mapping: dateOrder === void 0 ? signed : { ...signed, dateOrder: dateOrderOf(dateOrder) },
+    line: `Recognised: ${match.layout.name}, read with its own columns and ${turned ? "the sign choice given" : "sign rule"}.`
+  };
 }
 function buildStatement(file, values, label, options, allowed) {
   const kind = options.kind === "card" ? "card" : "bank";
-  const chosen = values.columns !== void 0 || values.flipSigns !== void 0;
-  const { match, mapping, line } = layoutRead(file, kind, chosen, () => rowFileMapping(file, BANK_FILE, values.columns, label, "columns", dateOrderOf(values.dateOrder), values.flipSigns === true), allowed, values.dateOrder);
+  const chosen = values.columns !== void 0 || values.flipSigns === true;
+  const { match, mapping, line } = layoutRead(file, kind, chosen, () => rowFileMapping(file, BANK_FILE, values.columns, label, "columns", dateOrderOf(values.dateOrder), values.flipSigns === true), allowed, values.dateOrder, values.flipSigns === void 0 ? void 0 : values.flipSigns === true);
   const read = bkReadStatementRows(file.rows, mapping, options.kind);
   const built = bkBuildStatement({ ...options, transactions: read.transactions, problems: read.problems, ...read.balanceLines ? { balanceLines: read.balanceLines } : {} });
   const result = match ? { ...built, checks: [...built.checks, ...bkLayoutChecks(match, file.rows, read, kind)] } : built;
-  return { result, ignoredRows: read.ignoredRows, balanceLines: read.balanceLines?.length ?? 0, recognised: line };
+  const pending = read.pending ?? [];
+  return { result, ignoredRows: read.ignoredRows - pending.length, balanceLines: read.balanceLines?.length ?? 0, recognised: [line, bkPendingNote(pending) ?? ""].filter(Boolean).join(" ") };
 }
 function balanceOptions(values) {
   const out = { order: ORDERS[values.order ?? "auto"] };
@@ -1970,17 +1879,19 @@ var reconciliationDifference = {
 var CARD_ROLES = ["date", "description", "amount", "charges", "payments", "balance"];
 var CARD_PART = { date: "date", description: "description", amount: "amount", charges: "debit", payments: "credit", balance: "balance" };
 function cardFile(labels, which) {
+  const roles = which === "statement" ? [...CARD_ROLES, "direction"] : CARD_ROLES;
+  const part = (r) => r === "direction" ? "direction" : CARD_PART[r];
   return {
     columns: {
-      roles: CARD_ROLES,
-      labels: Object.fromEntries(CARD_ROLES.map((r) => [r, labels[CARD_PART[r]]])),
+      roles,
+      labels: Object.fromEntries(roles.map((r) => [r, r === "direction" ? BK_DIRECTION_LABEL : labels[CARD_PART[r]]])),
       required: ["date"],
       guess: (rows, at) => {
         const g = bkCardRecGuessColumns(which, rows, at);
-        return { headerRow: g.headerRow, columns: Object.fromEntries(CARD_ROLES.map((r) => [r, g.columns[CARD_PART[r]]])) };
+        return { headerRow: g.headerRow, columns: Object.fromEntries(roles.map((r) => [r, r === "direction" ? which === "statement" ? g.direction ?? -1 : -1 : g.columns[CARD_PART[r]]])) };
       }
     },
-    toStatement: CARD_PART
+    toStatement: Object.fromEntries(roles.map((r) => [r, part(r)]))
   };
 }
 var CARD_STATEMENT_FILE = cardFile(BK_CARD_REC_STATEMENT_LABELS, "statement");
@@ -1991,7 +1902,7 @@ function readCardFile(file, which, values) {
   const flip = values[`${which}FlipSigns`] === true;
   const override = values[`${which}Columns`];
   const hand = () => rowFileMapping(file, which === "ledger" ? CARD_LEDGER_FILE : CARD_STATEMENT_FILE, override, which === "ledger" ? "Ledger rows" : "Statement rows", `${which}Columns`, dateOrder, flip);
-  const { match, mapping, line } = which === "statement" ? layoutRead(file, "card", override !== void 0 || values.statementFlipSigns !== void 0, hand, BK_AGENT_LAYOUTS["credit-card-reconciliation"], values.statementDateOrder ?? values.dateOrder) : { match: null, mapping: hand(), line: "" };
+  const { match, mapping, line } = which === "statement" ? layoutRead(file, "card", override !== void 0 || values.statementFlipSigns === true, hand, BK_AGENT_LAYOUTS["credit-card-reconciliation"], values.statementDateOrder ?? values.dateOrder, values.statementFlipSigns === void 0 ? void 0 : values.statementFlipSigns === true) : { match: null, mapping: hand(), line: "" };
   const read = bkReadStatementRows(file.rows, mapping, "card");
   return {
     rows: read.transactions.map((t) => ({ rowNumber: t.rowNumber, date: t.date, description: t.description, amount: t.amount })),
@@ -2485,6 +2396,160 @@ var amexExport = {
     }
   ]
 };
+var CAPITAL_ONE_SPEC = { page: BK_CAPITAL_ONE_PAGE, prefix: "capital-one", run: (rows, o) => bkCapitalOneExport(rows, o), kind: null, bankForm: false };
+var DISCOVER_SPEC = { page: BK_DISCOVER_PAGE, prefix: "discover", run: (rows, o) => bkDiscoverExport(rows, o), kind: null, bankForm: false };
+var CITI_SPEC = {
+  page: BK_CITI_PAGE,
+  prefix: "citi",
+  run: (rows, o) => bkCitiExport(rows, o),
+  kind: `Optional. The file does not say which account it is from: "card" (the default when the file is in Citi's layout; Debit is charges, Credit payments and credits, and the OFX file is a credit card statement) or "bank" (checking or savings; Debit is money out, Credit money in, and the OFX file is a bank statement).`,
+  bankForm: true
+};
+var APPLE_CARD_SPEC = { page: BK_APPLE_CARD_PAGE, prefix: "apple-card", run: (rows, o) => bkAppleCardExport(rows, o), kind: null, bankForm: false };
+var CARD_BALANCES = { opening: "The previous balance owed, from the statement for the same dates. A card export has no running balance.", closing: "The new balance owed.", required: true };
+var capitalOneExport = {
+  name: "card_export_debit_credit_columns_to_ofx",
+  page: "bookkeeping/capital-one-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Card export with Debit and Credit columns: each amount proved from its column, totals per card, to Excel and OFX",
+  description: "Reads a Capital One credit card export (.csv or .xlsx, or the CSV text), recognised from its header (Transaction Date, Posted Date, Card No., Description, Category, Debit, Credit). A charge is in Debit and a payment or credit in Credit, both unsigned: a signed cell fails, every amount is read again from the two cells so columns the wrong way round fail, and a Payment/Credit row read as more owed is flagged. Rows are dated by Posted Date with the Transaction Date and the days between kept. Totals per card (Card No., shown by its last four digits only) and by category must add up to the statement; with one card, its last four digits are the OFX account id unless one is given. The rows must add up to the balances given; the OFX file (a credit card statement, charges as money out) is read back and compared. Use it when someone wants a Capital One CSV turned into Excel, OFX, QFX or QBO, or checked. Not for PDF statements. Mathproven is not affiliated with Capital One.",
+  question: "Can you convert my Capital One credit card CSV into an OFX file and check the Debit and Credit columns?",
+  inputs: bankExportInputs(CAPITAL_ONE_SPEC, "The CSV (or .xlsx) a Capital One credit card account gives for download, a path or the CSV text: its header is Transaction Date, Posted Date, Card No., Description, Category, Debit, Credit. Rows already in a file, not a PDF.", CARD_BALANCES),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks each amount against the export’s own Debit and Credit cells, its categories and the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Capital One.",
+  run: (args) => runBankExport(CAPITAL_ONE_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March export from a card account with two cards, previous balance $642.18, new balance $414.14",
+      args: { exportRows: "fixture:bookkeeping/capital-one-march.csv", openingBalance: "642.18", closingBalance: "414.14" },
+      verified: true,
+      contains: ["Recognised: Capital One credit card export.", "charges $439.14", "payments and credits $667.18", "| 0417 | 4 | 326.99 | 667.18 | -340.19 |", "| 2290 | 2 | 112.15 | 0.00 | 112.15 |", "ledger balance of -$414.14", "25 checks run"]
+    },
+    {
+      label: "A Credit cell written as a negative number is not Capital One’s layout and is not verified",
+      args: {
+        exportRows: "Transaction Date,Posted Date,Card No.,Description,Category,Debit,Credit\n2026-03-04,2026-03-05,0417,MAPLE STREET HARDWARE,Merchandise,112.39,\n2026-03-09,2026-03-10,0417,MAPLE STREET HARDWARE,Merchandise,,-25.00\n",
+        openingBalance: "0",
+        closingBalance: "87.39"
+      },
+      verified: false,
+      failedCheck: "capone-unsigned"
+    }
+  ]
+};
+var discoverExport = {
+  name: "card_export_cashback_credits_to_ofx",
+  page: "bookkeeping/discover-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Card export with cashback credits: payments and cashback checked by category, activity split, to Excel and OFX",
+  description: "Reads a Discover card export (.csv or .xlsx, or the CSV text), recognised from its header (Trans. Date, Post Date, Description, Amount, Category). Charges are written positive; a row in Discover’s own payment and credit categories (Payments and Credits, Awards and Rebate Credits) read as more owed is flagged. Cashback redeemed as a statement credit is listed on its own with its total, and the activity is shown split into purchases and other charges, payments, cashback and rebate credits, and refunds and other credits. Rows are dated by Post Date with the Trans. Date and the days between kept; categories are totalled. The rows must add up to the balances given; the OFX file (a credit card statement, charges as money out) is read back and compared. Use it when someone wants a Discover CSV turned into Excel, OFX, QFX or QBO, or its cashback and payments separated. Not for PDF statements. Mathproven is not affiliated with Discover.",
+  question: "Can you turn my Discover card CSV into an OFX file and show the cashback credits separately from the payments?",
+  inputs: bankExportInputs(DISCOVER_SPEC, "The CSV (or .xlsx) a Discover card account gives for download, a path or the CSV text: its header is Trans. Date, Post Date, Description, Amount, Category. Rows already in a file, not a PDF.", CARD_BALANCES),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks their signs against the export’s own categories and the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Discover.",
+  run: (args) => runBankExport(DISCOVER_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March Discover export with a payment, a cashback credit and a refund, previous balance $388.20, new balance $133.80",
+      args: { exportRows: "fixture:bookkeeping/discover-march.csv", openingBalance: "388.20", closingBalance: "133.80" },
+      verified: true,
+      contains: ["Recognised: Discover card export.", "charges $161.60", "payments and credits $416.00", "| Cashback and rebate credits | 1 | -15.30 |", "| Payments | 1 | -388.20 |", "ledger balance of -$133.80", "23 checks run"]
+    },
+    {
+      label: "A row whose amount cannot be read is not verified",
+      args: { exportRows: "Trans. Date,Post Date,Description,Amount,Category\n03/01/2026,03/01/2026,BLUE HERON MARKET,54.18,Supermarkets\n03/03/2026,03/04/2026,RIVERSIDE FUEL STOP,41.O7,Gasoline\n", openingBalance: "0", closingBalance: "54.18" },
+      verified: false,
+      failedCheck: "rows-read"
+    }
+  ]
+};
+var citiExport = {
+  name: "card_or_checking_export_pending_rows_to_ofx",
+  page: "bookkeeping/citi-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Card or checking export with a Status column: Pending rows set apart, Debit and Credit proved, to Excel and OFX",
+  description: "Reads a Citi export (.csv or .xlsx, or the CSV text), recognised from its header (Status, Date, Description, Debit, Credit, and Member Name on an account with more members). Pending rows are listed and not summed; every row must be Cleared or Pending. A charge (card) or withdrawal (checking) is in Debit and a payment, credit or deposit in Credit, the credit often negative, so each Credit is read by its size and every amount is read again from the two cells. The same header comes from a card or a checking account, so the account is chosen (card by default) and the signs and the OFX form follow it. Totals per Member Name must add up to the statement, and the Cleared rows to the balances given; the OFX file is read back and compared. Use it when someone wants a Citi CSV turned into Excel, OFX, QFX or QBO without its pending transactions, or checked. Not for PDF statements. Mathproven is not affiliated with Citi.",
+  question: "Can you convert my Citi CSV to an OFX file, leaving out the pending transactions?",
+  inputs: bankExportInputs(CITI_SPEC, "The CSV (or .xlsx) a Citi card or checking account gives for download, a path or the CSV text: its header is Status, Date, Description, Debit, Credit, with Member Name on some accounts. Rows already in a file, not a PDF.", {
+    opening: "The opening balance (card: the previous balance owed) for the same dates. The export has no running balance; Pending rows are not counted.",
+    closing: "The closing balance (card: the new balance owed).",
+    required: true
+  }),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, leaves the Pending ones out, checks each amount against the export’s own Debit and Credit cells and the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Citi.",
+  // Card unless the caller says otherwise, as on the page.
+  run: (args) => runBankExport(CITI_SPEC, { ...args, values: { ...args.values, kind: args.values.kind ?? "card" } }),
+  examples: [
+    {
+      label: "The page's worked example: a March Citi card export with two members and one Pending row, previous balance $1,150.00, new balance $333.13",
+      args: { exportRows: "fixture:bookkeeping/citi-march.csv", openingBalance: "1150.00", closingBalance: "333.13" },
+      verified: true,
+      contains: ["Recognised: Citi export.", "charges $352.12", "payments and credits $1,168.99", "1 row is Pending", "| J SAMPLE | 4 | 177.37 | 1168.99 | -991.62 |", "| 2 | Pending | 2026-03-30 | RIVERSIDE FUEL STOP | J SAMPLE | 52.10 |", "ledger balance of -$333.13", "23 checks run"]
+    },
+    {
+      label: "The same export read as a checking account: Debit is money out, Credit money in",
+      args: { exportRows: "fixture:bookkeeping/citi-march.csv", kind: "bank", openingBalance: "1000.00", closingBalance: "1816.87" },
+      verified: true,
+      contains: ["Read as a bank account", "money in $1,168.99", "money out $352.12", "closing balance $1,816.87"]
+    },
+    {
+      label: "A row whose Status is neither Cleared nor Pending is not verified",
+      args: { exportRows: "Status,Date,Description,Debit,Credit\nCleared,03/02/2026,HILLTOP BOOKS,42.75,\nPosted,03/05/2026,BLUE HERON MARKET,96.30,\n", openingBalance: "0", closingBalance: "139.05" },
+      verified: false,
+      failedCheck: "citi-status"
+    }
+  ]
+};
+var PAYEE_INPUT = {
+  name: "payee",
+  kind: "choice",
+  label: "Name in the OFX file and the CSV",
+  description: 'Optional. "merchant" (the default): each transaction carries its Merchant, the short name; a row with no Merchant carries its Description. "description": the Description as the card network wrote it. The workbook keeps both.',
+  required: false,
+  choices: ["merchant", "description"]
+};
+var appleCardExport = {
+  name: "card_export_type_column_merchant_names_to_ofx",
+  page: "bookkeeping/apple-card-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Card export with a Type column: each Type checked against its sign, Merchant names, totals per person, to Excel and OFX",
+  description: "Reads an Apple Card export (.csv or .xlsx, or the CSV text), recognised from its header (Transaction Date, Clearing Date, Description, Merchant, Category, Type, Amount (USD), Purchased By). Purchases are written positive; every row’s Type (Purchase, Installment, Interest, Debit: more owed; Payment, Credit: less owed) is checked against its sign, and a Type it does not know is listed. Each transaction carries its Merchant (or its Description, as chosen) into the OFX file and the CSV, and both are read back and compared name by name with the export. Totals per Purchased By, by Type and by category must add up to the statement, and the rows to the balances given. Rows are dated by Transaction Date with the Clearing Date kept. Use it when someone wants an Apple Card CSV turned into Excel, OFX, QFX or QBO, or totals for each person on a shared card. Not for PDF statements. Mathproven is not affiliated with Apple.",
+  question: "Can you convert my Apple Card CSV export into an OFX file with the merchant names, and total it for each person?",
+  inputs: [...bankExportInputs(APPLE_CARD_SPEC, "The CSV (or .xlsx) exported from an Apple Card, a path or the CSV text: its header is Transaction Date, Clearing Date, Description, Merchant, Category, Type, Amount (USD), Purchased By. Rows already in a file, not a PDF.", CARD_BALANCES), PAYEE_INPUT],
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks each Type against its sign and the rows against the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Apple.",
+  run: (args) => runBankExport({ ...APPLE_CARD_SPEC, run: (rows, o) => bkAppleCardExport(rows, { ...o, payee: args.values.payee === "description" ? "description" : "merchant" }) }, args),
+  examples: [
+    {
+      label: "The page's worked example: a March export from a card shared by two people, previous balance $612.40, new balance $273.74",
+      args: { exportRows: "fixture:bookkeeping/apple-card-march.csv", openingBalance: "612.40", closingBalance: "273.74" },
+      verified: true,
+      contains: ["Recognised: Apple Card export.", "charges $186.33", "payments and credits $524.99", "| A Example | 4 | 124.36 | 500.00 | -375.64 |", "| B Sample | 3 | 61.97 | 24.99 | 36.98 |", "Each transaction is named by its Merchant in the OFX file and the CSV", "| Lakeside Diner | Lakeside Diner | Restaurants | Purchase | A Example | 38.60 | -38.60 |", "ledger balance of -$273.74", "26 checks run"]
+    },
+    {
+      label: "A payment row whose Type says Purchase is not verified",
+      args: {
+        exportRows: "Transaction Date,Clearing Date,Description,Merchant,Category,Type,Amount (USD),Purchased By\n03/06/2026,03/07/2026,LAKESIDE DINER,Lakeside Diner,Restaurants,Purchase,38.60,A Example\n03/21/2026,03/21/2026,ACH DEPOSIT INTERNET TRANSFER,Ach Deposit,Payment,Purchase,-500.00,A Example\n",
+        openingBalance: "500.00",
+        closingBalance: "38.60"
+      },
+      verified: false,
+      failedCheck: "layout-type-sign"
+    }
+  ]
+};
 var BOOKKEEPING = [
   bankReconciliation,
   bankReconciliationTemplate,
@@ -2499,9 +2564,20 @@ var BOOKKEEPING = [
   chaseExport,
   wellsFargoExport,
   bofaExport,
-  amexExport
+  amexExport,
+  capitalOneExport,
+  discoverExport,
+  citiExport,
+  appleCardExport
 ];
-var BOOKKEEPING_NOT_FOR_AGENTS = [];
+var BOOKKEEPING_NOT_FOR_AGENTS = [
+  {
+    // (1 Dec 2026, job pdf-statements) The page reads a PDF's text layer with pdf.js in the browser, keeping where each
+    // word sits on the page; the columns and lists a statement prints are told apart by those positions.
+    page: "bookkeeping/pdf-bank-statement-to-csv",
+    reason: "It reads a PDF statement: the words of its text layer with where each sits on the page, which is how its columns and lists are told apart. The agent package has no PDF reader and adds none (it runs where the assistant runs, opens only the files it is given as rows, and sends nothing anywhere), so it cannot offer the same reading. A statement already exported as rows is read by bank_statement_to_excel."
+  }
+];
 
 export {
   AgentInputError,

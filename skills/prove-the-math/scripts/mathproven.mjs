@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -8,6 +8,61 @@ import { webcrypto } from "node:crypto";
 // packages/agents/src/files.ts
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve } from "node:path";
+
+// packages/core/src/construction/usStates.ts
+var US_STATES = [
+  ["AL", "Alabama"],
+  ["AK", "Alaska"],
+  ["AZ", "Arizona"],
+  ["AR", "Arkansas"],
+  ["CA", "California"],
+  ["CO", "Colorado"],
+  ["CT", "Connecticut"],
+  ["DE", "Delaware"],
+  ["DC", "District of Columbia"],
+  ["FL", "Florida"],
+  ["GA", "Georgia"],
+  ["HI", "Hawaii"],
+  ["ID", "Idaho"],
+  ["IL", "Illinois"],
+  ["IN", "Indiana"],
+  ["IA", "Iowa"],
+  ["KS", "Kansas"],
+  ["KY", "Kentucky"],
+  ["LA", "Louisiana"],
+  ["ME", "Maine"],
+  ["MD", "Maryland"],
+  ["MA", "Massachusetts"],
+  ["MI", "Michigan"],
+  ["MN", "Minnesota"],
+  ["MS", "Mississippi"],
+  ["MO", "Missouri"],
+  ["MT", "Montana"],
+  ["NE", "Nebraska"],
+  ["NV", "Nevada"],
+  ["NH", "New Hampshire"],
+  ["NJ", "New Jersey"],
+  ["NM", "New Mexico"],
+  ["NY", "New York"],
+  ["NC", "North Carolina"],
+  ["ND", "North Dakota"],
+  ["OH", "Ohio"],
+  ["OK", "Oklahoma"],
+  ["OR", "Oregon"],
+  ["PA", "Pennsylvania"],
+  ["RI", "Rhode Island"],
+  ["SC", "South Carolina"],
+  ["SD", "South Dakota"],
+  ["TN", "Tennessee"],
+  ["TX", "Texas"],
+  ["UT", "Utah"],
+  ["VT", "Vermont"],
+  ["VA", "Virginia"],
+  ["WA", "Washington"],
+  ["WV", "West Virginia"],
+  ["WI", "Wisconsin"],
+  ["WY", "Wyoming"]
+];
 
 // packages/core/src/money.ts
 var AmountError = class extends Error {
@@ -190,6 +245,218 @@ function parseCsv(text) {
   }
   return rows;
 }
+
+// packages/core/src/verify.ts
+var CheckList = class {
+  items = [];
+  /** Two cent amounts must match exactly. */
+  cents(id, label, expected, actual, severity = "error") {
+    const passed = expected === actual;
+    this.items.push({
+      id,
+      label,
+      passed,
+      severity,
+      expected: formatUSD(expected),
+      actual: formatUSD(actual),
+      ...passed ? {} : { detail: `off by ${formatUSD(actual - expected)}` }
+    });
+    return passed;
+  }
+  /** Two plain values must match exactly. */
+  equal(id, label, expected, actual, severity = "error") {
+    const passed = expected === actual;
+    this.items.push({ id, label, passed, severity, expected: String(expected), actual: String(actual) });
+    return passed;
+  }
+  /** A condition must hold. */
+  that(id, label, condition, detail, severity = "error") {
+    this.items.push({ id, label, passed: condition, severity, ...detail && !condition ? { detail } : {} });
+    return condition;
+  }
+  add(check) {
+    this.items.push(check);
+  }
+  addAll(checks) {
+    for (const c of checks) this.items.push(c);
+  }
+  get all() {
+    return [...this.items];
+  }
+  get passed() {
+    return passedAll(this.items);
+  }
+};
+function passedAll(checks) {
+  return checks.every((c) => c.passed || c.severity === "warning");
+}
+function failures(checks) {
+  return checks.filter((c) => !c.passed && c.severity === "error");
+}
+function warnings(checks) {
+  return checks.filter((c) => !c.passed && c.severity === "warning");
+}
+async function sha256Hex(data) {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function certify(tool, toolVersion, checks, output, now = /* @__PURE__ */ new Date()) {
+  const cert = {
+    tool,
+    toolVersion,
+    generatedAt: now.toISOString(),
+    passed: passedAll(checks),
+    checksRun: checks.length,
+    checksFailed: failures(checks).length,
+    warnings: warnings(checks).length,
+    checks: [...checks]
+  };
+  if (output !== void 0) cert.outputSha256 = await sha256Hex(output);
+  return cert;
+}
+function certificateText(cert) {
+  const lines = [
+    `Reconciliation certificate: ${cert.tool} v${cert.toolVersion}`,
+    `Generated: ${cert.generatedAt}`,
+    `Result: ${cert.passed ? "PASSED" : "FAILED"} (${cert.checksRun} checks, ${cert.checksFailed} failed, ${cert.warnings} warnings)`
+  ];
+  for (const c of cert.checks) {
+    const mark = c.passed ? "PASS" : c.severity === "warning" ? "WARN" : "FAIL";
+    let line = `  [${mark}] ${c.label}`;
+    if (c.expected !== void 0 || c.actual !== void 0) line += ` (expected ${c.expected}, got ${c.actual})`;
+    if (c.detail) line += ` — ${c.detail}`;
+    lines.push(line);
+  }
+  if (cert.outputSha256) lines.push(`Output SHA-256: ${cert.outputSha256}`);
+  return lines.join("\n");
+}
+
+// packages/core/src/statements/reconcile.ts
+var ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function isIsoDate(value) {
+  if (!ISO_DATE.test(value)) return false;
+  const d = /* @__PURE__ */ new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+}
+
+// packages/core/src/property/sheetCells.ts
+var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+var DAY_MS = 864e5;
+function iso(year, month, day, raw) {
+  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  if (!isIsoDate(value)) throw new Error(`not a real date: "${raw}"`);
+  return value;
+}
+function pmCellToIsoDate(raw, order = "mdy") {
+  const s = raw.trim();
+  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]), raw);
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:\s.*)?$/.exec(s);
+  if (m) {
+    const yy = Number(m[3]);
+    const year = m[3].length === 2 ? yy < 30 ? 2e3 + yy : 1900 + yy : yy;
+    return order === "dmy" ? iso(year, Number(m[2]), Number(m[1]), raw) : iso(year, Number(m[1]), Number(m[2]), raw);
+  }
+  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
+  if (m) {
+    const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
+    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[2]), raw);
+  }
+  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(s);
+  if (m) {
+    const month = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
+    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[1]), raw);
+  }
+  m = /^(\d{5})(?:\.\d+)?$/.exec(s);
+  if (m) {
+    const serial = Number(m[1]);
+    if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
+  }
+  throw new Error(`not a recognizable date: "${raw}"`);
+}
+function pmNormalizeHeader(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+// packages/core/src/ecommerce/cells.ts
+function ecSplitTextRows(text) {
+  const src = text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+  const lines = src.split(/\r?\n/);
+  const first = lines.find((l) => l.trim() !== "") ?? "";
+  const tabbed = first.split("	").length > (parseCsv(first)[0]?.length ?? 1);
+  if (!tabbed) return parseCsv(src);
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const unquote = (cell) => /^"[\s\S]*"$/.test(cell) && cell.length >= 2 ? cell.slice(1, -1).replace(/""/g, '"') : cell;
+  return lines.map((l) => l.split("	").map(unquote));
+}
+var STRIPE_CATEGORIES = new Map([
+  ["charge", "sale"],
+  ["charge failure", "sale"],
+  ["partial capture reversal", "sale"],
+  ["refund", "refund"],
+  ["refund failure", "refund"],
+  ["dispute", "adjustment"],
+  ["dispute reversal", "adjustment"],
+  ["fee", "fee"],
+  ["tax", "fee"],
+  ["network cost", "fee"],
+  ["payout", "payout"],
+  ["payout reversal", "payout"],
+  ["topup", "payout"],
+  ["topup reversal", "payout"],
+  ...[
+    "payout minimum balance hold",
+    "payout minimum balance release",
+    "transfer",
+    "transfer reversal",
+    "connect collection transfer",
+    "platform earning",
+    "platform earning refund",
+    "risk reserved funds",
+    "connect reserved funds",
+    "financing payout",
+    "financing payout reversal",
+    "financing paydown",
+    "financing paydown reversal",
+    "advance",
+    "advance funding",
+    "anticipation repayment",
+    "issuing authorization hold",
+    "issuing authorization release",
+    "issuing transaction",
+    "issuing dispute",
+    "climate order purchase",
+    "climate order refund",
+    "contribution",
+    "unreconciled customer funds",
+    "other adjustment"
+  ].map((key) => [key, "adjustment"])
+]);
+var PAYMENT = { in: "sale", out: "adjustment" };
+var BOTH = (category) => ({ in: category, out: category });
+var PAYPAL_TYPES = new Map([
+  ...["express check out payment", "website payment", "mobile payment", "donation payment", "subscription payment", "preapproved payment bill user payment", "direct credit card payment", "virtual terminal payment"].map((k) => [k, PAYMENT]),
+  ["general payment", PAYMENT],
+  // not yet seen in an unfitted file (see above)
+  ["pay in 4 payment", { out: "adjustment" }],
+  ["pay in 4 purchase", { out: "adjustment" }],
+  ["payment refund", { in: "adjustment", out: "refund" }],
+  ["payment reversal", BOTH("adjustment")],
+  ["chargeback", BOTH("adjustment")],
+  ["chargeback reversal", BOTH("adjustment")],
+  ["chargeback fee", BOTH("fee")],
+  ["fee reversal", BOTH("fee")],
+  ["general withdrawal", BOTH("payout")],
+  ["general withdrawal bank account", BOTH("payout")],
+  // not yet seen in an unfitted file (see above)
+  ["user initiated withdrawal", BOTH("payout")],
+  ["bank deposit to pp account", BOTH("payout")],
+  ...["general card withdrawal", "direct deposit", "general currency conversion", "user initiated currency conversion", "hold on balance for dispute investigation", "cancellation of hold for dispute resolution", "general authorization", "void of authorization"].map((k) => [k, BOTH("adjustment")])
+]);
+var TERRITORIES = [["PR", "Puerto Rico"], ["GU", "Guam"], ["VI", "U.S. Virgin Islands"], ["AS", "American Samoa"], ["MP", "Northern Mariana Islands"]];
+var STATE_NAMES = new Map([...US_STATES, ...TERRITORIES].map(([code, name]) => [code, name]));
+var STATE_BY_NAME = new Map([...US_STATES, ...TERRITORIES].map(([code, name]) => [pmNormalizeHeader(name), code]));
 
 // node_modules/fflate/esm/browser.js
 var u8 = Uint8Array;
@@ -1524,7 +1791,7 @@ function firstFilled(sheets) {
 }
 function fromCsvText(text, name) {
   const clean = text.replace(/^﻿/, "");
-  const rows = parseCsv(clean);
+  const rows = ecSplitTextRows(clean);
   const sheets = [{ name, rows }];
   return { name, sheets, rows: firstFilled(sheets) };
 }
@@ -1532,7 +1799,7 @@ function looksLikeCsvText(value) {
   const v = value.trim();
   if (/\r?\n/.test(v)) return true;
   if (!v.includes(",") || existsSync(v)) return false;
-  const pathLike = /\.(csv|xlsx|xls|txt)$/i.test(v) || /[\\/]/.test(v);
+  const pathLike = /\.(csv|xlsx|xls|txt|tsv)$/i.test(v) || /[\\/]/.test(v);
   return !pathLike;
 }
 function readFileArgument(value) {
@@ -1544,7 +1811,7 @@ function readFileArgument(value) {
   if (st.size > MAX_FILE_BYTES) throw new AgentInputError(`"${basename(path)}" is larger than 50 MB.`);
   const ext = extname(path).toLowerCase();
   const name = basename(path);
-  if (ext === ".csv" || ext === ".txt") return fromCsvText(readFileSync(path, "utf8"), name);
+  if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
     try {
@@ -1568,92 +1835,6 @@ function saveFile(path, bytes) {
   if (existsSync(full)) throw new AgentInputError(`A file is already at "${full}". Give a new file name; nothing was replaced.`);
   writeFileSync(full, bytes, { flag: "wx" });
   return full;
-}
-
-// packages/core/src/verify.ts
-var CheckList = class {
-  items = [];
-  /** Two cent amounts must match exactly. */
-  cents(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({
-      id,
-      label,
-      passed,
-      severity,
-      expected: formatUSD(expected),
-      actual: formatUSD(actual),
-      ...passed ? {} : { detail: `off by ${formatUSD(actual - expected)}` }
-    });
-    return passed;
-  }
-  /** Two plain values must match exactly. */
-  equal(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({ id, label, passed, severity, expected: String(expected), actual: String(actual) });
-    return passed;
-  }
-  /** A condition must hold. */
-  that(id, label, condition, detail, severity = "error") {
-    this.items.push({ id, label, passed: condition, severity, ...detail && !condition ? { detail } : {} });
-    return condition;
-  }
-  add(check) {
-    this.items.push(check);
-  }
-  addAll(checks) {
-    for (const c of checks) this.items.push(c);
-  }
-  get all() {
-    return [...this.items];
-  }
-  get passed() {
-    return passedAll(this.items);
-  }
-};
-function passedAll(checks) {
-  return checks.every((c) => c.passed || c.severity === "warning");
-}
-function failures(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "error");
-}
-function warnings(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "warning");
-}
-async function sha256Hex(data) {
-  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function certify(tool, toolVersion, checks, output, now = /* @__PURE__ */ new Date()) {
-  const cert = {
-    tool,
-    toolVersion,
-    generatedAt: now.toISOString(),
-    passed: passedAll(checks),
-    checksRun: checks.length,
-    checksFailed: failures(checks).length,
-    warnings: warnings(checks).length,
-    checks: [...checks]
-  };
-  if (output !== void 0) cert.outputSha256 = await sha256Hex(output);
-  return cert;
-}
-function certificateText(cert) {
-  const lines = [
-    `Reconciliation certificate: ${cert.tool} v${cert.toolVersion}`,
-    `Generated: ${cert.generatedAt}`,
-    `Result: ${cert.passed ? "PASSED" : "FAILED"} (${cert.checksRun} checks, ${cert.checksFailed} failed, ${cert.warnings} warnings)`
-  ];
-  for (const c of cert.checks) {
-    const mark = c.passed ? "PASS" : c.severity === "warning" ? "WARN" : "FAIL";
-    let line = `  [${mark}] ${c.label}`;
-    if (c.expected !== void 0 || c.actual !== void 0) line += ` (expected ${c.expected}, got ${c.actual})`;
-    if (c.detail) line += ` — ${c.detail}`;
-    lines.push(line);
-  }
-  if (cert.outputSha256) lines.push(`Output SHA-256: ${cert.outputSha256}`);
-  return lines.join("\n");
 }
 
 // packages/core/src/license.ts
@@ -2403,50 +2584,6 @@ async function runCliProcess(options) {
   process.stdout.write(`${result.text}
 `);
   process.exitCode = result.code;
-}
-
-// packages/core/src/statements/reconcile.ts
-var ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-function isIsoDate(value) {
-  if (!ISO_DATE.test(value)) return false;
-  const d = /* @__PURE__ */ new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
-}
-
-// packages/core/src/property/sheetCells.ts
-var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-var DAY_MS = 864e5;
-function iso(year, month, day, raw) {
-  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  if (!isIsoDate(value)) throw new Error(`not a real date: "${raw}"`);
-  return value;
-}
-function pmCellToIsoDate(raw, order = "mdy") {
-  const s = raw.trim();
-  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
-  if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]), raw);
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:\s.*)?$/.exec(s);
-  if (m) {
-    const yy = Number(m[3]);
-    const year = m[3].length === 2 ? yy < 30 ? 2e3 + yy : 1900 + yy : yy;
-    return order === "dmy" ? iso(year, Number(m[2]), Number(m[1]), raw) : iso(year, Number(m[1]), Number(m[2]), raw);
-  }
-  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[2]), raw);
-  }
-  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[1]), raw);
-  }
-  m = /^(\d{5})(?:\.\d+)?$/.exec(s);
-  if (m) {
-    const serial = Number(m[1]);
-    if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
-  }
-  throw new Error(`not a recognizable date: "${raw}"`);
 }
 
 // packages/core/src/bookkeeping/cells.ts
@@ -3875,4 +4012,4 @@ var GENERAL = [totalAgainstParts, tableCrossFoot, twoListsReconcile];
 var pool = [...GENERAL];
 var names = ["check_total_against_parts", "check_table_cross_foot", "check_two_lists_reconcile"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.6", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.7", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

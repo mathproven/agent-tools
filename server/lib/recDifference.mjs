@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -12,7 +12,7 @@ import {
 import {
   BK_ROLE_LABELS,
   bkGuessStatementColumns
-} from "./cells.mjs";
+} from "./cells-2.mjs";
 import {
   isIsoDate
 } from "./reconcile.mjs";
@@ -608,8 +608,9 @@ function bkRecDiffColumnLabels(which) {
   return which === "book" ? BK_REC_DIFF_BOOK_LABELS : BK_ROLE_LABELS;
 }
 function bkRecDiffGuessColumns(which, rows, headerRow) {
-  const g = bkGuessStatementColumns(rows, headerRow);
-  if (which === "statement") return g;
+  const guessed = bkGuessStatementColumns(rows, headerRow);
+  if (which === "statement") return guessed;
+  const g = { headerRow: guessed.headerRow, columns: guessed.columns, dateOrder: guessed.dateOrder, flipSigns: guessed.flipSigns };
   const header = rows[g.headerRow] ?? [];
   const named = (col, word) => col >= 0 && word.test(header[col] ?? "");
   if (named(g.columns.debit, /\bdebits?\b/i) || named(g.columns.credit, /\bcredits?\b/i)) return { ...g, columns: { ...g.columns, debit: g.columns.credit, credit: g.columns.debit } };

@@ -1,11 +1,11 @@
 ---
 name: bookkeepers-and-accountants
-description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 11 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
+description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 15 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.6"
+  version: "0.1.7"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -34,19 +34,23 @@ Keep the whole command on one line, with every value written in it: no shell var
 
 Each tool's inputs and what it checks are in [references/tools.md](references/tools.md); `describe <tool>` prints the same.
 
-- `bank_reconciliation_statement`: Bank reconciliation statement: adjusted bank and book balances. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_reconciliation_statement`
-- `bank_reconciliation_template`: Blank bank reconciliation workbook (Excel) to fill in. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_reconciliation_template`
-- `reconciliation_difference_finder`: Find the rows that make a bank reconciliation not balance. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs reconciliation_difference_finder`
-- `credit_card_reconciliation`: Reconcile a credit card statement with the card account in the ledger. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs credit_card_reconciliation --statementOpening '<amount, such as 1,234.56>' --statementClosing '<amount, such as 1,234.56>' --ledgerOpening '<amount, such as 1,234.56>' --ledgerClosing '<amount, such as 1,234.56>' --statementRows '<path to a .csv or .xlsx file>' --ledgerRows '<path to a .csv or .xlsx file>'`
-- `duplicate_transactions_finder`: Duplicate transactions in a bank, card or ledger export. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs duplicate_transactions_finder --transactions '<path to a .csv or .xlsx file>'`
-- `bank_statement_to_excel`: Bank or card statement rows to a checked table. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_to_excel --statementRows '<path to a .csv or .xlsx file>'`
-- `bank_statement_to_ofx`: Bank statement rows to an OFX file and row-limited import CSVs. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_to_ofx --statementRows '<path to a .csv or .xlsx file>'`
-- `bank_statement_merge`: Merge monthly bank statement exports into one ledger. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_merge --statements '<path to a .csv or .xlsx file>'`
-- `petty_cash_reconciliation`: Petty cash reconciliation: count, receipts, over or short. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs petty_cash_reconciliation --fund '<amount, such as 1,234.56>'`
-- `uncashed_check_escheat_list`: Uncashed checks by state and dormancy end date. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs uncashed_check_escheat_list --checkList '<path to a .csv or .xlsx file>'`
-- `checking_and_card_export_signs_to_ofx`: Checking or credit card export, each sign checked against its own words, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_and_card_export_signs_to_ofx --exportRows '<path to a .csv or .xlsx file>'`
-- `headerless_checking_export_to_ofx`: Checking export with no header row: columns named, check numbers kept, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs headerless_checking_export_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'`
-- `checking_export_summary_lines_to_ofx`: Checking export with a summary block: summary and running balance checked, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_export_summary_lines_to_ofx --exportRows '<path to a .csv or .xlsx file>'`
-- `card_export_member_totals_to_ofx`: Card export with charges written positive: signs proved, totals per card member, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs card_export_member_totals_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'`
-- `uncashed_check_dormancy_periods`: Uncashed check dormancy periods by state (vendor and payroll checks). `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs uncashed_check_dormancy_periods --member '<text>'`
-- `unclaimed_property_notice_windows`: Unclaimed property owner notice windows before the annual report, by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs unclaimed_property_notice_windows --member '<text>'`
+- `bank_reconciliation_statement`: Bank reconciliation statement: adjusted bank and book balances.
+- `bank_reconciliation_template`: Blank bank reconciliation workbook (Excel) to fill in.
+- `reconciliation_difference_finder`: Find the rows that make a bank reconciliation not balance.
+- `credit_card_reconciliation`: Reconcile a credit card statement with the card account in the ledger.
+- `duplicate_transactions_finder`: Duplicate transactions in a bank, card or ledger export.
+- `bank_statement_to_excel`: Bank or card statement rows to a checked table.
+- `bank_statement_to_ofx`: Bank statement rows to an OFX file and row-limited import CSVs.
+- `bank_statement_merge`: Merge monthly bank statement exports into one ledger.
+- `petty_cash_reconciliation`: Petty cash reconciliation: count, receipts, over or short.
+- `uncashed_check_escheat_list`: Uncashed checks by state and dormancy end date.
+- `checking_and_card_export_signs_to_ofx`: Checking or credit card export, each sign checked against its own words, to Excel and OFX.
+- `headerless_checking_export_to_ofx`: Checking export with no header row: columns named, check numbers kept, to Excel and OFX.
+- `checking_export_summary_lines_to_ofx`: Checking export with a summary block: summary and running balance checked, to Excel and OFX.
+- `card_export_member_totals_to_ofx`: Card export with charges written positive: signs proved, totals per card member, to Excel and OFX.
+- `card_export_debit_credit_columns_to_ofx`: Card export with Debit and Credit columns: each amount proved from its column, totals per card, to Excel and OFX.
+- `card_export_cashback_credits_to_ofx`: Card export with cashback credits: payments and cashback checked by category, activity split, to Excel and OFX.
+- `card_or_checking_export_pending_rows_to_ofx`: Card or checking export with a Status column: Pending rows set apart, Debit and Credit proved, to Excel and OFX.
+- `card_export_type_column_merchant_names_to_ofx`: Card export with a Type column: each Type checked against its sign, Merchant names, totals per person, to Excel and OFX.
+- `uncashed_check_dormancy_periods`: Uncashed check dormancy periods by state (vendor and payroll checks).
+- `unclaimed_property_notice_windows`: Unclaimed property owner notice windows before the annual report, by state.

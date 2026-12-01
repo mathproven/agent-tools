@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -62,6 +62,10 @@ function pmDaysBetween(from, to) {
   if (!isIsoDate(from) || !isIsoDate(to)) throw new Error(`not a valid date: "${isIsoDate(from) ? to : from}"`);
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 }
+function pmAddDays(date, days) {
+  if (!isIsoDate(date)) throw new Error(`not a valid date: "${date}"`);
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
 function pmNormalizeHeader(text) {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
@@ -70,5 +74,6 @@ export {
   pmCellToCents,
   pmCellToIsoDate,
   pmDaysBetween,
+  pmAddDays,
   pmNormalizeHeader
 };

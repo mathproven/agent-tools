@@ -1,11 +1,15 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
+  BK_STATEMENT_ROLES,
   bkCellToIsoDate,
+  bkDirectionHeader,
+  bkDirectionWord,
+  bkHeaderList,
   bkMoneyCell
-} from "./cells.mjs";
+} from "./cells-2.mjs";
 import {
   CheckList
 } from "./money.mjs";
@@ -23,7 +27,11 @@ var BK_LAYOUTS = [
   L("discover-card", "Discover card export", "Discover", "card", "Charges are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
   // The same header may come from a Citi checking download, so the account chosen decides (kinds: card and bank).
   L("citi-card", "Citi export", "Citi", "card", "Read as a card account: the Debit column is charges and the Credit column payments and credits; a credit written as a negative number is taken by its size.", true),
-  L("apple-card", "Apple Card export", "Apple Card", "card", "Purchases are written as positive numbers and payments and credits as negative ones, so the signs are read as written.")
+  L("apple-card", "Apple Card export", "Apple Card", "card", "Purchases are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
+  // 1 Dec 2026 (job J4b): public samples ally-a and ally-b, two owners; one header with or without spaces after the commas.
+  L("ally-checking", "Ally Bank checking export", "Ally Bank", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written."),
+  // 1 Dec 2026: public samples usaa-a and usaa-c, two owners, one exact header.
+  L("usaa-checking", "USAA checking export", "USAA", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written.")
 ];
 var layoutOf = (id) => BK_LAYOUTS.find((l) => l.id === id);
 var norm = (cell) => (cell ?? "").replace(/^\uFEFF/, "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -91,6 +99,21 @@ var SPECS = [
     variants: [["transaction date", "clearing date", "description", "merchant", "category", "type", "amount (usd)", "purchased by"]],
     roles: { date: "transaction date", description: "description", amount: "amount (usd)" },
     extra: { otherDate: "clearing date", merchant: "merchant", category: "category", type: "type", member: "purchased by" }
+  },
+  {
+    // Ally writes "Date, Time, Amount, Type, Description" (a space after each comma; trimmed here like every cell) or
+    // the same without the spaces. Dates are written YYYY-MM-DD.
+    id: "ally-checking",
+    variants: [["date", "time", "amount", "type", "description"]],
+    roles: { date: "date", description: "description", amount: "amount" },
+    extra: { time: "time", type: "type" }
+  },
+  {
+    // USAA: Status is Posted or Pending (read through bkLayoutPageMapping, as Citi's Cleared or Pending).
+    id: "usaa-checking",
+    variants: [["date", "description", "original description", "category", "amount", "status"]],
+    roles: { date: "date", description: "description", amount: "amount" },
+    extra: { memo: "original description", category: "category", status: "status" }
   }
 ];
 var ROLES = ["date", "description", "amount", "debit", "credit", "balance"];
@@ -162,6 +185,26 @@ function bkLayoutMappingFor(match, kind) {
   const turn = kind !== match.layout.kind && m.columns.amount >= 0;
   return { ...m, columns: { ...m.columns }, flipSigns: turn ? !m.flipSigns : m.flipSigns };
 }
+var statusWordOf = (match) => match.layout.id === "usaa-checking" ? "Posted" : "Cleared";
+function bkLayoutPageMapping(match, kind) {
+  return bkLayoutWithStatus(match, bkLayoutMappingFor(match, kind));
+}
+function bkLayoutWithStatus(match, mapping) {
+  const status = match.extra?.status;
+  if (status === void 0 || (mapping.status ?? -1) >= 0 || mapping.headerRow !== match.mapping.headerRow) return mapping;
+  if (Object.values(mapping.columns).includes(status) || mapping.direction === status) return mapping;
+  return { ...mapping, status, statusWord: statusWordOf(match) };
+}
+function bkLayoutStatusRule(match) {
+  if (match.extra?.status === void 0) return null;
+  return `Rows whose Status is Pending are on no statement yet, so they are left out and not summed; a Status other than ${statusWordOf(match)} or Pending is a row that cannot be read.`;
+}
+function bkPendingNote(pending) {
+  const rows = pending ?? [];
+  if (rows.length === 0) return null;
+  const list = rows.slice(0, 10).map((p) => `row ${p.rowNumber}`).join(", ") + (rows.length > 10 ? `, and ${rows.length - 10} more` : "");
+  return `${rows.length === 1 ? "1 Pending row" : `${rows.length} Pending rows`} listed and not summed (on no statement yet): ${list}.`;
+}
 function amountsRead(kind, flip) {
   if (kind === "card") return flip ? "a negative amount is read as a charge and a positive one as a payment or credit" : "a positive amount is read as a charge and a negative one as a payment or credit";
   return flip ? "a positive amount is read as money out and a negative one as money in" : "a positive amount is read as money in and a negative one as money out";
@@ -187,6 +230,7 @@ function direction(amount, kind) {
   return a > 0n ? "out" : "in";
 }
 var DETAILS = { debit: "out", check: "out", credit: "in", dslip: "in" };
+var ALLY_TYPES = /* @__PURE__ */ new Map([["withdrawal", "out"], ["deposit", "in"]]);
 var CARD_TYPES = { sale: "out", purchase: "out", fee: "out", interest: "out", debit: "out", installment: "out", payment: "in", return: "in", refund: "in", credit: "in" };
 var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
 var AUTOPAY = /\bauto[ -]?pay\b/i;
@@ -248,6 +292,13 @@ function bkLayoutChecks(match, rows, extract, kind = match.layout.kind) {
       return expect ? { expect, text } : null;
     });
   }
+  if (id === "ally-checking" && extra.type !== void 0) {
+    signCheck(checks, "layout-deposit-sign", "Each row's Type (Withdrawal: money out; Deposit: money in) agrees with its sign as read", "Types", rows, extract, kind, (row) => {
+      const text = cellAt(row, extra.type);
+      const expect = ALLY_TYPES.get(text.toLowerCase());
+      return expect ? { expect, text } : null;
+    });
+  }
   if ((id === "chase-card" || id === "apple-card") && extra.type !== void 0) {
     signCheck(checks, "layout-type-sign", "Each row's Type agrees with its sign as read (Sale, Purchase, Fee, Interest: more owed; Payment, Return, Credit: less owed)", "Types", rows, extract, kind, (row) => {
       const text = cellAt(row, extra.type);
@@ -303,10 +354,128 @@ function bkLayoutChecks(match, rows, extract, kind = match.layout.kind) {
   return checks.all;
 }
 
+// packages/core/src/bookkeeping/statementRead.ts
+var BALANCE_LINE = /^(beginning|opening|starting|ending|closing) balance\b/i;
+function bkReadStatementRows(rows, mapping, kind = "bank") {
+  if (!Number.isInteger(mapping.headerRow) || mapping.headerRow < -1) throw new Error("The header row is not a row of the file.");
+  if (rows.length <= mapping.headerRow + 1) throw new Error(mapping.headerRow < 0 ? "The file has no rows." : "The file has no rows under its header row.");
+  const col = mapping.columns;
+  const headers = bkHeaderList(rows, mapping.headerRow);
+  if (col.date < 0) throw new Error(`No "Date" column could be identified (${headers}). Choose it in the column mapping.`);
+  const single = col.amount >= 0;
+  const split = col.debit >= 0 || col.credit >= 0;
+  if (!single && !split) throw new Error(`No amount column could be identified (${headers}). Choose one amount column, or the money out and money in columns, in the column mapping.`);
+  if (single && split) throw new Error("Choose either one amount column or the money out and money in columns, not both.");
+  const wordCol = mapping.direction ?? -1;
+  const letters = wordCol >= 0 && mapping.headerRow >= 0 && bkDirectionHeader(rows[mapping.headerRow]?.[wordCol]);
+  if (wordCol >= 0 && !single) throw new Error("A Debit or Credit word column is read with one amount column, not with money out and money in columns. Choose one amount column, or no word column.");
+  const statusCol = mapping.status ?? -1;
+  const readWords = mapping.statusWord ? [mapping.statusWord.toLowerCase()] : ["cleared", "posted"];
+  const readSaid = mapping.statusWord ?? "Cleared, Posted";
+  const used = [...BK_STATEMENT_ROLES.map((role) => col[role]), wordCol, statusCol].filter((index) => index >= 0);
+  if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
+  const out = { transactions: [], problems: [], ignoredRows: 0 };
+  for (let i = mapping.headerRow + 1; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.every((cell2) => cell2.trim() === "")) continue;
+    const cell = (index) => index < 0 ? "" : (row[index] ?? "").trim();
+    const reasons = [];
+    const unread = [];
+    const money = (text, what) => {
+      try {
+        return bkMoneyCell(text, kind);
+      } catch {
+        unread.push(`the ${what} "${text}" could not be read`);
+        return void 0;
+      }
+    };
+    const dateText = cell(col.date);
+    const amountCell = money(cell(col.amount), "amount");
+    const debitCell = money(cell(col.debit), "money out amount");
+    const creditCell = money(cell(col.credit), "money in amount");
+    const noAmount = amountCell === void 0 && debitCell === void 0 && creditCell === void 0 && unread.length === 0;
+    if (dateText === "" && noAmount) {
+      out.ignoredRows += 1;
+      continue;
+    }
+    const balanceWords = noAmount && cell(col.balance) !== "" ? BALANCE_LINE.exec(cell(col.description)) : null;
+    if (balanceWords) {
+      let stated;
+      try {
+        stated = bkMoneyCell(cell(col.balance), kind);
+      } catch {
+        stated = void 0;
+      }
+      if (stated !== void 0) {
+        out.ignoredRows += 1;
+        const side = /^(ending|closing)/i.test(balanceWords[1] ?? "") ? "closing" : "opening";
+        (out.balanceLines ??= []).push({ rowNumber: i + 1, side, balance: stated });
+        continue;
+      }
+    }
+    const statusText = statusCol >= 0 ? cell(statusCol) : "";
+    if (statusCol >= 0 && statusText.toLowerCase() === "pending") {
+      out.ignoredRows += 1;
+      (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description) });
+      continue;
+    }
+    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${readSaid} or Pending`);
+    const balanceCell = money(cell(col.balance), "balance");
+    let date = "";
+    if (dateText === "") reasons.push("no date");
+    else {
+      try {
+        date = bkCellToIsoDate(dateText, mapping.dateOrder);
+      } catch {
+        reasons.push(`the date "${dateText}" could not be read`);
+      }
+    }
+    if (noAmount) reasons.push("no amount");
+    reasons.push(...unread);
+    const debit = debitCell === void 0 ? 0 : debitCell < 0 ? -debitCell : debitCell;
+    const credit = creditCell === void 0 ? 0 : creditCell < 0 ? -creditCell : creditCell;
+    if (debit !== 0 && credit !== 0) reasons.push("both a money out and a money in amount on one row");
+    const amountText = cell(col.amount);
+    const written = amountCell === void 0 ? 0 : amountCell;
+    const marked = /(CR|DR)$/i.test(amountText);
+    const asRead = mapping.flipSigns && !marked && written !== 0 ? -written : written;
+    let way;
+    if (wordCol >= 0) {
+      const wordText = cell(wordCol);
+      way = bkDirectionWord(wordText, letters);
+      if (!way) reasons.push(wordText === "" ? "no Debit or Credit word" : `the word "${wordText}" is neither Debit nor Credit`);
+      else if (amountCell !== void 0 && asRead !== 0 && (marked || written < 0 || amountText.startsWith("+"))) {
+        const readWay = kind === "card" === asRead > 0 ? "out" : "in";
+        const say = (w) => kind === "card" ? w === "out" ? "a charge" : "a payment or credit" : w === "out" ? "money out" : "money in";
+        if (readWay !== way) reasons.push(`the amount "${amountText}" reads as ${say(readWay)} but the row says "${wordText}"`);
+      }
+    }
+    if (reasons.length > 0) {
+      out.problems.push({ rowNumber: i + 1, reason: reasons.join("; ") });
+      continue;
+    }
+    let amount;
+    if (single && way) {
+      const size = written < 0 ? -written : written;
+      amount = size === 0 ? 0 : kind === "card" === (way === "out") ? size : -size;
+    } else if (single) amount = asRead;
+    else amount = kind === "card" ? debit - credit : credit - debit;
+    const txn = { rowNumber: i + 1, date, description: cell(col.description), amount };
+    if (balanceCell !== void 0) txn.balance = balanceCell;
+    out.transactions.push(txn);
+  }
+  return out;
+}
+
 export {
   BK_LAYOUTS,
   bkRecognizeLayout,
   bkLayoutMappingFor,
+  bkLayoutPageMapping,
+  bkLayoutWithStatus,
+  bkLayoutStatusRule,
+  bkPendingNote,
   bkLayoutSignRule,
-  bkLayoutChecks
+  bkLayoutChecks,
+  bkReadStatementRows
 };

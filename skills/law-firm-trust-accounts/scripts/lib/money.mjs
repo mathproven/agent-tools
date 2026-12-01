@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -108,42 +108,6 @@ function sum(values) {
     total = assertCents(total + v, "running total");
   }
   return total;
-}
-
-// packages/core/src/property/calendarDays.ts
-var ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
-function isLeapYear(year) {
-  return year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
-}
-function daysInMonth(year, month) {
-  if (month === 2) return isLeapYear(year) ? 29 : 28;
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
-function parseCivilDate(iso, label = "date") {
-  const m = ISO.exec(typeof iso === "string" ? iso.trim() : "");
-  if (!m) throw new Error(`The ${label} must be a date written as YYYY-MM-DD.`);
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (year < 1900 || year > 2200) throw new Error(`The ${label} has a year outside 1900 to 2200.`);
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    throw new Error(`The ${label} "${iso}" is not a real calendar date.`);
-  }
-  return { year, month, day };
-}
-function formatCivilDate(d) {
-  return `${String(d.year).padStart(4, "0")}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
-}
-function civilDayNumber(d) {
-  const y = d.month <= 2 ? d.year - 1 : d.year;
-  const era = Math.floor(y / 400);
-  const yearOfEra = y - era * 400;
-  const dayOfYear = Math.floor((153 * (d.month + (d.month > 2 ? -3 : 9)) + 2) / 5) + d.day - 1;
-  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
-  return era * 146097 + dayOfEra - 719468;
-}
-function calendarDaysBetween(fromIso, toIso) {
-  return civilDayNumber(parseCivilDate(toIso, "end date")) - civilDayNumber(parseCivilDate(fromIso, "start date"));
 }
 
 // packages/core/src/verify.ts
@@ -291,6 +255,42 @@ function verifyBankStatement(s) {
   return checks.all;
 }
 
+// packages/core/src/property/calendarDays.ts
+var ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
+function isLeapYear(year) {
+  return year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
+}
+function daysInMonth(year, month) {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+function parseCivilDate(iso, label = "date") {
+  const m = ISO.exec(typeof iso === "string" ? iso.trim() : "");
+  if (!m) throw new Error(`The ${label} must be a date written as YYYY-MM-DD.`);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1900 || year > 2200) throw new Error(`The ${label} has a year outside 1900 to 2200.`);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    throw new Error(`The ${label} "${iso}" is not a real calendar date.`);
+  }
+  return { year, month, day };
+}
+function formatCivilDate(d) {
+  return `${String(d.year).padStart(4, "0")}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
+}
+function civilDayNumber(d) {
+  const y = d.month <= 2 ? d.year - 1 : d.year;
+  const era = Math.floor(y / 400);
+  const yearOfEra = y - era * 400;
+  const dayOfYear = Math.floor((153 * (d.month + (d.month > 2 ? -3 : 9)) + 2) / 5) + d.day - 1;
+  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
+  return era * 146097 + dayOfEra - 719468;
+}
+function calendarDaysBetween(fromIso, toIso) {
+  return civilDayNumber(parseCivilDate(toIso, "end date")) - civilDayNumber(parseCivilDate(fromIso, "start date"));
+}
+
 // packages/core/src/law/ledger.ts
 var LAW_UNASSIGNED_LABEL = "(no client or matter)";
 function lawClientKey(name) {
@@ -353,10 +353,6 @@ export {
   toDecimal,
   formatUSD,
   sum,
-  daysInMonth,
-  parseCivilDate,
-  formatCivilDate,
-  calendarDaysBetween,
   CheckList,
   passedAll,
   failures,
@@ -365,6 +361,10 @@ export {
   certificateText,
   isIsoDate,
   verifyBankStatement,
+  daysInMonth,
+  parseCivilDate,
+  formatCivilDate,
+  calendarDaysBetween,
   lawClientKey,
   lawClientLabel,
   lawAssertTransactions,

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -37,6 +37,15 @@ var BK_ROLE_LABELS = {
   credit: "Money in (credit or deposit column)",
   balance: "Running balance"
 };
+var BK_DIRECTION_LABEL = "Debit or Credit word (a column saying Debit or Credit, or DR or CR, beside the one amount column)";
+function bkDirectionWord(raw, letters = false) {
+  const s = (raw ?? "").trim().toLowerCase();
+  if (s === "debit" || s === "dr" || letters && s === "d") return "out";
+  return s === "credit" || s === "cr" || letters && s === "c" ? "in" : void 0;
+}
+function bkDirectionHeader(header) {
+  return DIRECTION_HEADERS.includes(pmNormalizeHeader(header ?? ""));
+}
 var SYNONYMS = {
   date: ["date", "posting date", "posted date", "post date", "transaction date", "trans date", "effective date", "value date"],
   // 'running bal': Bank of America's checking export heads its balance column "Running Bal." (14 Nov 2026)
@@ -72,6 +81,31 @@ function matchHeaders(header) {
   return found;
 }
 var score = (columns) => Object.values(columns).filter((c) => c >= 0).length;
+var SIGNED_AMOUNT = /^[^0-9.]*[-+(−]|[-)−]$|(cr|dr)$/i;
+var DIRECTION_HEADERS = ["credit debit indicator", "debit credit indicator", "debit credit", "credit debit", "dr cr", "cr dr", "debit or credit", "credit or debit", "transaction type"];
+function bkGuessDirectionColumn(rows, headerRow, columns) {
+  if (headerRow < 0 || columns.amount < 0 || columns.debit >= 0 || columns.credit >= 0) return -1;
+  for (let r = headerRow + 1; r < rows.length; r++) {
+    if (SIGNED_AMOUNT.test((rows[r][columns.amount] ?? "").trim())) return -1;
+  }
+  const names = (rows[headerRow] ?? []).map(pmNormalizeHeader);
+  const used = new Set(Object.values(columns).filter((c) => c >= 0));
+  for (const wanted of DIRECTION_HEADERS) {
+    for (let i = 0; i < names.length; i++) {
+      if (used.has(i) || names[i] !== wanted) continue;
+      let words = 0;
+      let other = false;
+      for (let r = headerRow + 1; r < rows.length && !other; r++) {
+        const text = (rows[r][i] ?? "").trim();
+        if (text === "") continue;
+        if (bkDirectionWord(text, true)) words++;
+        else other = true;
+      }
+      if (words > 0 && !other) return i;
+    }
+  }
+  return -1;
+}
 function bkGuessStatementColumns(rows, atHeaderRow) {
   let headerRow = atHeaderRow ?? Math.max(0, rows.findIndex((r) => r.some((c) => c.trim() !== "")));
   let columns = matchHeaders(rows[headerRow] ?? []);
@@ -84,7 +118,8 @@ function bkGuessStatementColumns(rows, atHeaderRow) {
       }
     });
   }
-  return { headerRow, columns, dateOrder: "mdy", flipSigns: false };
+  const direction = bkGuessDirectionColumn(rows, headerRow, columns);
+  return { headerRow, columns, dateOrder: "mdy", flipSigns: false, ...direction >= 0 ? { direction } : {} };
 }
 function bkHeaderList(rows, headerRow) {
   if (headerRow < 0) return "the file has no header row";
@@ -99,6 +134,9 @@ export {
   bkMoneyCell,
   BK_STATEMENT_ROLES,
   BK_ROLE_LABELS,
+  BK_DIRECTION_LABEL,
+  bkDirectionWord,
+  bkDirectionHeader,
   bkGuessStatementColumns,
   bkHeaderList
 };

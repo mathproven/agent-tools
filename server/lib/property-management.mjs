@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -34,6 +34,14 @@ import {
   preferSheet
 } from "./sheets.mjs";
 import {
+  anniversary,
+  calendarDaysBetween,
+  civilDayNumber,
+  daysInMonth,
+  isLeapYear,
+  parseCivilDate
+} from "./calendarDays.mjs";
+import {
   sheetCell,
   sheetDataRows,
   sheetGuessColumns,
@@ -44,14 +52,6 @@ import {
   pmCellToIsoDate,
   pmNormalizeHeader
 } from "./sheetCells.mjs";
-import {
-  anniversary,
-  calendarDaysBetween,
-  civilDayNumber,
-  daysInMonth,
-  isLeapYear,
-  parseCivilDate
-} from "./calendarDays.mjs";
 import {
   CheckList,
   allocate,
@@ -2409,13 +2409,13 @@ var strPayouts = {
   section: SECTION,
   kind: "tool",
   title: "Short-term rental payouts matched to bank deposits",
-  description: "Ties out a payout or earnings report exported from a short-term rental platform (.csv or .xlsx) against a bank statement export: each report row is checked (gross earnings − fees ± cleaning fees, taxes and adjustments, as mapped, = payout), rows are grouped into payouts by payout id or payout date, and each payout is matched to exactly one bank deposit of the same amount within a date window (5 days unless given). A payout or deposit with more than one possible pairing is listed as ambiguous and never matched, no payout or deposit is used twice, and matched + ambiguous + unmatched is checked against all payouts and all deposits by count and by amount. Use it when someone asks whether their rental payouts reached the bank, or wants host payouts reconciled with bank deposits. Not affiliated with any rental platform; not for booking calendars, guest messages or tax returns.",
+  description: 'Ties out a payout or earnings report exported from a short-term rental platform (.csv or .xlsx) against a bank statement export: each report row is checked (gross earnings − fees ± cleaning fees, taxes and adjustments, as mapped, = payout), a report that writes each payout on its own row ("Paid out") has the rows under it added up to it, rows are grouped into payouts, and each payout is matched to exactly one bank deposit of the same amount within a date window (5 days unless given). A payout or deposit with more than one possible pairing is listed as ambiguous and never matched, and matched + ambiguous + unmatched is checked by count and by amount. Use it when someone asks whether their rental payouts reached the bank. Not affiliated with any rental platform; not for booking calendars, guest messages or tax returns.',
   question: "Do the payouts in my short-term rental earnings report match the deposits on my bank statement?",
   inputs: [
-    { name: "payoutReport", kind: "file", label: "Payout report", description: "The payout or earnings report exported from the rental platform: a .csv or .xlsx file (a path, or the CSV text itself) with a header row. Payout date and payout amount are needed; reservation code, payout id, gross earnings, fees, cleaning fees, taxes and adjustments are used when present.", required: true },
+    { name: "payoutReport", kind: "file", label: "Payout report", description: "The payout or earnings report or transaction history exported from the rental platform: a .csv or .xlsx file (a path, or the CSV text itself) with a header row. Payout date and payout amount are needed; reservation code, payout id, currency, gross earnings, fees, cleaning fees, taxes, adjustments and a paid-out column on payout rows are used when present. Two layouts are recognised from their header words and said back.", required: true },
     { name: "bankStatement", kind: "file", label: "Bank statement", description: "The bank statement export: a .csv or .xlsx file (a path, or the CSV text itself) with Date and Amount columns, and Description when present. Only money coming in is matched.", required: true },
-    { name: "windowDays", kind: "number", label: "Days allowed between payout and deposit", description: "Optional. How many days a deposit may be before or after its payout date, a whole number from 0 to 60. Without it, 5.", required: false },
-    { name: "groupBy", kind: "choice", label: "Group report rows into payouts by", description: 'Optional. "auto" (the default: payout id when every row has one, otherwise payout date), "payout-id" or "payout-date".', required: false, choices: ["auto", "payout-id", "payout-date"] },
+    { name: "windowDays", kind: "number", label: "Days allowed for the deposit", description: "Optional. A whole number of days from 0 to 60; without it, 5. For a payout with an arriving-by date, its deposit is looked for from the payout date to the arriving-by date plus these days; otherwise, these days before or after the payout date.", required: false },
+    { name: "groupBy", kind: "choice", label: "Group report rows into payouts by", description: 'Optional. "auto" (the default: payout row when the report writes each payout on its own row, else payout id when every row has one, otherwise payout date), "payout-row", "payout-id" or "payout-date".', required: false, choices: ["auto", "payout-row", "payout-id", "payout-date"] },
     { name: "bankDescriptionContains", kind: "text", label: "Only bank deposits whose description contains", description: 'Optional. Text a deposit’s description must contain to be considered, ignoring case, such as "payout". Narrows ties between deposits of the same amount.', required: false },
     { name: "bankMoneyIn", kind: "choice", label: "Money in on the bank statement is shown as", description: 'Optional. "positive" (the default) or "negative" amounts.', required: false, choices: ["positive", "negative"] },
     { name: "undatedRows", kind: "choice", label: "Report rows with an amount but no payout date", description: 'Optional. "report" (the default: listed as rows that could not be read, so the result is not verified), "inherit" (given the payout date of the row above) or "leave-out" (totals or notes). Either of the last two is recorded as a warning that names the rows. A totals row whose amounts equal the column totals above it is left out by itself.', required: false, choices: ["report", "inherit", "leave-out"] },
@@ -2437,14 +2437,19 @@ var strPayouts = {
       windowDays = Number(s);
     }
     const rc = mapColumns(report, PAYOUT_COLUMNS, text(values.reportColumns), "Payout report");
-    const effects = amountSigns(strGuessPayoutColumns(report.rows, rc.headerRow).effects, values.amountSigns);
+    const guessed = strGuessPayoutColumns(report.rows, rc.headerRow);
+    const effects = amountSigns(guessed.effects, values.amountSigns);
+    const layout = guessed.layout && STR_PAYOUT_ROLES.every((role) => guessed.columns[role] === rc.columns[role]) ? guessed.layout : void 0;
     const bc = mapColumns(bank, BANK_COLUMNS, text(values.bankColumns), "Bank statement");
     const undated = values.undatedRows === "inherit" || values.undatedRows === "leave-out" ? values.undatedRows : "report";
-    const lines = strExtractPayoutLines(report.rows, { headerRow: rc.headerRow, columns: rc.columns, effects, dateOrder }, { undatedRows: undated });
+    const lines = strExtractPayoutLines(report.rows, { headerRow: rc.headerRow, columns: rc.columns, effects, dateOrder, ...guessed.layout ? { layout: guessed.layout } : {} }, { undatedRows: undated });
     const deposits = strExtractBankDeposits(bank.rows, { headerRow: bc.headerRow, columns: bc.columns, depositsAreNegative: values.bankMoneyIn === "negative", dateOrder }, text(values.bankDescriptionContains) ?? "");
-    const groupBy = values.groupBy === "payout-id" ? "payoutId" : values.groupBy === "payout-date" ? "date" : "auto";
+    const groupBy = values.groupBy === "payout-row" ? "payoutRow" : values.groupBy === "payout-id" ? "payoutId" : values.groupBy === "payout-date" ? "date" : "auto";
     const r = reconcileStrPayouts({
       lines: lines.lines,
+      payoutRows: lines.payoutRows,
+      pendingRows: lines.pendingRows,
+      untested: lines.untested,
       effects,
       deposits: deposits.deposits,
       ...windowDays !== void 0 ? { windowDays } : {},
@@ -2456,15 +2461,22 @@ var strPayouts = {
     const t = strReconcileTables(r);
     const p = r.totals.payouts;
     const dp = r.totals.deposits;
-    const ties = r.lines.filter((l) => l.ties).length;
+    const ties = r.lines.filter((l) => l.ties && !l.amountOnly).length;
+    const amountOnly = r.lines.filter((l) => l.amountOnly).length;
+    const stated = r.payoutRows ?? [];
+    const groupedBy = { payoutRow: "payout row", payoutId: "payout id", date: "payout date" }[r.groupedBy];
     const notes = [
+      layout ? `Recognised layout: ${layout.name}. ${layout.notes.join(" ")}` : "",
+      stated.length ? `${stated.length} payout row(s) were read as the payouts themselves; the rows under each must add up to it.` : "",
+      r.payouts.some((x) => x.arrivalDate) ? "Each payout's deposit was looked for from its payout date to its arriving-by date plus the days allowed." : "",
+      lines.pendingRows.length ? `${lines.pendingRows.length} report row(s) with no payout date are not paid out yet: listed, and not added to any payout.` : "",
       lines.ignoredRows ? `${lines.ignoredRows} report row(s) with no date were left out: notes with no amount, or totals rows whose amounts equal the column totals of the rows above them.` : "",
       deposits.otherRows ? `${deposits.otherRows} bank row(s) were not money coming in and were left out.` : "",
       deposits.filteredOut ? `${deposits.filteredOut} bank deposit(s) were left out by the description filter.` : ""
     ].filter(Boolean);
     return {
       summary: [
-        `${r.lines.length} report row(s) read; ${r.componentsMapped ? `${ties} of them tie` : "only the payout amount is mapped, so the rows were not tied"}. Grouped by ${r.groupedBy === "payoutId" ? "payout id" : "payout date"} there are ${p.all.count} payout(s) totaling ${formatUSD(p.all.sum)}, matched within ${r.windowDays} day(s).`,
+        `${r.lines.length} report row(s) read; ${r.componentsMapped ? `${ties} of them tie${amountOnly ? ` and ${amountOnly} carry only an amount, checked through their payout row` : ""}` : "only the payout amount is mapped, so the rows were not tied"}. Grouped by ${groupedBy} there are ${p.all.count} payout(s) totaling ${formatUSD(p.all.sum)}, matched within ${r.windowDays} day(s).`,
         `Payouts: ${bucketText(p.matched)} matched + ${bucketText(p.ambiguous)} ambiguous + ${bucketText(p.unmatched)} unmatched = ${bucketText(p.all)}.`,
         `Deposits: ${bucketText(dp.matched)} matched + ${bucketText(dp.ambiguous)} ambiguous + ${bucketText(dp.unmatched)} unmatched = ${bucketText(dp.all)}.`,
         ...notes
@@ -2475,7 +2487,9 @@ var strPayouts = {
         { name: "Ambiguous", rows: t.ambiguous },
         { name: "Payouts without deposit", rows: t.unmatchedPayouts },
         { name: "Deposits without payout", rows: t.unmatchedDeposits },
-        { name: "Report rows", rows: t.rows }
+        { name: "Report rows", rows: t.rows },
+        ...stated.length ? [{ name: "Payout rows", rows: t.payoutRows }] : [],
+        ...lines.pendingRows.length ? [{ name: "Not yet paid out", rows: t.pendingRows }] : []
       ],
       checks: r.checks
     };
@@ -2501,6 +2515,32 @@ var strPayouts = {
       },
       verified: false,
       failedCheck: "rows-tie"
+    },
+    {
+      label: "A made-up transaction history with payout rows: each payout row against the rows under it, then the bank",
+      args: { payoutReport: "fixture:str-payout-history.csv", bankStatement: "fixture:str-payout-history-bank.csv" },
+      verified: true,
+      contains: [
+        'Recognised layout: a transaction history with payout rows ("Paid out")',
+        "5 report row(s) read; 4 of them tie and 1 carry only an amount, checked through their payout row. Grouped by payout row there are 3 payout(s) totaling $2,176.90",
+        "Payouts: 3 ($2,176.90) matched + 0 ($0.00) ambiguous + 0 ($0.00) unmatched = 3 ($2,176.90).",
+        "3 payout row(s) were read as the payouts themselves"
+      ]
+    },
+    {
+      label: "A payout row that does not equal the rows under it is not verified",
+      args: {
+        payoutReport: "Date,Arriving by date,Type,Confirmation code,Reference code,Currency,Amount,Paid out,Service fee,Gross earnings\n03/02/2026,03/06/2026,Payout,,TST-PAY01,USD,,500.01,,\n03/02/2026,,Reservation,TST-HM001,,USD,485.00,,15.00,500.00\n03/02/2026,,Adjustment,TST-HM001,,USD,15.00,,,\n",
+        bankStatement: "Date,Description,Amount\n03/04/2026,ACH DEPOSIT EXAMPLE STAYS PAYOUT,500.01\n"
+      },
+      verified: false,
+      failedCheck: "payout-rows-tie"
+    },
+    {
+      label: "A made-up payout report dated by payment and disbursement: dated by disbursement, commission and processing fee subtracted",
+      args: { payoutReport: "fixture:str-payout-disbursement.csv", bankStatement: "fixture:str-payout-disbursement-bank.csv" },
+      verified: true,
+      contains: ["Recognised layout: a payout report that dates each row by when the guest paid and when the payout went out", "3 report row(s) read; 3 of them tie. Grouped by payout id there are 2 payout(s) totaling $1,366.40", "Payouts: 2 ($1,366.40) matched"]
     }
   ]
 };

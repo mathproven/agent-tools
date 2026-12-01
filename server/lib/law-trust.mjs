@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -16,6 +16,12 @@ import {
   oneFile
 } from "./sheets.mjs";
 import {
+  calendarDaysBetween,
+  daysInMonth,
+  formatCivilDate,
+  parseCivilDate
+} from "./calendarDays.mjs";
+import {
   sheetGuessColumns,
   sheetIsTotalWord,
   sheetRowChecks
@@ -29,12 +35,6 @@ import {
   isIsoDate,
   verifyBankStatement
 } from "./reconcile.mjs";
-import {
-  calendarDaysBetween,
-  daysInMonth,
-  formatCivilDate,
-  parseCivilDate
-} from "./calendarDays.mjs";
 import {
   CheckList,
   assertCents,

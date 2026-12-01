@@ -1,11 +1,7 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
-import {
-  readXlsx,
-  writeXlsx
-} from "./fflate.mjs";
 import {
   bkLayoutChecks,
   bkLayoutMappingFor,
@@ -13,8 +9,14 @@ import {
   bkRecognizeLayout
 } from "./layouts.mjs";
 import {
+  readXlsx,
+  writeXlsx
+} from "./fflate.mjs";
+import {
   BK_STATEMENT_ROLES,
   bkCellToIsoDate,
+  bkDirectionHeader,
+  bkDirectionWord,
   bkFormatDate,
   bkGuessStatementColumns,
   bkHeaderList,
@@ -703,7 +705,13 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
   const split = col.debit >= 0 || col.credit >= 0;
   if (!single && !split) throw new Error(`No amount column could be identified (${headers}). Choose one amount column, or the money out and money in columns, in the column mapping.`);
   if (single && split) throw new Error("Choose either one amount column or the money out and money in columns, not both.");
-  const used = BK_STATEMENT_ROLES.map((role) => col[role]).filter((index) => index >= 0);
+  const wordCol = mapping.direction ?? -1;
+  const letters = wordCol >= 0 && mapping.headerRow >= 0 && bkDirectionHeader(rows[mapping.headerRow]?.[wordCol]);
+  if (wordCol >= 0 && !single) throw new Error("A Debit or Credit word column is read with one amount column, not with money out and money in columns. Choose one amount column, or no word column.");
+  const statusCol = mapping.status ?? -1;
+  const readWords = mapping.statusWord ? [mapping.statusWord.toLowerCase()] : ["cleared", "posted"];
+  const readSaid = mapping.statusWord ?? "Cleared, Posted";
+  const used = [...BK_STATEMENT_ROLES.map((role) => col[role]), wordCol, statusCol].filter((index) => index >= 0);
   if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
   const out = { transactions: [], problems: [], ignoredRows: 0 };
   for (let i = mapping.headerRow + 1; i < rows.length; i++) {
@@ -744,6 +752,13 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
         continue;
       }
     }
+    const statusText = statusCol >= 0 ? cell(statusCol) : "";
+    if (statusCol >= 0 && statusText.toLowerCase() === "pending") {
+      out.ignoredRows += 1;
+      (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description) });
+      continue;
+    }
+    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${readSaid} or Pending`);
     const balanceCell = money(cell(col.balance), "balance");
     let date = "";
     if (dateText === "") reasons.push("no date");
@@ -759,16 +774,31 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
     const debit = debitCell === void 0 ? 0 : debitCell < 0 ? -debitCell : debitCell;
     const credit = creditCell === void 0 ? 0 : creditCell < 0 ? -creditCell : creditCell;
     if (debit !== 0 && credit !== 0) reasons.push("both a money out and a money in amount on one row");
+    const amountText = cell(col.amount);
+    const written = amountCell === void 0 ? 0 : amountCell;
+    const marked = /(CR|DR)$/i.test(amountText);
+    const asRead = mapping.flipSigns && !marked && written !== 0 ? -written : written;
+    let way;
+    if (wordCol >= 0) {
+      const wordText = cell(wordCol);
+      way = bkDirectionWord(wordText, letters);
+      if (!way) reasons.push(wordText === "" ? "no Debit or Credit word" : `the word "${wordText}" is neither Debit nor Credit`);
+      else if (amountCell !== void 0 && asRead !== 0 && (marked || written < 0 || amountText.startsWith("+"))) {
+        const readWay = kind === "card" === asRead > 0 ? "out" : "in";
+        const say = (w) => kind === "card" ? w === "out" ? "a charge" : "a payment or credit" : w === "out" ? "money out" : "money in";
+        if (readWay !== way) reasons.push(`the amount "${amountText}" reads as ${say(readWay)} but the row says "${wordText}"`);
+      }
+    }
     if (reasons.length > 0) {
       out.problems.push({ rowNumber: i + 1, reason: reasons.join("; ") });
       continue;
     }
     let amount;
-    if (single) {
-      const written = amountCell === void 0 ? 0 : amountCell;
-      const marked = /(CR|DR)$/i.test(cell(col.amount));
-      amount = mapping.flipSigns && !marked && written !== 0 ? -written : written;
-    } else amount = kind === "card" ? debit - credit : credit - debit;
+    if (single && way) {
+      const size = written < 0 ? -written : written;
+      amount = size === 0 ? 0 : kind === "card" === (way === "out") ? size : -size;
+    } else if (single) amount = asRead;
+    else amount = kind === "card" ? debit - credit : credit - debit;
     const txn = { rowNumber: i + 1, date, description: cell(col.description), amount };
     if (balanceCell !== void 0) txn.balance = balanceCell;
     out.transactions.push(txn);
@@ -1015,6 +1045,9 @@ function bkWorkbookReadBack(sheets) {
 export {
   toCsv,
   parseCsv,
+  unguardCell,
+  bkReadOfx,
+  bkOfxClean,
   bkFitIds,
   bkExportStatement,
   bkBuildStatement,

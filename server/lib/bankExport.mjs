@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -6,16 +6,16 @@ import {
   bkLayoutChecks,
   bkLayoutMappingFor,
   bkLayoutSignRule,
+  bkReadStatementRows,
   bkRecognizeLayout
 } from "./layouts.mjs";
 import {
-  BK_STATEMENT_ROLES,
   bkCellToIsoDate,
   bkFormatDate,
   bkGuessStatementColumns,
   bkHeaderList,
   bkMoneyCell
-} from "./cells.mjs";
+} from "./cells-2.mjs";
 import {
   parseCsv,
   sumCsvColumn,
@@ -605,91 +605,6 @@ function bkBuildStatement(input) {
   return { kind, statement, openingSource, closingSource, reversed, totals, table, checks: checks.all };
 }
 
-// packages/core/src/bookkeeping/statementRead.ts
-var BALANCE_LINE = /^(beginning|opening|starting|ending|closing) balance\b/i;
-function bkReadStatementRows(rows, mapping, kind = "bank") {
-  if (!Number.isInteger(mapping.headerRow) || mapping.headerRow < -1) throw new Error("The header row is not a row of the file.");
-  if (rows.length <= mapping.headerRow + 1) throw new Error(mapping.headerRow < 0 ? "The file has no rows." : "The file has no rows under its header row.");
-  const col = mapping.columns;
-  const headers = bkHeaderList(rows, mapping.headerRow);
-  if (col.date < 0) throw new Error(`No "Date" column could be identified (${headers}). Choose it in the column mapping.`);
-  const single = col.amount >= 0;
-  const split = col.debit >= 0 || col.credit >= 0;
-  if (!single && !split) throw new Error(`No amount column could be identified (${headers}). Choose one amount column, or the money out and money in columns, in the column mapping.`);
-  if (single && split) throw new Error("Choose either one amount column or the money out and money in columns, not both.");
-  const used = BK_STATEMENT_ROLES.map((role) => col[role]).filter((index) => index >= 0);
-  if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
-  const out = { transactions: [], problems: [], ignoredRows: 0 };
-  for (let i = mapping.headerRow + 1; i < rows.length; i++) {
-    const row = rows[i];
-    if (row.every((cell2) => cell2.trim() === "")) continue;
-    const cell = (index) => index < 0 ? "" : (row[index] ?? "").trim();
-    const reasons = [];
-    const unread = [];
-    const money = (text, what) => {
-      try {
-        return bkMoneyCell(text, kind);
-      } catch {
-        unread.push(`the ${what} "${text}" could not be read`);
-        return void 0;
-      }
-    };
-    const dateText = cell(col.date);
-    const amountCell = money(cell(col.amount), "amount");
-    const debitCell = money(cell(col.debit), "money out amount");
-    const creditCell = money(cell(col.credit), "money in amount");
-    const noAmount = amountCell === void 0 && debitCell === void 0 && creditCell === void 0 && unread.length === 0;
-    if (dateText === "" && noAmount) {
-      out.ignoredRows += 1;
-      continue;
-    }
-    const balanceWords = noAmount && cell(col.balance) !== "" ? BALANCE_LINE.exec(cell(col.description)) : null;
-    if (balanceWords) {
-      let stated;
-      try {
-        stated = bkMoneyCell(cell(col.balance), kind);
-      } catch {
-        stated = void 0;
-      }
-      if (stated !== void 0) {
-        out.ignoredRows += 1;
-        const side = /^(ending|closing)/i.test(balanceWords[1] ?? "") ? "closing" : "opening";
-        (out.balanceLines ??= []).push({ rowNumber: i + 1, side, balance: stated });
-        continue;
-      }
-    }
-    const balanceCell = money(cell(col.balance), "balance");
-    let date = "";
-    if (dateText === "") reasons.push("no date");
-    else {
-      try {
-        date = bkCellToIsoDate(dateText, mapping.dateOrder);
-      } catch {
-        reasons.push(`the date "${dateText}" could not be read`);
-      }
-    }
-    if (noAmount) reasons.push("no amount");
-    reasons.push(...unread);
-    const debit = debitCell === void 0 ? 0 : debitCell < 0 ? -debitCell : debitCell;
-    const credit = creditCell === void 0 ? 0 : creditCell < 0 ? -creditCell : creditCell;
-    if (debit !== 0 && credit !== 0) reasons.push("both a money out and a money in amount on one row");
-    if (reasons.length > 0) {
-      out.problems.push({ rowNumber: i + 1, reason: reasons.join("; ") });
-      continue;
-    }
-    let amount;
-    if (single) {
-      const written = amountCell === void 0 ? 0 : amountCell;
-      const marked = /(CR|DR)$/i.test(cell(col.amount));
-      amount = mapping.flipSigns && !marked && written !== 0 ? -written : written;
-    } else amount = kind === "card" ? debit - credit : credit - debit;
-    const txn = { rowNumber: i + 1, date, description: cell(col.description), amount };
-    if (balanceCell !== void 0) txn.balance = balanceCell;
-    out.transactions.push(txn);
-  }
-  return out;
-}
-
 // packages/core/src/bookkeeping/bankExport.ts
 var plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function bkExportBase(rows, page, options = {}) {
@@ -927,10 +842,11 @@ function bkWorkbookReadBack(sheets) {
 }
 
 export {
+  bkReadOfx,
+  bkOfxClean,
   bkFitIds,
   bkExportStatement,
   bkBuildStatement,
-  bkReadStatementRows,
   bkExportBase,
   bkExportLayoutStatus,
   bkAccountView,

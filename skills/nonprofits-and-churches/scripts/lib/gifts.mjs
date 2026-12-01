@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -250,6 +250,9 @@ function pmCellToIsoDate(raw, order = "mdy") {
     if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
   }
   throw new Error(`not a recognizable date: "${raw}"`);
+}
+function pmNormalizeHeader(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
 // packages/core/src/sheetInput.ts
@@ -1043,6 +1046,7 @@ export {
   warnings,
   certify,
   certificateText,
+  pmNormalizeHeader,
   sheetRowChecks,
   sheetNormalizeHeader,
   NP_GIFT_ROLES,

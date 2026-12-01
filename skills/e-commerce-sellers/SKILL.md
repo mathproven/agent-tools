@@ -1,11 +1,11 @@
 ---
 name: e-commerce-sellers
-description: "Checked math for E-commerce sellers, run where the assistant runs. Lookup tables, each answer with its citation and official source: sales tax economic nexus thresholds for remote sellers by state. Tools for the person's own records and figures: monthly books from a marketplace payment or ledger export; journal entry for one marketplace payout, matched to the bank deposit; sales tax collected by ship-to state from an order export; sales by product from an orders export; online seller bookkeeping workbook (Excel template); and 1 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Here is my shop's payment account export for March and April. Can you total it by month and give me a journal entry for each month?\" or \"Can you turn this payout's rows into a journal entry and check it against the deposit in my bank?\""
+description: "Checked math for E-commerce sellers, run where the assistant runs. Lookup tables, each answer with its citation and official source: sales tax economic nexus thresholds for remote sellers by state. Tools for the person's own records and figures: monthly books from a marketplace payment or ledger export; journal entry for one marketplace payout, matched to the bank deposit; sales tax collected by ship-to state from an order export; sales by product from an orders export; online seller bookkeeping workbook (Excel template); and 2 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Here is my shop's payment account export for March and April. Can you total it by month and give me a journal entry for each month?\" or \"Can you turn this payout's rows into a journal entry and check it against the deposit in my bank?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.6"
+  version: "0.1.7"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -40,4 +40,5 @@ Each tool's inputs and what it checks are in [references/tools.md](references/to
 - `sales_by_product_from_orders_export`: Sales by product from an orders export. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs sales_by_product_from_orders_export --orders '<path to a .csv or .xlsx file>'`
 - `online_seller_bookkeeping_template`: Online seller bookkeeping workbook (Excel template). `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs online_seller_bookkeeping_template`
 - `online_seller_profit_calculator`: Profit, margin and break-even price on one item sold online. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs online_seller_profit_calculator --price '<amount, such as 1,234.56>'`
+- `stripe_payouts_matched_to_bank_deposits`: Stripe payouts matched to bank deposits. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs stripe_payouts_matched_to_bank_deposits --payoutReport '<path to a .csv or .xlsx file>' --bankStatement '<path to a .csv or .xlsx file>'`
 - `economic_nexus_thresholds`: Economic nexus thresholds for remote sellers, by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs economic_nexus_thresholds --member '<text>'`

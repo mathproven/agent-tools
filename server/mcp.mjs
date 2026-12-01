@@ -1,31 +1,33 @@
 #!/usr/bin/env node
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
-import {
-  NONPROFITS,
-  NONPROFITS_NOT_FOR_AGENTS
-} from "./lib/nonprofits.mjs";
 import {
   CRYPTO,
   CRYPTO_NOT_FOR_AGENTS
 } from "./lib/crypto.mjs";
 import {
+  NONPROFITS,
+  NONPROFITS_NOT_FOR_AGENTS
+} from "./lib/nonprofits.mjs";
+import {
   BOOKKEEPING,
   BOOKKEEPING_NOT_FOR_AGENTS
 } from "./lib/bookkeeping.mjs";
-import "./lib/bankExport.mjs";
-import "./lib/escheatList.mjs";
-import "./lib/layouts.mjs";
+import "./lib/amexExport.mjs";
+import "./lib/appleCardExport.mjs";
+import "./lib/groupTotals.mjs";
 import "./lib/duplicatesCheck.mjs";
 import "./lib/pettyCash.mjs";
-import "./lib/dormancyPeriods.mjs";
+import "./lib/bankExport.mjs";
 import "./lib/recDifference.mjs";
 import "./lib/cardRec.mjs";
 import "./lib/duplicates.mjs";
 import "./lib/bankRecWorkbook.mjs";
 import "./lib/bankRec.mjs";
+import "./lib/escheatList.mjs";
+import "./lib/dormancyPeriods.mjs";
 import {
   PROPERTY_MANAGEMENT,
   PROPERTY_MANAGEMENT_NOT_FOR_AGENTS
@@ -35,14 +37,13 @@ import {
   CONSTRUCTION,
   CONSTRUCTION_NOT_FOR_AGENTS
 } from "./lib/construction.mjs";
-import "./lib/lienWaiver.mjs";
 import "./lib/payappcheck.mjs";
+import "./lib/lienWaiver.mjs";
 import "./lib/promptPay.mjs";
 import "./lib/percent.mjs";
 import {
   GENERAL
 } from "./lib/general.mjs";
-import "./lib/cells.mjs";
 import {
   INSURANCE_COMMISSIONS,
   INSURANCE_COMMISSIONS_NOT_FOR_AGENTS
@@ -50,10 +51,6 @@ import {
 import "./lib/missingCommissions.mjs";
 import "./lib/surplusLinesStampingFees.mjs";
 import "./lib/surplusLinesTax.mjs";
-import {
-  parseCsv,
-  toCsv
-} from "./lib/csv.mjs";
 import {
   refIsDay
 } from "./lib/sourced.mjs";
@@ -65,7 +62,15 @@ import {
   ECOMMERCE,
   ECOMMERCE_NOT_FOR_AGENTS
 } from "./lib/ecommerce.mjs";
+import {
+  ecSplitTextRows
+} from "./lib/cells.mjs";
+import "./lib/layouts.mjs";
 import "./lib/usStates.mjs";
+import "./lib/cells-2.mjs";
+import {
+  toCsv
+} from "./lib/csv.mjs";
 import {
   verifyTemplateWorkbook
 } from "./lib/templates.mjs";
@@ -88,6 +93,7 @@ import {
   preferSheet,
   takeColumnLog
 } from "./lib/sheets.mjs";
+import "./lib/calendarDays.mjs";
 import {
   scaledFormat,
   scaledParseNumber,
@@ -102,7 +108,6 @@ import {
   pmCellToIsoDate
 } from "./lib/sheetCells.mjs";
 import "./lib/reconcile.mjs";
-import "./lib/calendarDays.mjs";
 import {
   CheckList,
   certificateText,
@@ -188,7 +193,7 @@ function firstFilled(sheets) {
 }
 function fromCsvText(text, name) {
   const clean = text.replace(/^﻿/, "");
-  const rows = parseCsv(clean);
+  const rows = ecSplitTextRows(clean);
   const sheets = [{ name, rows }];
   return { name, sheets, rows: firstFilled(sheets) };
 }
@@ -196,7 +201,7 @@ function looksLikeCsvText(value) {
   const v = value.trim();
   if (/\r?\n/.test(v)) return true;
   if (!v.includes(",") || existsSync2(v)) return false;
-  const pathLike = /\.(csv|xlsx|xls|txt)$/i.test(v) || /[\\/]/.test(v);
+  const pathLike = /\.(csv|xlsx|xls|txt|tsv)$/i.test(v) || /[\\/]/.test(v);
   return !pathLike;
 }
 function readFileArgument(value) {
@@ -208,7 +213,7 @@ function readFileArgument(value) {
   if (st.size > MAX_FILE_BYTES) throw new AgentInputError(`"${basename(path)}" is larger than 50 MB.`);
   const ext = extname(path).toLowerCase();
   const name = basename(path);
-  if (ext === ".csv" || ext === ".txt") return fromCsvText(readFileSync2(path, "utf8"), name);
+  if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync2(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
     try {
@@ -3232,4 +3237,4 @@ var NOT_FOR_AGENTS = [
 // mp-entry:mp-entry:main
 var all = [...ENTRIES];
 var entries = all.filter((e) => e.kind !== "lookup");
-runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.6", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });
+runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.7", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });

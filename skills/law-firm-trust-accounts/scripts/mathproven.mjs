@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -13,7 +13,9 @@ import {
   takeColumnLog,
   writeXlsx
 } from "./lib/law-trust.mjs";
-import "./lib/earnedFees.mjs";
+import {
+  pmNormalizeHeader
+} from "./lib/earnedFees.mjs";
 import "./lib/dormantBalances.mjs";
 import {
   CheckList,
@@ -30,6 +32,61 @@ import { webcrypto } from "node:crypto";
 // packages/agents/src/files.ts
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve } from "node:path";
+
+// packages/core/src/construction/usStates.ts
+var US_STATES = [
+  ["AL", "Alabama"],
+  ["AK", "Alaska"],
+  ["AZ", "Arizona"],
+  ["AR", "Arkansas"],
+  ["CA", "California"],
+  ["CO", "Colorado"],
+  ["CT", "Connecticut"],
+  ["DE", "Delaware"],
+  ["DC", "District of Columbia"],
+  ["FL", "Florida"],
+  ["GA", "Georgia"],
+  ["HI", "Hawaii"],
+  ["ID", "Idaho"],
+  ["IL", "Illinois"],
+  ["IN", "Indiana"],
+  ["IA", "Iowa"],
+  ["KS", "Kansas"],
+  ["KY", "Kentucky"],
+  ["LA", "Louisiana"],
+  ["ME", "Maine"],
+  ["MD", "Maryland"],
+  ["MA", "Massachusetts"],
+  ["MI", "Michigan"],
+  ["MN", "Minnesota"],
+  ["MS", "Mississippi"],
+  ["MO", "Missouri"],
+  ["MT", "Montana"],
+  ["NE", "Nebraska"],
+  ["NV", "Nevada"],
+  ["NH", "New Hampshire"],
+  ["NJ", "New Jersey"],
+  ["NM", "New Mexico"],
+  ["NY", "New York"],
+  ["NC", "North Carolina"],
+  ["ND", "North Dakota"],
+  ["OH", "Ohio"],
+  ["OK", "Oklahoma"],
+  ["OR", "Oregon"],
+  ["PA", "Pennsylvania"],
+  ["RI", "Rhode Island"],
+  ["SC", "South Carolina"],
+  ["SD", "South Dakota"],
+  ["TN", "Tennessee"],
+  ["TX", "Texas"],
+  ["UT", "Utah"],
+  ["VT", "Vermont"],
+  ["VA", "Virginia"],
+  ["WA", "Washington"],
+  ["WV", "West Virginia"],
+  ["WI", "Wisconsin"],
+  ["WY", "Wyoming"]
+];
 
 // packages/core/src/csv.ts
 var PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
@@ -105,6 +162,85 @@ function parseCsv(text) {
   return rows;
 }
 
+// packages/core/src/ecommerce/cells.ts
+function ecSplitTextRows(text) {
+  const src = text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+  const lines = src.split(/\r?\n/);
+  const first = lines.find((l) => l.trim() !== "") ?? "";
+  const tabbed = first.split("	").length > (parseCsv(first)[0]?.length ?? 1);
+  if (!tabbed) return parseCsv(src);
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const unquote = (cell) => /^"[\s\S]*"$/.test(cell) && cell.length >= 2 ? cell.slice(1, -1).replace(/""/g, '"') : cell;
+  return lines.map((l) => l.split("	").map(unquote));
+}
+var STRIPE_CATEGORIES = new Map([
+  ["charge", "sale"],
+  ["charge failure", "sale"],
+  ["partial capture reversal", "sale"],
+  ["refund", "refund"],
+  ["refund failure", "refund"],
+  ["dispute", "adjustment"],
+  ["dispute reversal", "adjustment"],
+  ["fee", "fee"],
+  ["tax", "fee"],
+  ["network cost", "fee"],
+  ["payout", "payout"],
+  ["payout reversal", "payout"],
+  ["topup", "payout"],
+  ["topup reversal", "payout"],
+  ...[
+    "payout minimum balance hold",
+    "payout minimum balance release",
+    "transfer",
+    "transfer reversal",
+    "connect collection transfer",
+    "platform earning",
+    "platform earning refund",
+    "risk reserved funds",
+    "connect reserved funds",
+    "financing payout",
+    "financing payout reversal",
+    "financing paydown",
+    "financing paydown reversal",
+    "advance",
+    "advance funding",
+    "anticipation repayment",
+    "issuing authorization hold",
+    "issuing authorization release",
+    "issuing transaction",
+    "issuing dispute",
+    "climate order purchase",
+    "climate order refund",
+    "contribution",
+    "unreconciled customer funds",
+    "other adjustment"
+  ].map((key) => [key, "adjustment"])
+]);
+var PAYMENT = { in: "sale", out: "adjustment" };
+var BOTH = (category) => ({ in: category, out: category });
+var PAYPAL_TYPES = new Map([
+  ...["express check out payment", "website payment", "mobile payment", "donation payment", "subscription payment", "preapproved payment bill user payment", "direct credit card payment", "virtual terminal payment"].map((k) => [k, PAYMENT]),
+  ["general payment", PAYMENT],
+  // not yet seen in an unfitted file (see above)
+  ["pay in 4 payment", { out: "adjustment" }],
+  ["pay in 4 purchase", { out: "adjustment" }],
+  ["payment refund", { in: "adjustment", out: "refund" }],
+  ["payment reversal", BOTH("adjustment")],
+  ["chargeback", BOTH("adjustment")],
+  ["chargeback reversal", BOTH("adjustment")],
+  ["chargeback fee", BOTH("fee")],
+  ["fee reversal", BOTH("fee")],
+  ["general withdrawal", BOTH("payout")],
+  ["general withdrawal bank account", BOTH("payout")],
+  // not yet seen in an unfitted file (see above)
+  ["user initiated withdrawal", BOTH("payout")],
+  ["bank deposit to pp account", BOTH("payout")],
+  ...["general card withdrawal", "direct deposit", "general currency conversion", "user initiated currency conversion", "hold on balance for dispute investigation", "cancellation of hold for dispute resolution", "general authorization", "void of authorization"].map((k) => [k, BOTH("adjustment")])
+]);
+var TERRITORIES = [["PR", "Puerto Rico"], ["GU", "Guam"], ["VI", "U.S. Virgin Islands"], ["AS", "American Samoa"], ["MP", "Northern Mariana Islands"]];
+var STATE_NAMES = new Map([...US_STATES, ...TERRITORIES].map(([code, name]) => [code, name]));
+var STATE_BY_NAME = new Map([...US_STATES, ...TERRITORIES].map(([code, name]) => [pmNormalizeHeader(name), code]));
+
 // packages/agents/src/files.ts
 var MAX_FILE_BYTES = 50 * 1024 * 1024;
 function firstFilled(sheets) {
@@ -113,7 +249,7 @@ function firstFilled(sheets) {
 }
 function fromCsvText(text, name) {
   const clean = text.replace(/^﻿/, "");
-  const rows = parseCsv(clean);
+  const rows = ecSplitTextRows(clean);
   const sheets = [{ name, rows }];
   return { name, sheets, rows: firstFilled(sheets) };
 }
@@ -121,7 +257,7 @@ function looksLikeCsvText(value) {
   const v = value.trim();
   if (/\r?\n/.test(v)) return true;
   if (!v.includes(",") || existsSync(v)) return false;
-  const pathLike = /\.(csv|xlsx|xls|txt)$/i.test(v) || /[\\/]/.test(v);
+  const pathLike = /\.(csv|xlsx|xls|txt|tsv)$/i.test(v) || /[\\/]/.test(v);
   return !pathLike;
 }
 function readFileArgument(value) {
@@ -133,7 +269,7 @@ function readFileArgument(value) {
   if (st.size > MAX_FILE_BYTES) throw new AgentInputError(`"${basename(path)}" is larger than 50 MB.`);
   const ext = extname(path).toLowerCase();
   const name = basename(path);
-  if (ext === ".csv" || ext === ".txt") return fromCsvText(readFileSync(path, "utf8"), name);
+  if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
     try {
@@ -1280,4 +1416,4 @@ function lookupEntries() {
 var pool = [...LAW_TRUST, ...lookupEntries()];
 var names = ["three_way_trust_reconciliation", "client_trust_ledger_card", "trust_receipts_disbursements_journal", "trust_negative_balance_scan", "trust_ledgers_from_bank_statement", "earned_fees_left_in_trust", "dormant_trust_balance_report", "three_way_reconciliation_template", "trust_record_retention_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.6", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.7", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
