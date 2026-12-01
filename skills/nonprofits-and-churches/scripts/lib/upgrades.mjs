@@ -1,258 +1,15 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
-  AmountError,
   CheckList,
-  decimalToCents,
   failures,
   formatUSD,
-  parseAmount,
+  npNormalizeText,
   sum,
   toDecimal
-} from "./money.mjs";
-
-// packages/core/src/statements/reconcile.ts
-var ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-function isIsoDate(value) {
-  if (!ISO_DATE.test(value)) return false;
-  const d = /* @__PURE__ */ new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
-}
-
-// packages/core/src/property/sheetCells.ts
-function pmCellToCents(raw, options = {}) {
-  const s = raw.trim().replace(/−/g, "-").replace(/^USD\s*/i, "").replace(/\s*USD$/i, "");
-  try {
-    return parseAmount(s, { crIsNegative: options.crIsNegative ?? true });
-  } catch {
-  }
-  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
-    const { cents, clean } = decimalToCents(s);
-    if (clean) return cents;
-  }
-  throw new AmountError(`not a valid amount: "${raw}"`);
-}
-var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-var DAY_MS = 864e5;
-function iso(year, month, day, raw) {
-  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  if (!isIsoDate(value)) throw new Error(`not a real date: "${raw}"`);
-  return value;
-}
-function pmCellToIsoDate(raw, order = "mdy") {
-  const s = raw.trim();
-  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
-  if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]), raw);
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:\s.*)?$/.exec(s);
-  if (m) {
-    const yy = Number(m[3]);
-    const year = m[3].length === 2 ? yy < 30 ? 2e3 + yy : 1900 + yy : yy;
-    return order === "dmy" ? iso(year, Number(m[2]), Number(m[1]), raw) : iso(year, Number(m[1]), Number(m[2]), raw);
-  }
-  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[2]), raw);
-  }
-  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[1]), raw);
-  }
-  m = /^(\d{5})(?:\.\d+)?$/.exec(s);
-  if (m) {
-    const serial = Number(m[1]);
-    if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
-  }
-  throw new Error(`not a recognizable date: "${raw}"`);
-}
-
-// packages/core/src/sheetInput.ts
-function sheetIsTotalWord(cell) {
-  return /^(?:grand|statement|report|page|sub)?[\s-]*totals?\b/i.test(cell.trim());
-}
-function sheetRowList(rows) {
-  const MAX_REASONS = 8;
-  const MAX_ROWS = 20;
-  const byReason = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const list = byReason.get(r.reason);
-    if (list) list.push(r.rowNumber);
-    else byReason.set(r.reason, [r.rowNumber]);
-  }
-  const parts = [];
-  let shown = 0;
-  for (const [reason, numbers] of byReason) {
-    if (parts.length === MAX_REASONS) break;
-    const first = numbers.slice(0, MAX_ROWS);
-    parts.push(`${reason}: row(s) ${first.join(", ")}${numbers.length > first.length ? ` and ${numbers.length - first.length} more` : ""}`);
-    shown += numbers.length;
-  }
-  if (shown < rows.length) parts.push(`and ${rows.length - shown} more row(s) for other reasons`);
-  return parts.join("; ");
-}
-function sheetRowChecks(problems, leftOut) {
-  return [
-    {
-      id: "rows-read",
-      label: "Every row with data could be read",
-      passed: problems.length === 0,
-      severity: "error",
-      ...problems.length ? { detail: `${problems.length} row(s) could not be read and are not in the result. ${sheetRowList(problems)}` } : {}
-    },
-    {
-      id: "rows-left-out",
-      label: "No row with data was left out of the result",
-      passed: leftOut.length === 0,
-      severity: "warning",
-      ...leftOut.length ? { detail: `${leftOut.length} row(s) with data are not used. ${sheetRowList(leftOut)}` } : {}
-    }
-  ];
-}
-function sheetNormalizeHeader(text) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-function matchRow(header, roles, synonyms) {
-  const names = header.map(sheetNormalizeHeader);
-  const used = /* @__PURE__ */ new Set();
-  const columns = {};
-  let hits = 0;
-  for (const role of roles) columns[role] = -1;
-  for (const exact of [true, false]) {
-    for (const role of roles) {
-      if (columns[role] >= 0) continue;
-      for (const word of synonyms[role]) {
-        const col = names.findIndex((n, i) => !used.has(i) && n !== "" && (exact ? n === word : ` ${n} `.includes(` ${word} `)));
-        if (col >= 0) {
-          columns[role] = col;
-          used.add(col);
-          hits++;
-          break;
-        }
-      }
-    }
-  }
-  return { columns, hits };
-}
-function sheetGuessColumns(rows, roles, synonyms, atHeaderRow) {
-  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchRow(rows[atHeaderRow] ?? [], roles, synonyms).columns };
-  let best = { headerRow: 0, ...matchRow(rows[0] ?? [], roles, synonyms) };
-  for (let i = 1; i < Math.min(rows.length, 20); i++) {
-    const m = matchRow(rows[i] ?? [], roles, synonyms);
-    if (m.hits > best.hits) best = { headerRow: i, ...m };
-  }
-  return { headerRow: best.headerRow, columns: best.columns };
-}
-function sheetDataRows(rows, headerRow) {
-  const out = [];
-  for (let i = headerRow + 1; i < rows.length; i++) {
-    const cells = rows[i] ?? [];
-    if (cells.some((c) => c.trim() !== "")) out.push({ rowNumber: i + 1, cells });
-  }
-  return out;
-}
-function sheetCell(cells, col) {
-  return col >= 0 ? (cells[col] ?? "").trim() : "";
-}
-
-// packages/core/src/nonprofit/gifts.ts
-var NP_GIFT_ROLES = ["donorId", "donorName", "email", "address", "date", "amount", "fund", "receivedDescription", "receivedValue"];
-var NP_GIFT_ROLE_LABELS = {
-  donorId: "Donor id or number",
-  donorName: "Donor name",
-  email: "Email",
-  address: "Mailing address",
-  date: "Gift date",
-  amount: "Gift amount",
-  fund: "Fund",
-  receivedDescription: "Description of anything received in return",
-  receivedValue: "Value of anything received in return"
-};
-var NP_GIFT_REQUIRED = ["donorName", "date", "amount"];
-var SYNONYMS = {
-  donorId: ["donor id", "donor number", "donor no", "constituent id", "member id", "envelope number", "envelope", "giver id", "id"],
-  donorName: ["donor name", "donor", "name", "full name", "giver", "constituent", "member", "contributor"],
-  email: ["email", "email address", "e mail"],
-  address: ["mailing address", "address", "street address", "street"],
-  date: ["gift date", "date received", "received date", "date", "received", "contribution date", "deposit date"],
-  amount: ["gift amount", "amount", "contribution", "contribution amount", "gift", "total"],
-  fund: ["fund", "fund name", "designation", "category", "account", "purpose"],
-  receivedDescription: ["received in return", "goods or services", "benefit description", "benefit", "description of benefit", "premium"],
-  receivedValue: ["value received", "value of benefit", "benefit value", "goods or services value", "fair market value", "fmv", "value"]
-};
-var NP_NO_FUND = "(no fund)";
-var NO_ID = /^(n\/a|na|none|unknown|0|[-–—]+)$/i;
-function npNormalizeText(text) {
-  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
-}
-function npNormalizeEmail(text) {
-  return text.toLowerCase().replace(/\s+/g, "");
-}
-function npGuessGiftColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, NP_GIFT_ROLES, SYNONYMS, atHeaderRow);
-}
-function npExtractGifts(rows, mapping) {
-  const c = mapping.columns;
-  for (const role of NP_GIFT_REQUIRED) {
-    if (c[role] < 0) throw new Error(`Choose the column that holds: ${NP_GIFT_ROLE_LABELS[role]}.`);
-  }
-  const headers = (rows[mapping.headerRow] ?? []).map((t, i) => t.trim() || `Column ${i + 1}`);
-  const out = { gifts: [], problems: [], skipped: [], ignoredRows: 0, headers };
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const donorName = sheetCell(cells, c.donorName);
-    const idText = sheetCell(cells, c.donorId);
-    const donorId = NO_ID.test(idText) ? "" : idText;
-    const dateText = sheetCell(cells, c.date);
-    const amountText = sheetCell(cells, c.amount);
-    let dated = false;
-    try {
-      dated = dateText !== "" && pmCellToIsoDate(dateText) !== "";
-    } catch {
-      dated = false;
-    }
-    if (!dated && (!donorName && !donorId || !amountText)) {
-      out.skipped.push({ rowNumber, reason: cells.some(sheetIsTotalWord) ? "total line" : "no gift date and no donor or amount" });
-      out.ignoredRows++;
-      continue;
-    }
-    try {
-      if (!donorName && !donorId) throw new Error("no donor name or id");
-      if (!dateText) throw new Error("no gift date");
-      if (!amountText) throw new Error("no gift amount");
-      const keyText = npNormalizeText(donorId || donorName);
-      if (!keyText) throw new Error(donorId ? "donor id has no letters or digits" : "donor name has no letters or digits");
-      const valueText = sheetCell(cells, c.receivedValue);
-      const record = {};
-      headers.forEach((name, i) => {
-        if (!(name in record)) record[name] = (cells[i] ?? "").trim();
-      });
-      out.gifts.push({
-        rowNumber,
-        donorKey: donorId ? `id:${keyText}` : `name:${keyText}`,
-        donorId,
-        donorName: donorName || donorId,
-        email: sheetCell(cells, c.email),
-        address: sheetCell(cells, c.address),
-        date: pmCellToIsoDate(dateText),
-        amount: pmCellToCents(amountText),
-        fund: sheetCell(cells, c.fund) || NP_NO_FUND,
-        receivedDescription: sheetCell(cells, c.receivedDescription),
-        receivedValue: valueText ? pmCellToCents(valueText) : null,
-        cells: record
-      });
-    } catch (err) {
-      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
-    }
-  }
-  return out;
-}
-function npBigTotal(amounts) {
-  let total = 0n;
-  for (const a of amounts) total += BigInt(a);
-  return total;
-}
+} from "./gifts.mjs";
 
 // packages/core/src/nonprofit/lybunt.ts
 var NP_YEAR_GROUPS = ["lapsed", "earlier", "both", "returned", "new", "later"];
@@ -467,13 +224,13 @@ function npYearGroupTables(set) {
 
 // packages/core/src/nonprofit/upgrades.ts
 var NP_UP_GROUPS = ["upgraded", "same", "downgraded", "lastOnly", "thisOnly", "neither"];
-var MONTHS2 = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 function npUpYearName(year, startMonth) {
   return startMonth === 1 ? String(year) : `FY${year}`;
 }
 function npUpYearSpan(year, startMonth) {
   if (startMonth === 1) return `January ${year} to December ${year}`;
-  return `${MONTHS2[startMonth - 1]} ${year - 1} to ${MONTHS2[startMonth - 2]} ${year}`;
+  return `${MONTHS[startMonth - 1]} ${year - 1} to ${MONTHS[startMonth - 2]} ${year}`;
 }
 function npUpGroupLabel(group, year, startMonth = 1) {
   const now = npUpYearName(year, startMonth);
@@ -774,16 +531,6 @@ function npUpgradeTables(set) {
 }
 
 export {
-  sheetRowChecks,
-  sheetNormalizeHeader,
-  NP_GIFT_ROLES,
-  NP_GIFT_ROLE_LABELS,
-  NP_GIFT_REQUIRED,
-  npNormalizeText,
-  npNormalizeEmail,
-  npGuessGiftColumns,
-  npExtractGifts,
-  npBigTotal,
   npBuildYearGroups,
   npDonorsByYear,
   npLatestGiftYear,

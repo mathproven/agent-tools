@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -32,10 +32,12 @@ import {
   sheetRowChecks
 } from "./sheetInput.mjs";
 import {
-  isIsoDate,
   pmCellToCents,
   pmCellToIsoDate,
   pmNormalizeHeader
+} from "./sheetCells.mjs";
+import {
+  isIsoDate
 } from "./reconcile.mjs";
 import {
   CheckList,
@@ -97,6 +99,53 @@ function ecFeeLabel(category, typeText, description) {
   const head = description.split(":")[0].trim();
   return head || type;
 }
+var plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+function ecCurrencyCode(raw) {
+  const s = raw.trim().toUpperCase();
+  return s === "$" || s === "US$" ? "USD" : s;
+}
+function ecCurrencyCounts(lines) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    if (!line.currency) continue;
+    const c = counts.get(line.currency) ?? { currency: line.currency, rows: 0, net: 0 };
+    c.rows += 1;
+    c.net += line.amount + line.fees;
+    counts.set(line.currency, c);
+  }
+  return [...counts.values()].sort((a, b) => a.currency < b.currency ? -1 : a.currency > b.currency ? 1 : 0);
+}
+function ecOneCurrencyCheck(counts) {
+  if (counts.length === 0) return void 0;
+  if (counts.length === 1) return { id: "one-currency", label: `Every row with a currency is in one currency: ${counts[0].currency}`, passed: true, severity: "error" };
+  const list = counts.map((c) => `${c.currency} (${plural(c.rows, "row")})`).join(", ");
+  return { id: "one-currency", label: "Every row with a currency is in one currency", passed: false, severity: "error", detail: `The rows are in ${counts.length} currencies, so their amounts cannot be added together: ${list}. Open one currency's rows at a time.` };
+}
+function ecCurrencyShownCheck(counts) {
+  if (counts.length !== 1 || counts[0].currency === "USD") return void 0;
+  const code = counts[0].currency;
+  return { id: "currency-shown", label: "The figures are in US dollars", passed: false, severity: "warning", detail: `Every amount in this file is in ${code}. The figures are ${code} amounts, although they are shown with a $ sign.` };
+}
+function ecUnlistedTypeCounts(lines) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    if (!line.unlistedType) continue;
+    const key = `${ecNormalizeType(line.typeText)}\0${line.category}`;
+    const c = counts.get(key) ?? { typeText: line.typeText, rows: 0, category: line.category };
+    c.rows += 1;
+    counts.set(key, c);
+  }
+  return [...counts.values()];
+}
+function ecUnlistedTypesCheck(counts) {
+  if (counts.length === 0) return void 0;
+  const list = counts.map((c) => `${c.typeText} (${plural(c.rows, "row")}, counted as ${EC_CATEGORY_LABELS[c.category].toLowerCase()})`).join(", ");
+  return { id: "unlisted-types", label: "Every row type is one the tool knows", passed: false, severity: "warning", detail: `Row types this report has that the tool does not list, counted as shown and never guessed from their words: ${list}. Change what each counts as if it is something else.` };
+}
+function ecFileChecks(facts) {
+  const currencies = facts.currencies ?? [];
+  return [ecOneCurrencyCheck(currencies), ecCurrencyShownCheck(currencies), ecUnlistedTypesCheck(facts.unlistedTypes ?? [])].filter((c) => c !== void 0);
+}
 function ecLineParts(line) {
   const parts = [];
   if (line.amount !== 0) parts.push(line.category === "fee" ? { category: "fee", feeType: line.feeType, amount: line.amount } : { category: line.category, amount: line.amount });
@@ -118,7 +167,7 @@ var EC_DEFAULT_ACCOUNTS = {
   payout: "Bank account",
   balance: "Marketplace balance"
 };
-function matchHeaders(header, order, synonyms, moneyRoles) {
+function matchHeaders(header, order, synonyms, moneyRoles, refuse = {}) {
   const NOT_MONEY = /\b(date|id|code|reference|number|status|type|currency|name|state|province|region)\b/;
   const NOT_LABEL = /\b(amount|total|subtotal|tax|taxes|fee|fees|price)\b/;
   const names = header.map(pmNormalizeHeader);
@@ -130,7 +179,7 @@ function matchHeaders(header, order, synonyms, moneyRoles) {
       search: for (const syn of synonyms[role]) {
         for (let i = 0; i < names.length; i++) {
           const name = names[i];
-          if (taken.has(i) || name === "") continue;
+          if (taken.has(i) || name === "" || refuse[role]?.test(name)) continue;
           const allowed = role === "date" || !(moneyRoles.has(role) ? NOT_MONEY : NOT_LABEL).test(name);
           if (exact ? name === syn : ` ${name} `.includes(` ${syn} `) && allowed) {
             found[role] = i;
@@ -143,13 +192,13 @@ function matchHeaders(header, order, synonyms, moneyRoles) {
   }
   return found;
 }
-function bestHeaderRow(rows, order, synonyms, moneyRoles, atHeaderRow) {
-  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchHeaders(rows[atHeaderRow] ?? [], order, synonyms, moneyRoles) };
+function bestHeaderRow(rows, order, synonyms, moneyRoles, atHeaderRow, refuse = {}) {
+  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchHeaders(rows[atHeaderRow] ?? [], order, synonyms, moneyRoles, refuse) };
   const score = (columns) => Object.values(columns).filter((c) => c >= 0).length;
   const firstFilled = Math.max(0, rows.findIndex((r) => r.some((c) => c.trim() !== "")));
-  let best = { headerRow: firstFilled, columns: matchHeaders(rows[firstFilled] ?? [], order, synonyms, moneyRoles) };
+  let best = { headerRow: firstFilled, columns: matchHeaders(rows[firstFilled] ?? [], order, synonyms, moneyRoles, refuse) };
   rows.slice(0, 25).forEach((row, i) => {
-    const columns = matchHeaders(row, order, synonyms, moneyRoles);
+    const columns = matchHeaders(row, order, synonyms, moneyRoles, refuse);
     if (score(columns) > score(best.columns)) best = { headerRow: i, columns };
   });
   return best;
@@ -168,9 +217,39 @@ var EC_LEDGER_LABELS = {
   fees: "Fees (and taxes) column",
   net: "Net"
 };
+var EC_PAYOUT_ID_HEADERS = ["automatic payout id", "payout id"];
+var EC_PAYOUT_DATE_HEADERS = ["automatic payout effective at", "automatic payout effective at utc", "payout date"];
+function exactColumn(header, names) {
+  const found = header.map(pmNormalizeHeader);
+  for (const name of names) {
+    const i = found.indexOf(name);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+function ecPayoutIdColumn(header) {
+  return exactColumn(header, EC_PAYOUT_ID_HEADERS);
+}
+function ecPayoutDateColumn(header) {
+  return exactColumn(header, EC_PAYOUT_DATE_HEADERS);
+}
+var EC_SQUARE_TRANSACTIONS_REFUSAL = "This is a point-of-sale transactions export (Gross Sales, Total Collected, Net Total). Its totals mix cash and gift card tenders that never reach a payout (a gift card sale and the payment made with that card are both in it), so it is not read here. Its item detail export, one row per item sold, is read on the sales by product page.";
+function ecIsSquareTransactions(header) {
+  const names = new Set(header.map(pmNormalizeHeader));
+  return ["gross sales", "total collected", "net total"].every((n) => names.has(n));
+}
+var EC_CURRENCY_HEADERS = ["currency", "currency code", "currency iso code", "iso currency code"];
+function ecCurrencyColumn(header) {
+  const names = header.map(pmNormalizeHeader);
+  for (const name of EC_CURRENCY_HEADERS) {
+    const i = names.indexOf(name);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
 var LEDGER_SYNONYMS = {
   date: ["date", "transaction date", "posted date", "created", "created at", "transaction creation date", "payout date"],
-  type: ["type", "transaction type", "entry type", "activity type", "category"],
+  type: ["reporting category", "type", "transaction type", "entry type", "activity type", "event type", "category"],
   fees: ["fees taxes", "fees and taxes", "fees", "fee", "total fees", "fee amount"],
   net: ["net", "net amount", "net total"],
   amount: ["amount", "gross", "gross amount", "transaction amount", "total"],
@@ -178,33 +257,105 @@ var LEDGER_SYNONYMS = {
 };
 var LEDGER_ORDER = ["date", "type", "fees", "net", "amount", "description"];
 var LEDGER_MONEY = /* @__PURE__ */ new Set(["amount", "fees", "net"]);
+var LEDGER_REFUSE = { type: /\b(tender|tenders|card|cards|brand|brands|method|methods)\b/ };
+var STRIPE_CATEGORIES = new Map([
+  ["charge", "sale"],
+  ["charge failure", "sale"],
+  ["partial capture reversal", "sale"],
+  ["refund", "refund"],
+  ["refund failure", "refund"],
+  ["dispute", "adjustment"],
+  ["dispute reversal", "adjustment"],
+  ["fee", "fee"],
+  ["tax", "fee"],
+  ["network cost", "fee"],
+  ["payout", "payout"],
+  ["payout reversal", "payout"],
+  ["topup", "payout"],
+  ["topup reversal", "payout"],
+  ...[
+    "payout minimum balance hold",
+    "payout minimum balance release",
+    "transfer",
+    "transfer reversal",
+    "connect collection transfer",
+    "platform earning",
+    "platform earning refund",
+    "risk reserved funds",
+    "connect reserved funds",
+    "financing payout",
+    "financing payout reversal",
+    "financing paydown",
+    "financing paydown reversal",
+    "advance",
+    "advance funding",
+    "anticipation repayment",
+    "issuing authorization hold",
+    "issuing authorization release",
+    "issuing transaction",
+    "issuing dispute",
+    "climate order purchase",
+    "climate order refund",
+    "contribution",
+    "unreconciled customer funds",
+    "other adjustment"
+  ].map((key) => [key, "adjustment"])
+]);
+function isStripeItemized(header, typeColumn) {
+  const names = header.map(pmNormalizeHeader);
+  if (typeColumn < 0 || names[typeColumn] !== "reporting category") return false;
+  return names.includes("gross") && names.includes("net") || names.includes("created") || names.includes("created utc");
+}
 function ecGuessLedgerColumns(rows, atHeaderRow) {
-  const { headerRow, columns } = bestHeaderRow(rows, LEDGER_ORDER, LEDGER_SYNONYMS, LEDGER_MONEY, atHeaderRow);
+  const { headerRow, columns } = bestHeaderRow(rows, LEDGER_ORDER, LEDGER_SYNONYMS, LEDGER_MONEY, atHeaderRow, LEDGER_REFUSE);
+  const stripe = isStripeItemized(rows[headerRow] ?? [], columns.type);
   const categories = {};
+  const unlisted = /* @__PURE__ */ new Set();
   let feeNegative = 0;
   let feePositive = 0;
+  let feeAddedTies = 0;
+  let feeSubtractedTies = 0;
   let payoutNegative = 0;
   let payoutPositive = 0;
-  const read = (row, col) => {
+  const cellAt = (row, col) => {
     try {
-      return (col >= 0 ? ecMoneyCell(row[col]) : void 0) ?? 0;
+      return col >= 0 ? ecMoneyCell(row[col]) : void 0;
     } catch {
-      return 0;
+      return void 0;
     }
   };
+  const read = (row, col) => cellAt(row, col) ?? 0;
   for (const row of rows.slice(headerRow + 1)) {
     const typeText = columns.type >= 0 ? (row[columns.type] ?? "").trim() : "";
-    if (typeText) categories[ecNormalizeType(typeText)] ??= ecGuessCategory(typeText);
+    const key = ecNormalizeType(typeText);
+    if (typeText && !Object.hasOwn(categories, key)) {
+      if (!stripe) categories[key] = ecGuessCategory(typeText);
+      else {
+        const listed2 = STRIPE_CATEGORIES.get(key);
+        if (listed2 === void 0) unlisted.add(key);
+        categories[key] = listed2 ?? "adjustment";
+      }
+    }
     const fee = read(row, columns.fees);
     if (fee < 0) feeNegative++;
     else if (fee > 0) feePositive++;
+    const net = cellAt(row, columns.net);
+    if (fee !== 0 && net !== void 0) {
+      const amount2 = read(row, columns.amount);
+      if (amount2 + fee === net) feeAddedTies++;
+      else if (amount2 - fee === net) feeSubtractedTies++;
+    }
     if (typeText && ecGuessCategory(typeText) === "payout") {
       const amount2 = read(row, columns.amount);
       if (amount2 < 0) payoutNegative++;
       else if (amount2 > 0) payoutPositive++;
     }
   }
-  return { headerRow, columns, dateOrder: "mdy", feesAreSubtracted: feePositive > 0 && feeNegative === 0, payoutsArePositive: payoutPositive > 0 && payoutNegative === 0, categories };
+  const feesBySign = feePositive > 0 && feeNegative === 0;
+  const feesAreSubtracted = stripe || (feeAddedTies === feeSubtractedTies ? feesBySign : feeSubtractedTies > feeAddedTies);
+  const payoutsArePositive = !stripe && payoutPositive > 0 && payoutNegative === 0;
+  const header = rows[headerRow] ?? [];
+  return { headerRow, columns, dateOrder: "mdy", feesAreSubtracted, payoutsArePositive, categories, currency: ecCurrencyColumn(header), payoutId: ecPayoutIdColumn(header), payoutDate: ecPayoutDateColumn(header), unlisted: [...unlisted] };
 }
 var EC_ORDER_ROLES = ["orderId", "state", "taxable", "tax"];
 var EC_ORDER_LABELS = {
@@ -240,7 +391,9 @@ function ecStateName(code) {
 // packages/core/src/ecommerce/ledgerRead.ts
 function ecReadLedgerRows(rows, mapping) {
   if (rows.length <= mapping.headerRow + 1) throw new Error("The file has no rows under its header row.");
+  if (ecIsSquareTransactions(rows[mapping.headerRow] ?? [])) throw new Error(EC_SQUARE_TRANSACTIONS_REFUSAL);
   const col = mapping.columns;
+  const unlisted = new Set(mapping.unlisted ?? []);
   const needed = [
     [col.date, "Date"],
     [col.type, "Row type"],
@@ -309,6 +462,18 @@ function ecReadLedgerRows(rows, mapping) {
     }
     const line = { rowNumber: i + 1, date, typeText, description, category, feeType: ecFeeLabel(category, typeText, description), amount: amount2, fees };
     if (net !== void 0) line.net = net;
+    const currency = ecCurrencyCode(cell(mapping.currency ?? -1));
+    if (currency !== "") line.currency = currency;
+    const payoutId = cell(mapping.payoutId ?? -1);
+    if (payoutId !== "") line.payoutId = payoutId;
+    const payoutDateText = cell(mapping.payoutDate ?? -1);
+    if (payoutDateText !== "") {
+      try {
+        line.payoutDate = ecCellToIsoDate(payoutDateText, mapping.dateOrder);
+      } catch {
+      }
+    }
+    if (unlisted.has(ecNormalizeType(typeText))) line.unlistedType = true;
     out.lines.push(line);
   }
   return out;
@@ -379,7 +544,7 @@ function ecVerifyMonthlyBooks(input, result) {
   }
   const emptyPayouts = input.lines.filter((l) => l.category === "payout" && l.amount === 0).length;
   checks.that("payout-amounts", "Every deposit or payout row has an amount", emptyPayouts === 0, `${emptyPayouts} payout row(s) have no amount, so payouts may be understated`, "warning");
-  return checks.all;
+  return [...checks.all, ...ecFileChecks({ currencies: ecCurrencyCounts(input.lines), unlistedTypes: ecUnlistedTypeCounts(input.lines) })];
 }
 function ecMonthlyBooks(input) {
   if (input.lines.length === 0) throw new Error("No rows were read. Check the header row and the column mapping.");
@@ -457,7 +622,25 @@ function ecPayoutComponents(lines) {
   for (const category of order.slice(0, 3)) if (byCategory.has(category)) components.push({ label: EC_CATEGORY_LABELS[category], account: EC_DEFAULT_ACCOUNTS[category], amount: byCategory.get(category) });
   for (const feeType of [...byFeeType.keys()].sort()) components.push({ label: feeType, account: EC_DEFAULT_ACCOUNTS.fee, amount: byFeeType.get(feeType) });
   for (const category of order.slice(3)) if (byCategory.has(category)) components.push({ label: EC_CATEGORY_LABELS[category], account: EC_DEFAULT_ACCOUNTS[category], amount: byCategory.get(category) });
-  return { components, payoutAmount: payout };
+  return { components, payoutAmount: payout, net: components.reduce((a, c) => a + c.amount, 0), currencies: ecCurrencyCounts(lines), unlistedTypes: ecUnlistedTypeCounts(lines) };
+}
+function ecPayoutGroups(lines) {
+  if (!lines.some((l) => l.payoutId !== void 0)) return [];
+  const groups = /* @__PURE__ */ new Map();
+  const dates = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    const id = line.payoutId ?? "";
+    const g = groups.get(id) ?? { payoutId: id, rows: 0, net: 0 };
+    g.rows += 1;
+    for (const part of ecLineParts(line)) if (part.category !== "payout") g.net += part.amount;
+    groups.set(id, g);
+    if (line.payoutDate) dates.set(id, (dates.get(id) ?? /* @__PURE__ */ new Set()).add(line.payoutDate));
+  }
+  for (const [id, set] of dates) if (set.size === 1) groups.get(id).payoutDate = [...set][0];
+  return [...groups.values()];
+}
+function ecPayoutLines(lines, payoutId) {
+  return lines.filter((l) => (l.payoutId ?? "") === payoutId);
 }
 function ecPayoutJournal(input) {
   const { components, payoutAmount, bankDeposit } = input;
@@ -490,7 +673,11 @@ function ecPayoutJournal(input) {
   let fromLines = 0n;
   for (const line of lines.slice(1)) fromLines += BigInt(line.credit) - BigInt(line.debit);
   checks.cents("second-pass", "Journal lines re-add to the components (second pass)", Number(fromComponents), Number(fromLines));
-  return { payoutDate, payoutAmount, bankDeposit, componentsTotal, difference: payoutAmount - componentsTotal, lines, debits, credits, checks: checks.all };
+  if (input.payoutFromRows) {
+    checks.that("deposit-required", "A bank deposit was entered to check a payout amount taken from the rows", bankDeposit !== void 0, "The payout amount was filled from the net of the payout's own rows, so the components add up to it by construction. Only the bank deposit checks them: enter it.");
+  }
+  const fileChecks = ecFileChecks({ currencies: input.currencies ?? [], unlistedTypes: input.unlistedTypes ?? [] });
+  return { payoutDate, payoutAmount, bankDeposit, componentsTotal, difference: payoutAmount - componentsTotal, lines, debits, credits, checks: [...checks.all, ...fileChecks] };
 }
 function ecPayoutTable(r) {
   return [
@@ -1828,7 +2015,7 @@ function ledgerInputs(fileLabel) {
       name: "feesArePositive",
       kind: "boolean",
       label: "Fees written as positive numbers",
-      description: "Optional. true when the fees column writes fees as positive numbers to subtract; false when they are negative numbers, added as written. Without it, they are taken as positive numbers to subtract only when the column holds no negative number.",
+      description: "Optional. true when the fees column writes fees as positive numbers to subtract; false when they are negative numbers, added as written. Without it: when the file has a net column, the way more of its rows with a fee tie (amount minus fee equals net, or amount plus fee equals net); with no net column, or a tie, positive numbers to subtract only when the column holds no negative number. Stripe's itemized report always subtracts its fee, as Stripe documents.",
       required: false
     },
     {
@@ -1876,7 +2063,16 @@ var monthlyBooks = {
   section: "ecommerce",
   kind: "tool",
   title: "Monthly books from a marketplace payment or ledger export",
-  description: "Summarizes a seller's payment account or ledger export from a marketplace such as Etsy or Shopify (.csv or .xlsx, one row per sale, fee, refund or payout) by month: sales, shipping, tax collected, fees, refunds, adjustments, net activity, payouts and the change in the balance the marketplace holds, with fees by fee type and a journal entry for each month. Checks that each month's parts re-add to its net activity, that the type totals re-add to every row, that each journal entry balances, that amount plus fees equals net on every row when the file has a net column, and, with both balances given, that opening balance plus every row equals the closing balance; a row that cannot be read is listed. Use it when someone wants monthly figures or journal entries from their shop's payment or ledger download. Not for matching one payout to a bank deposit, and not for a file with no row type column. Mathproven is not affiliated with Etsy, Shopify or any other marketplace.",
+  description: "Summarizes a seller's payment account or ledger export from a marketplace such as Etsy or Shopify (.csv " +
+    "or .xlsx, one row per sale, fee, refund or payout) by month: sales, shipping, tax collected, fees, refunds, " +
+    "adjustments, net activity, payouts and the change in the balance the marketplace holds, with fees by " +
+    "fee type and a journal entry for each month. Checks that each month's parts re-add to its net activity, " +
+    "that the type totals re-add to every row, that each journal entry balances, that amount plus fees equals " +
+    "net on every row when the file has a net column, and, with both balances given, that opening balance " +
+    "plus every row equals the closing balance; a row that cannot be read is listed. Use it when someone " +
+    "wants monthly figures or journal entries from a shop's payment or ledger download. Not for matching " +
+    "one payout to a bank deposit, and not for a file with no row type column. Mathproven is not affiliated " +
+    "with Etsy, Shopify, Stripe or any other marketplace or payment company.",
   question: "Here is my shop's payment account export for March and April. Can you total it by month and give me a journal entry for each month?",
   inputs: [
     {
@@ -2002,14 +2198,14 @@ var payoutJournal = {
   section: "ecommerce",
   kind: "tool",
   title: "Journal entry for one marketplace payout, matched to the bank deposit",
-  description: "Builds one balanced journal entry for a single marketplace payout, from the rows that make up the payout (a .csv or .xlsx export from a marketplace such as Shopify or Etsy) or from components typed by hand: sales, shipping, tax collected, each fee type, refunds and adjustments, each posted to an account name. Checks that the components add up to the payout the marketplace reports, that the payout equals the bank deposit to the cent (a warning when no deposit is given), that debits equal credits, and that the journal lines re-add to the components a second way. Use it when someone needs to record a payout from their shop in their books, or to see why a payout differs from what reached the bank. Not for a month or a year of activity, and not for deciding which accounts to use. Mathproven is not affiliated with Shopify, Etsy or any other marketplace.",
+  description: "Builds one balanced journal entry for a single marketplace payout, from the rows that make up the payout (a .csv or .xlsx export from a marketplace such as Shopify or Etsy) or from components typed by hand: sales, shipping, tax collected, each fee type, refunds and adjustments, each posted to an account name. Checks that the components add up to the payout the marketplace reports, that the payout equals the bank deposit to the cent (a warning when no deposit is given), that debits equal credits, and that the journal lines re-add to the components a second way. Use it when someone needs to record a payout from their shop in their books, or to see why a payout differs from what reached the bank. Not for a month or a year of activity, and not for deciding which accounts to use. Mathproven is not affiliated with Shopify, Etsy, Stripe or any other marketplace or payment company.",
   question: "Can you turn this payout's rows into a journal entry and check it against the deposit in my bank?",
   inputs: [
     {
       name: "payoutRows",
       kind: "file",
       label: "Payout rows",
-      description: "Optional when the components are typed. A .csv or .xlsx file (a path, or the CSV text) with the rows of one payout: date, row type and amount are needed; a description, a fees column and a net column are used when present. The rows become one component per kind (and per fee type), and the payout row itself gives the payout amount and date. In a workbook with a sheet named Ledger, that sheet is read.",
+      description: 'Optional when the components are typed. A .csv or .xlsx file (a path, or the CSV text) with the rows of one payout, or a report of several payouts whose rows carry a payout id ("payoutId" picks one): date, row type and amount are needed; a description, a fees column and a net column are used when present. The rows become one component per kind (and per fee type), and the payout row itself gives the payout amount and date. In a workbook with a sheet named Ledger, that sheet is read.',
       required: false
     },
     {
@@ -2026,7 +2222,14 @@ var payoutJournal = {
       description: 'Optional. The account name used in your own books for a component, as "<component> = <account>", separated by commas, for example "Sales = Product sales, Fees on Sale rows = Selling fees". Components from the rows start with plain starting account names (Sales, Shipping income, Sales tax collected, Marketplace fees, Refunds, Marketplace adjustments), which the result lists.',
       required: false
     },
-    { name: "payoutAmount", kind: "amount", label: "Payout amount", description: "The payout amount the marketplace reports (money sent to the bank, positive). Without it, the payout rows in the file give it; needed when they do not.", required: false },
+    {
+      name: "payoutId",
+      kind: "text",
+      label: "Payout id",
+      description: "Optional. When the rows carry a payout id (Stripe's automatic_payout_id, a Payout ID column) and hold more than one payout, the id of the payout to build; the result lists each payout's id, rows and net when it is needed and not given. Only that payout's rows become the components.",
+      required: false
+    },
+    { name: "payoutAmount", kind: "amount", label: "Payout amount", description: `The payout amount the marketplace reports (money sent to the bank, positive). Without it, the payout rows in the file give it; when the rows carry a payout id and have no payout row, the net of the payout's rows gives it, and then the entry is verified only with a matching "bankDeposit"; needed otherwise.`, required: false },
     { name: "bankDeposit", kind: "amount", label: "Bank deposit", description: "Optional. The deposit as the bank statement shows it. Without it the entry is still built, with a warning that the payout was not matched to the bank.", required: false },
     { name: "bankAccount", kind: "text", label: "Bank account name", description: 'Optional. The account the deposit is posted to, as your own books name it. Without it, "Bank account".', required: false },
     { name: "payoutDate", kind: "date", label: "Payout date", description: "Optional. The payout date, YYYY-MM-DD. Without it, the date of the payout row when the file has exactly one.", required: false },
@@ -2044,7 +2247,12 @@ var payoutJournal = {
     let components;
     let filePayout;
     let fileDate;
+    let currencies = [];
+    let unlistedTypes = [];
     let from = "";
+    let netOfRows;
+    const wanted = values.payoutId?.trim();
+    if (!opened && wanted) throw new AgentInputError('"payoutId" picks a payout from the payout rows ("payoutRows"), which were not given.');
     if (opened) {
       const file = preferSheet(opened, LEDGER_SHEET);
       const mapping = ledgerMapping(file, values, "Payout rows");
@@ -2053,14 +2261,30 @@ var payoutJournal = {
         const first = read.problems[0];
         throw new Error(`${read.problems.length} row(s) could not be read, so the components were not filled in. First: row ${first.rowNumber}: ${first.reason}.`);
       }
-      const found = ecPayoutComponents(read.lines);
+      const groups = ecPayoutGroups(read.lines);
+      const listed2 = () => groups.map((g) => `${g.payoutId || "(no payout id)"}: ${g.rows} row(s), net ${usd3(g.net)}`).join("; ");
+      let lines = read.lines;
+      let group;
+      if (groups.length === 0 && wanted) throw new AgentInputError('"payoutId" picks a payout, but the payout rows have no payout id column.');
+      if (groups.length > 1 && !wanted) throw new AgentInputError(`The payout rows hold ${groups.length} payouts; name the one to build with "payoutId". They are: ${listed2()}.`);
+      if (groups.length > 0) {
+        group = wanted ? groups.find((g) => g.payoutId === wanted) : groups[0];
+        if (!group) throw new AgentInputError(`The payout rows have no payout "${wanted}". They hold: ${listed2()}.`);
+        lines = ecPayoutLines(read.lines, group.payoutId);
+      }
+      const found = ecPayoutComponents(lines);
       if (found.components.length === 0) throw new Error('No rows other than payout rows were found. Check what each row type counts as ("rowTypes").');
       components = found.components;
-      filePayout = found.payoutAmount;
-      const dates = read.lines.filter((l) => l.category === "payout").map((l) => l.date);
-      if (dates.length === 1) fileDate = dates[0];
+      filePayout = found.payoutAmount ?? group?.net;
+      if (found.payoutAmount === void 0 && group) netOfRows = group.net;
+      currencies = found.currencies;
+      unlistedTypes = found.unlistedTypes;
+      const dates = lines.filter((l) => l.category === "payout").map((l) => l.date);
+      fileDate = dates.length === 1 ? dates[0] : group?.payoutDate;
       const ignored = read.ignoredRows ? ` ${read.ignoredRows} row(s) with no date, no type and no amounts were left out.` : "";
-      from = ` Components from ${read.lines.length} row(s) of ${file.name}${filePayout !== void 0 ? `, whose payout row(s) total ${usd3(filePayout)}` : ", which has no payout row"}. ${ledgerChoices(file.rows, mapping)}${ignored}`;
+      const which = group ? ` (payout ${group.payoutId || "(no payout id)"}${groups.length > 1 ? `, one of ${groups.length} in the file` : ", the only one in the file"})` : "";
+      const payoutText = found.payoutAmount !== void 0 ? `, whose payout row(s) total ${usd3(found.payoutAmount)}` : group ? `, which has no payout row: the payout amount is the net of its rows, ${usd3(group.net)}, so only a matching bank deposit verifies the entry` : ", which has no payout row";
+      from = ` Components from ${lines.length} row(s) of ${file.name}${which}${payoutText}. ${ledgerChoices(file.rows, mapping)}${ignored}`;
     } else {
       components = typedComponents(typed);
     }
@@ -2074,7 +2298,11 @@ var payoutJournal = {
       payoutAmount,
       ...bankDeposit !== void 0 ? { bankDeposit } : {},
       bankAccount: values.bankAccount || "Bank account",
-      payoutDate: values.payoutDate ?? fileDate ?? ""
+      payoutDate: values.payoutDate ?? fileDate ?? "",
+      ...currencies.length > 0 ? { currencies } : {},
+      ...unlistedTypes.length > 0 ? { unlistedTypes } : {},
+      // the rows' own net as the payout amount (none typed): the components equal it by construction, so a deposit is required
+      ...typedPayout === void 0 && netOfRows !== void 0 ? { payoutFromRows: true } : {}
     });
     const parts = components.map((c) => `${c.label} (${c.account}) ${usd3(c.amount)}`).join(", ");
     return {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -8,9 +8,24 @@ import {
   NONPROFITS_NOT_FOR_AGENTS
 } from "./lib/nonprofits.mjs";
 import {
-  TRUCKING,
-  TRUCKING_NOT_FOR_AGENTS
-} from "./lib/trucking.mjs";
+  CRYPTO,
+  CRYPTO_NOT_FOR_AGENTS
+} from "./lib/crypto.mjs";
+import {
+  BOOKKEEPING,
+  BOOKKEEPING_NOT_FOR_AGENTS
+} from "./lib/bookkeeping.mjs";
+import "./lib/bankExport.mjs";
+import "./lib/escheatList.mjs";
+import "./lib/layouts.mjs";
+import "./lib/duplicatesCheck.mjs";
+import "./lib/pettyCash.mjs";
+import "./lib/dormancyPeriods.mjs";
+import "./lib/recDifference.mjs";
+import "./lib/cardRec.mjs";
+import "./lib/duplicates.mjs";
+import "./lib/bankRecWorkbook.mjs";
+import "./lib/bankRec.mjs";
 import {
   PROPERTY_MANAGEMENT,
   PROPERTY_MANAGEMENT_NOT_FOR_AGENTS
@@ -20,18 +35,10 @@ import {
   CONSTRUCTION,
   CONSTRUCTION_NOT_FOR_AGENTS
 } from "./lib/construction.mjs";
+import "./lib/lienWaiver.mjs";
 import "./lib/payappcheck.mjs";
 import "./lib/promptPay.mjs";
-import "./lib/lienWaiver.mjs";
 import "./lib/percent.mjs";
-import {
-  BOOKKEEPING,
-  BOOKKEEPING_NOT_FOR_AGENTS
-} from "./lib/bookkeeping.mjs";
-import "./lib/cardRec.mjs";
-import "./lib/dormancyPeriods.mjs";
-import "./lib/recDifference.mjs";
-import "./lib/duplicates.mjs";
 import {
   GENERAL
 } from "./lib/general.mjs";
@@ -83,7 +90,7 @@ import {
 } from "./lib/sheets.mjs";
 import {
   scaledFormat,
-  scaledParse,
+  scaledParseNumber,
   sheetCell,
   sheetDataRows,
   sheetGuessColumns,
@@ -93,7 +100,8 @@ import {
 import {
   pmCellToCents,
   pmCellToIsoDate
-} from "./lib/reconcile.mjs";
+} from "./lib/sheetCells.mjs";
+import "./lib/reconcile.mjs";
 import "./lib/calendarDays.mjs";
 import {
   CheckList,
@@ -178,8 +186,8 @@ function firstFilled(sheets) {
   const filled = sheets.find((s) => s.rows.some((r) => r.some((c) => c.trim() !== "")));
   return filled ? filled.rows : [];
 }
-function fromCsvText(text2, name) {
-  const clean = text2.replace(/^﻿/, "");
+function fromCsvText(text, name) {
+  const clean = text.replace(/^﻿/, "");
   const rows = parseCsv(clean);
   const sheets = [{ name, rows }];
   return { name, sheets, rows: firstFilled(sheets) };
@@ -229,8 +237,8 @@ function saveFile(path, bytes) {
 // packages/core/src/license.ts
 var LICENSE_PREFIX = "th1";
 var LICENSE_MAX_SECONDS_AHEAD = 40 * 86400;
-function fromBase64Url(text2) {
-  const bin = atob(text2.replace(/-/g, "+").replace(/_/g, "/"));
+function fromBase64Url(text) {
+  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
@@ -325,8 +333,8 @@ function inputsOf(entry, opts = {}) {
   return out;
 }
 function refused(entry, message, note = "") {
-  const text2 = `Mathproven, ${entry.title}: not run. ${message}`;
-  return { ok: false, verified: false, text: note ? [note, text2].join("\n\n") : text2 };
+  const text = `Mathproven, ${entry.title}: not run. ${message}`;
+  return { ok: false, verified: false, text: note ? [note, text].join("\n\n") : text };
 }
 function fileValues(input, value) {
   const list = Array.isArray(value) ? value : [value];
@@ -448,8 +456,8 @@ async function runEntry(entry, rawArgs, ctx) {
   }
   if (counted) ctx.counter.add(entry.name, month);
   const shown = present(entry, result, ctx.ref, certText, savedTo, columnsRead);
-  const text2 = [note, shown.text, saveNote].filter((s) => s !== "").join("\n\n");
-  return { ok: true, verified: shown.verified, text: text2, structured: shown.structured };
+  const text = [note, shown.text, saveNote].filter((s) => s !== "").join("\n\n");
+  return { ok: true, verified: shown.verified, text, structured: shown.structured };
 }
 
 // packages/agents/src/version.ts
@@ -623,8 +631,8 @@ var McpServer = class {
     if (!entry) throw new ParamsError(`Unknown tool: "${name}". The tools are the ones tools/list gives.`);
     const args = params.arguments ?? {};
     if (typeof args !== "object" || args === null || Array.isArray(args)) {
-      const text2 = `Mathproven, ${entry.title}: not run. The arguments must be an object of named inputs.`;
-      return { content: [{ type: "text", text: text2 }], structuredContent: { tool: entry.name, verified: false, refused: true, message: text2 }, isError: true };
+      const text = `Mathproven, ${entry.title}: not run. The arguments must be an object of named inputs.`;
+      return { content: [{ type: "text", text }], structuredContent: { tool: entry.name, verified: false, refused: true, message: text }, isError: true };
     }
     ensureWebCrypto();
     const ctx = {
@@ -643,11 +651,11 @@ var McpServer = class {
   }
   /** The answer to one line of input: one message, a batch (an array, answered as an array), or a parse error. */
   async handleLine(line) {
-    const text2 = line.trim();
-    if (text2 === "") return null;
+    const text = line.trim();
+    if (text === "") return null;
     let parsed;
     try {
-      parsed = JSON.parse(text2);
+      parsed = JSON.parse(text);
     } catch {
       return errorMessage(null, ERRORS.parse, "Parse error: a message must be one JSON object on one line.");
     }
@@ -726,6 +734,888 @@ function runMcpProcess(options) {
   }
 }
 
+// packages/core/src/trucking/fuelTaxCheck.ts
+function trkIsRounded(value, n, d, step) {
+  if (d <= 0n || step <= 0n || value % step !== 0n) return false;
+  const scaled2 = value * d;
+  const gap = scaled2 > n ? scaled2 - n : n - scaled2;
+  if (2n * gap !== step * d) return 2n * gap < step * d;
+  return (scaled2 < 0n ? -scaled2 : scaled2) > (n < 0n ? -n : n);
+}
+function addTo(sums, key, amount) {
+  sums.set(key, (sums.get(key) ?? 0n) + amount);
+}
+var sorted = (names) => [...new Set(names)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+function trkVerifyFuelTax(input, sheet) {
+  const checks = new CheckList();
+  const miles3 = (k) => scaledFormat(k, 3);
+  let notWhole = 0;
+  const B = (n) => {
+    if (typeof n === "number" && Number.isSafeInteger(n)) return BigInt(n);
+    notWhole++;
+    return 0n;
+  };
+  const step = input.wholeGallons ? 1000n : 1n;
+  const inputMiles = /* @__PURE__ */ new Map();
+  const inputFuel = /* @__PURE__ */ new Map();
+  let totalMiles = 0n;
+  let totalFuel = 0n;
+  for (const m of input.miles) {
+    addTo(inputMiles, m.jurisdiction, B(m.milesK));
+    totalMiles += B(m.milesK);
+  }
+  for (const f of input.fuel) {
+    addTo(inputFuel, f.jurisdiction, B(f.gallonsK));
+    totalFuel += B(f.gallonsK);
+  }
+  const rates = /* @__PURE__ */ new Map();
+  const rateConflicts = /* @__PURE__ */ new Set();
+  for (const r of input.rates) {
+    const rate = B(r.rateTenThousandths);
+    if (rates.has(r.jurisdiction) && rates.get(r.jurisdiction) !== rate) rateConflicts.add(r.jurisdiction);
+    rates.set(r.jurisdiction, rate);
+  }
+  const rows = sheet.rows.map((r) => ({
+    jurisdiction: r.jurisdiction,
+    miles: B(r.milesK),
+    purchased: B(r.purchasedGallonsK),
+    taxable: B(r.taxableGallonsK),
+    net: B(r.netGallonsK),
+    rate: r.rateTenThousandths === null ? null : B(r.rateTenThousandths),
+    tax: r.taxCents === null ? null : B(r.taxCents)
+  }));
+  const shown = {
+    miles: B(sheet.totalMilesK),
+    purchased: B(sheet.totalPurchasedGallonsK),
+    mpg: B(sheet.mpgHundredths),
+    taxable: B(sheet.totalTaxableGallonsK),
+    net: B(sheet.totalNetGallonsK),
+    tax: B(sheet.totalTaxCents)
+  };
+  const typedMiles = input.typedTotalMilesK === void 0 ? void 0 : B(input.typedTotalMilesK);
+  const typedGallons = input.typedTotalGallonsK === void 0 ? void 0 : B(input.typedTotalGallonsK);
+  const mpgMin = input.mpgMinHundredths === void 0 ? void 0 : B(input.mpgMinHundredths);
+  const mpgMax = input.mpgMaxHundredths === void 0 ? void 0 : B(input.mpgMaxHundredths);
+  checks.that("trk-ft-whole-numbers", "Every figure in the input and on the worksheet is a whole number in its unit", notWhole === 0, `${notWhole} figure(s) are not whole numbers`);
+  const wanted = /* @__PURE__ */ new Set([...inputMiles.keys(), ...inputFuel.keys()]);
+  const seen = /* @__PURE__ */ new Set();
+  const wrongNames = [];
+  for (const r of rows) {
+    if (seen.has(r.jurisdiction) || !wanted.has(r.jurisdiction)) wrongNames.push(r.jurisdiction);
+    seen.add(r.jurisdiction);
+  }
+  for (const name of wanted) if (!seen.has(name)) wrongNames.push(name);
+  checks.that("trk-ft-jurisdictions", "Every jurisdiction with miles or fuel is on the worksheet exactly once", wrongNames.length === 0, sorted(wrongNames).join(", "));
+  const rowMiles = rows.reduce((n, r) => n + r.miles, 0n);
+  const badMiles = rows.filter((r) => r.miles !== (inputMiles.get(r.jurisdiction) ?? 0n)).map((r) => r.jurisdiction);
+  const milesTotalsOk = totalMiles === rowMiles && totalMiles === shown.miles;
+  checks.that(
+    "trk-ft-miles",
+    "Each jurisdiction’s miles are its own miles rows added up, and the jurisdictions add up to total miles",
+    badMiles.length === 0 && milesTotalsOk,
+    [sorted(badMiles).join(", "), milesTotalsOk ? "" : `input ${miles3(totalMiles)}, rows ${miles3(rowMiles)}, total ${miles3(shown.miles)}`].filter(Boolean).join("; ")
+  );
+  if (typedMiles !== void 0) checks.equal("trk-ft-miles-typed", "Total miles equal the total you typed", miles3(typedMiles), miles3(shown.miles));
+  const badGallons = rows.filter((r) => !trkIsRounded(r.purchased, inputFuel.get(r.jurisdiction) ?? 0n, 1n, step)).map((r) => r.jurisdiction);
+  const gallonsTotalOk = totalFuel === shown.purchased;
+  checks.that(
+    "trk-ft-gallons",
+    input.wholeGallons ? "Each jurisdiction’s gallons purchased are its own fuel rows added up and rounded to a whole gallon, and total gallons purchased is every fuel row added up before rounding" : "Each jurisdiction’s gallons purchased are its own fuel rows added up, and total gallons purchased is every fuel row added up",
+    badGallons.length === 0 && gallonsTotalOk,
+    [sorted(badGallons).join(", "), gallonsTotalOk ? "" : `input ${miles3(totalFuel)}, total ${miles3(shown.purchased)}`].filter(Boolean).join("; ")
+  );
+  if (typedGallons !== void 0) checks.equal("trk-ft-gallons-typed", "Total gallons equal the total you typed", miles3(typedGallons), miles3(shown.purchased));
+  const mpg = totalFuel > 0n && totalMiles >= 0n ? (200n * totalMiles + totalFuel) / (2n * totalFuel) : 0n;
+  const mpgKnown = totalFuel > 0n && mpg > 0n && trkIsRounded(mpg, totalMiles * 100n, totalFuel, 1n);
+  checks.add({
+    id: "trk-ft-mpg",
+    label: "Miles per gallon is total miles divided by total gallons, rounded to 2 decimals",
+    passed: totalFuel > 0n && trkIsRounded(shown.mpg, totalMiles * 100n, totalFuel, 1n),
+    severity: "error",
+    expected: totalFuel > 0n ? scaledFormat(mpg, 2) : "not defined (no gallons)",
+    actual: scaledFormat(shown.mpg, 2)
+  });
+  const rounding = (whole) => whole ? "whole gallons" : "3 decimals";
+  checks.equal("trk-ft-rounding", "The worksheet rounds gallons the way you chose", rounding(input.wholeGallons), rounding(sheet.wholeGallons === true));
+  const badTaxable = rows.filter((r) => !mpgKnown || !trkIsRounded(r.taxable, (inputMiles.get(r.jurisdiction) ?? 0n) * 100n, mpg, step)).map((r) => r.jurisdiction);
+  checks.that(
+    "trk-ft-taxable",
+    input.wholeGallons ? "Each jurisdiction’s taxable gallons are its own miles divided by fleet miles per gallon, rounded to a whole gallon" : "Each jurisdiction’s taxable gallons are its own miles divided by fleet miles per gallon, rounded to 3 decimals",
+    badTaxable.length === 0,
+    sorted(badTaxable).join(", ")
+  );
+  const rowTaxable = rows.reduce((n, r) => n + r.taxable, 0n);
+  const drift = rowTaxable * mpg - totalMiles * 100n;
+  const allowedTwice = BigInt(rows.length) * step;
+  const consumed = mpgKnown ? (200n * totalMiles + mpg) / (2n * mpg) : 0n;
+  checks.that(
+    "trk-ft-taxable-total",
+    "Taxable gallons add up to the total shown, within the stated rounding of total miles divided by miles per gallon",
+    mpgKnown && rowTaxable === shown.taxable && 2n * (drift < 0n ? -drift : drift) <= allowedTwice * mpg,
+    `rows ${miles3(rowTaxable)}, total shown ${miles3(shown.taxable)}, total miles ÷ miles per gallon ${miles3(consumed)}, allowed difference ${scaledFormat(allowedTwice * 5n, 4)}`
+  );
+  const badNet = rows.filter((r) => r.net !== r.taxable - r.purchased).map((r) => r.jurisdiction);
+  const netTotalOk = rows.reduce((n, r) => n + r.net, 0n) === shown.net;
+  checks.that("trk-ft-net", "Net taxable gallons are taxable gallons minus gallons purchased, row by row and in total", badNet.length === 0 && netTotalOk, [...sorted(badNet), ...netTotalOk ? [] : ["total"]].join(", "));
+  const badRates = rows.filter((r) => r.rate === null || rateConflicts.has(r.jurisdiction) || rates.get(r.jurisdiction) !== r.rate).map((r) => r.jurisdiction);
+  checks.that("trk-ft-rates", "Every jurisdiction on the worksheet carries the rate from your rate table", badRates.length === 0, sorted(badRates).join(", "));
+  const badTax = rows.filter((r) => {
+    const rate = rates.get(r.jurisdiction);
+    if (rate === void 0) return r.tax !== null;
+    return r.tax === null || !trkIsRounded(r.tax, (r.taxable - r.purchased) * rate, 100000n, 1n);
+  }).map((r) => r.jurisdiction);
+  const taxTotalOk = rows.reduce((n, r) => n + (r.tax ?? 0n), 0n) === shown.tax;
+  checks.that(
+    "trk-ft-tax",
+    "Each jurisdiction’s tax is its taxable gallons minus its gallons purchased, times its rate in your table, rounded to the cent, and the rows add up to total tax",
+    badTax.length === 0 && taxTotalOk,
+    [...sorted(badTax), ...taxTotalOk ? [] : ["total"]].join(", ")
+  );
+  if (mpgMin !== void 0 || mpgMax !== void 0) {
+    const inside = (mpgMin === void 0 || shown.mpg >= mpgMin) && (mpgMax === void 0 || shown.mpg <= mpgMax);
+    checks.that("trk-ft-mpg-band", "Miles per gallon is inside the band you set", inside, `${scaledFormat(shown.mpg, 2)} is outside the band`, "warning");
+  }
+  return checks.all;
+}
+
+// packages/core/src/trucking/fuelTax.ts
+function trkRoundDiv(n, d) {
+  if (d <= 0n) throw new Error("Division by zero or a negative number.");
+  const abs2 = n < 0n ? -n : n;
+  const q = abs2 / d + (2n * (abs2 % d) >= d ? 1n : 0n);
+  return n < 0n ? -q : q;
+}
+function trkSafe(n, label) {
+  if (n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`The ${label} is too large.`);
+  return Number(n);
+}
+function trkFuelTaxWorksheet(input) {
+  for (const entry of [...input.miles, ...input.fuel]) {
+    if (entry.jurisdiction === "") throw new Error(`Row ${entry.rowNumber} has no jurisdiction.`);
+  }
+  for (const m of input.miles) {
+    if (!Number.isSafeInteger(m.milesK) || m.milesK < 0) throw new Error(`Miles on row ${m.rowNumber} must be a whole number of thousandths, zero or more.`);
+  }
+  for (const f of input.fuel) {
+    if (!Number.isSafeInteger(f.gallonsK)) throw new Error(`Gallons on row ${f.rowNumber} must be a whole number of thousandths.`);
+  }
+  const rateOf = /* @__PURE__ */ new Map();
+  for (const r of input.rates) {
+    if (!Number.isSafeInteger(r.rateTenThousandths) || r.rateTenThousandths < 0) {
+      throw new Error(`The rate for ${r.jurisdiction} must be a whole number of ten-thousandths of a dollar, zero or more.`);
+    }
+    if (rateOf.has(r.jurisdiction)) throw new Error(`The rate table lists ${r.jurisdiction} more than once.`);
+    rateOf.set(r.jurisdiction, BigInt(r.rateTenThousandths));
+  }
+  const milesBy = /* @__PURE__ */ new Map();
+  let totalMiles = 0n;
+  for (const m of input.miles) {
+    totalMiles += BigInt(m.milesK);
+    milesBy.set(m.jurisdiction, (milesBy.get(m.jurisdiction) ?? 0n) + BigInt(m.milesK));
+  }
+  const fuelBy = /* @__PURE__ */ new Map();
+  let totalFuel = 0n;
+  for (const f of input.fuel) {
+    totalFuel += BigInt(f.gallonsK);
+    fuelBy.set(f.jurisdiction, (fuelBy.get(f.jurisdiction) ?? 0n) + BigInt(f.gallonsK));
+  }
+  if (totalMiles === 0n) throw new Error("There are no miles to work with.");
+  if (totalFuel <= 0n) throw new Error("Total fuel gallons must be more than zero to compute miles per gallon.");
+  const mpg = trkRoundDiv(totalMiles * 100n, totalFuel);
+  if (mpg === 0n) throw new Error("Miles per gallon rounds to zero.");
+  const jurisdictions = [.../* @__PURE__ */ new Set([...milesBy.keys(), ...fuelBy.keys()])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  let totalTaxable = 0n;
+  let totalNet = 0n;
+  let totalTax = 0n;
+  const rows = jurisdictions.map((jurisdiction) => {
+    const miles = milesBy.get(jurisdiction) ?? 0n;
+    const bought = fuelBy.get(jurisdiction) ?? 0n;
+    const purchased = input.wholeGallons ? trkRoundDiv(bought, 1000n) * 1000n : bought;
+    const taxable = input.wholeGallons ? trkRoundDiv(miles * 100n, mpg * 1000n) * 1000n : trkRoundDiv(miles * 100n, mpg);
+    const net = taxable - purchased;
+    const rate = rateOf.get(jurisdiction);
+    const tax = rate === void 0 ? null : trkRoundDiv(net * rate, 100000n);
+    totalTaxable += taxable;
+    totalNet += net;
+    if (tax !== null) totalTax += tax;
+    return {
+      jurisdiction,
+      milesK: trkSafe(miles, `miles for ${jurisdiction}`),
+      purchasedGallonsK: trkSafe(purchased, `gallons purchased for ${jurisdiction}`),
+      taxableGallonsK: trkSafe(taxable, `taxable gallons for ${jurisdiction}`),
+      netGallonsK: trkSafe(net, `net gallons for ${jurisdiction}`),
+      rateTenThousandths: rate === void 0 ? null : trkSafe(rate, `rate for ${jurisdiction}`),
+      taxCents: tax === null ? null : trkSafe(tax, `tax for ${jurisdiction}`)
+    };
+  });
+  return {
+    rows,
+    wholeGallons: input.wholeGallons,
+    totalMilesK: trkSafe(totalMiles, "total miles"),
+    totalPurchasedGallonsK: trkSafe(totalFuel, "total gallons purchased"),
+    mpgHundredths: trkSafe(mpg, "miles per gallon"),
+    totalTaxableGallonsK: trkSafe(totalTaxable, "total taxable gallons"),
+    totalNetGallonsK: trkSafe(totalNet, "total net gallons"),
+    totalTaxCents: trkSafe(totalTax, "total tax")
+  };
+}
+function trkQuarterlyFuelTax(input) {
+  const sheet = trkFuelTaxWorksheet(input);
+  return { ...sheet, checks: trkVerifyFuelTax(input, sheet) };
+}
+function trkFuelTaxTable(s) {
+  const g = (k) => scaledFormat(k, 3, true);
+  return [
+    ["Jurisdiction", "Miles", "Gallons purchased", "Taxable gallons", "Net taxable gallons", "Rate per gallon", "Tax"],
+    ...s.rows.map((r) => [r.jurisdiction, g(r.milesK), g(r.purchasedGallonsK), g(r.taxableGallonsK), g(r.netGallonsK), r.rateTenThousandths === null ? "" : scaledFormat(r.rateTenThousandths, 4), r.taxCents === null ? "" : toDecimal(r.taxCents)]),
+    ["Total", g(s.totalMilesK), g(s.rows.reduce((n, r) => n + r.purchasedGallonsK, 0)), g(s.totalTaxableGallonsK), g(s.totalNetGallonsK), "", toDecimal(s.totalTaxCents)]
+  ];
+}
+
+// packages/core/src/trucking/input.ts
+function trkJurisdiction(raw) {
+  return raw.trim().toUpperCase().replace(/\s+/g, " ");
+}
+function trkJurisdictionFromLocation(location) {
+  const m = /(?:,\s*([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?|\s([A-Za-z]{2})\s+\d{5}(?:-\d{4})?)\s*$/.exec(location.trim());
+  return m ? (m[1] ?? m[2]).toUpperCase() : "";
+}
+var TRK_MILES_ROLES = ["jurisdiction", "miles"];
+var TRK_MILES_LABELS = { jurisdiction: "Jurisdiction (state or province)", miles: "Miles" };
+var MILES_SYNONYMS = {
+  jurisdiction: ["jurisdiction", "state", "state province", "province", "state code", "juris"],
+  miles: ["total miles", "miles", "distance", "distance miles", "mileage", "taxable miles"]
+};
+function trkGuessMilesColumns(rows, atHeaderRow) {
+  return sheetGuessColumns(rows, TRK_MILES_ROLES, MILES_SYNONYMS, atHeaderRow);
+}
+function trkExtractMiles(rows, mapping) {
+  const c = mapping.columns;
+  for (const role of TRK_MILES_ROLES) if (c[role] < 0) throw new Error(`Choose the column that holds: ${TRK_MILES_LABELS[role]}.`);
+  const out = { rows: [], problems: [], skipped: [] };
+  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
+    const jurisdiction = trkJurisdiction(sheetCell(cells, c.jurisdiction));
+    const milesText3 = sheetCell(cells, c.miles);
+    if (sheetIsTotalWord(jurisdiction)) {
+      out.skipped.push({ rowNumber, reason: "total line" });
+      continue;
+    }
+    if (!milesText3) {
+      out.skipped.push({ rowNumber, reason: "no miles" });
+      continue;
+    }
+    try {
+      if (!jurisdiction) throw new Error("miles with no jurisdiction");
+      const milesK = scaledParseNumber(milesText3, 3, "miles");
+      if (milesK < 0) throw new Error("miles are negative");
+      out.rows.push({ rowNumber, jurisdiction, milesK });
+    } catch (err) {
+      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
+    }
+  }
+  return out;
+}
+var TRK_FUEL_ROLES = ["date", "jurisdiction", "location", "gallons", "amount", "unit", "card"];
+var TRK_FUEL_LABELS = {
+  date: "Date",
+  jurisdiction: "Jurisdiction (state or province)",
+  location: "Location or merchant address",
+  gallons: "Gallons",
+  amount: "Amount",
+  unit: "Unit or truck",
+  card: "Card or driver"
+};
+var FUEL_SYNONYMS = {
+  date: ["transaction date", "date", "trans date", "purchase date", "posted date"],
+  jurisdiction: ["jurisdiction", "state", "state province", "province", "merchant state", "st"],
+  location: ["location", "merchant city", "city", "merchant", "site", "merchant name", "station", "address"],
+  gallons: ["gallons", "quantity", "qty", "units", "fuel gallons", "volume", "gal"],
+  amount: ["total amount", "amount", "total", "net amount", "total cost", "cost", "sale amount"],
+  unit: ["unit", "unit number", "truck", "vehicle", "vehicle id", "unit id", "truck number"],
+  card: ["card", "card number", "driver", "driver name", "card id", "driver id"]
+};
+function trkGuessFuelColumns(rows, atHeaderRow) {
+  return sheetGuessColumns(rows, TRK_FUEL_ROLES, FUEL_SYNONYMS, atHeaderRow);
+}
+function trkExtractFuelCard(rows, mapping) {
+  const c = mapping.columns;
+  if (c.gallons < 0) throw new Error(`Choose the column that holds: ${TRK_FUEL_LABELS.gallons}.`);
+  const out = { rows: [], problems: [], skipped: [] };
+  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
+    const gallonsText = sheetCell(cells, c.gallons);
+    const dateText = sheetCell(cells, c.date);
+    if (!dateText && cells.some(sheetIsTotalWord)) {
+      out.skipped.push({ rowNumber, reason: "total line" });
+      continue;
+    }
+    if (!gallonsText) {
+      out.skipped.push({ rowNumber, reason: "no gallons" });
+      continue;
+    }
+    try {
+      if (c.date >= 0 && !dateText) throw new Error("gallons with no date");
+      const place = sheetCell(cells, c.location);
+      const amountText = sheetCell(cells, c.amount);
+      out.rows.push({
+        rowNumber,
+        date: dateText ? pmCellToIsoDate(dateText) : "",
+        jurisdiction: trkJurisdiction(sheetCell(cells, c.jurisdiction)) || trkJurisdictionFromLocation(place),
+        location: place,
+        unit: sheetCell(cells, c.unit),
+        card: sheetCell(cells, c.card),
+        gallonsK: scaledParseNumber(gallonsText, 3, "gallons"),
+        amount: amountText ? pmCellToCents(amountText) : 0
+      });
+    } catch (err) {
+      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
+    }
+  }
+  return out;
+}
+function trkParseRateText(text) {
+  const out = { rates: [], problems: [] };
+  const lines = text.split(/\r?\n/);
+  let first = true;
+  lines.forEach((line, index) => {
+    const parts = line.trim().split(/\s*[\t,]\s*|\s+/).filter((p) => p !== "");
+    if (parts.length === 0) return;
+    const isFirst = first;
+    first = false;
+    const rateText = parts[parts.length - 1].replace(/^\$/, "");
+    const jurisdiction = trkJurisdiction(parts.length > 2 ? parts.slice(0, -1).join(" ") : parts[0]);
+    try {
+      if (parts.length < 2) throw new Error("needs a jurisdiction and a rate");
+      const rateTenThousandths = scaledParseNumber(rateText, 4, "rate");
+      if (rateTenThousandths < 0) throw new Error("rate is negative");
+      out.rates.push({ jurisdiction, rateTenThousandths });
+    } catch (err) {
+      if (isFirst && !/\d/.test(rateText)) return;
+      out.problems.push({ rowNumber: index + 1, reason: err instanceof Error ? err.message : "could not be read" });
+    }
+  });
+  return out;
+}
+
+// packages/core/src/trucking/fuelRates.ts
+var TRK_FUEL_KIND_LABELS = { diesel: "diesel (special fuel)", gasoline: "gasoline" };
+var TRK_FUEL_TAX_JURISDICTIONS = [
+  ...[
+    ["AL", "Alabama"],
+    ["AZ", "Arizona"],
+    ["AR", "Arkansas"],
+    ["CA", "California"],
+    ["CO", "Colorado"],
+    ["CT", "Connecticut"],
+    ["DE", "Delaware"],
+    ["FL", "Florida"],
+    ["GA", "Georgia"],
+    ["ID", "Idaho"],
+    ["IL", "Illinois"],
+    ["IN", "Indiana"],
+    ["IA", "Iowa"],
+    ["KS", "Kansas"],
+    ["KY", "Kentucky"],
+    ["LA", "Louisiana"],
+    ["ME", "Maine"],
+    ["MD", "Maryland"],
+    ["MA", "Massachusetts"],
+    ["MI", "Michigan"],
+    ["MN", "Minnesota"],
+    ["MS", "Mississippi"],
+    ["MO", "Missouri"],
+    ["MT", "Montana"],
+    ["NE", "Nebraska"],
+    ["NV", "Nevada"],
+    ["NH", "New Hampshire"],
+    ["NJ", "New Jersey"],
+    ["NM", "New Mexico"],
+    ["NY", "New York"],
+    ["NC", "North Carolina"],
+    ["ND", "North Dakota"],
+    ["OH", "Ohio"],
+    ["OK", "Oklahoma"],
+    ["OR", "Oregon"],
+    ["PA", "Pennsylvania"],
+    ["RI", "Rhode Island"],
+    ["SC", "South Carolina"],
+    ["SD", "South Dakota"],
+    ["TN", "Tennessee"],
+    ["TX", "Texas"],
+    ["UT", "Utah"],
+    ["VT", "Vermont"],
+    ["VA", "Virginia"],
+    ["WA", "Washington"],
+    ["WV", "West Virginia"],
+    ["WI", "Wisconsin"],
+    ["WY", "Wyoming"]
+  ].map(([code, name]) => ({ code, name, country: "US" })),
+  ...[
+    ["AB", "Alberta"],
+    ["BC", "British Columbia"],
+    ["MB", "Manitoba"],
+    ["NB", "New Brunswick"],
+    ["NL", "Newfoundland and Labrador"],
+    ["NS", "Nova Scotia"],
+    ["ON", "Ontario"],
+    ["PE", "Prince Edward Island"],
+    ["QC", "Quebec"],
+    ["SK", "Saskatchewan"]
+  ].map(([code, name]) => ({ code, name, country: "CA" }))
+];
+function trkFuelRate(row2, fuel) {
+  return fuel === "diesel" ? row2.dieselTenThousandths : row2.gasolineTenThousandths;
+}
+function trkFuelSurchargeRate(row2, fuel) {
+  if (!row2.surcharge) return null;
+  return fuel === "diesel" ? row2.surcharge.dieselTenThousandths : row2.surcharge.gasolineTenThousandths;
+}
+function trkFindFuelRate(table, jurisdiction) {
+  return table.rows.find((r) => r.jurisdiction === jurisdiction);
+}
+function trkFuelRateFeed(table, fuel) {
+  const rates = [];
+  for (const row2 of table.rows) {
+    const rate = trkFuelRate(row2, fuel);
+    if (rate !== null) rates.push({ jurisdiction: row2.jurisdiction, rateTenThousandths: rate });
+  }
+  const text = rates.map((r) => `${r.jurisdiction} ${scaledFormat(r.rateTenThousandths, 4)}`).join("\n");
+  const have = new Set(rates.map((r) => r.jurisdiction));
+  const missing = TRK_FUEL_TAX_JURISDICTIONS.map((j) => j.code).filter((code) => !have.has(code)).sort();
+  return { fuel, rates, text, missing, checks: trkVerifyFuelRateFeed(table, fuel, { rates, text }) };
+}
+function trkVerifyFuelRateFeed(table, fuel, feed) {
+  const checks = new CheckList();
+  const base = /* @__PURE__ */ new Map();
+  const withSurcharge = /* @__PURE__ */ new Map();
+  for (const row2 of table.rows) {
+    const rate = fuel === "diesel" ? row2.dieselTenThousandths : row2.gasolineTenThousandths;
+    if (rate === null || !Number.isSafeInteger(rate)) continue;
+    base.set(row2.jurisdiction, BigInt(rate));
+    const extra = row2.surcharge ? fuel === "diesel" ? row2.surcharge.dieselTenThousandths : row2.surcharge.gasolineTenThousandths : null;
+    if (extra !== null && Number.isSafeInteger(extra) && extra > 0) withSurcharge.set(row2.jurisdiction, BigInt(rate) + BigInt(extra));
+  }
+  const compare = (list) => {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const r of list) {
+      const want = base.get(r.jurisdiction);
+      if (seen.has(r.jurisdiction)) out.push(`${r.jurisdiction} twice`);
+      seen.add(r.jurisdiction);
+      if (want === void 0) {
+        out.push(`${r.jurisdiction} is not in the table for ${fuel}`);
+        continue;
+      }
+      if (!Number.isSafeInteger(r.rateTenThousandths) || BigInt(r.rateTenThousandths) !== want) {
+        const sur = withSurcharge.get(r.jurisdiction);
+        const got = Number.isSafeInteger(r.rateTenThousandths) ? scaledFormat(r.rateTenThousandths, 4) : String(r.rateTenThousandths);
+        out.push(sur !== void 0 && Number.isSafeInteger(r.rateTenThousandths) && BigInt(r.rateTenThousandths) === sur ? `${r.jurisdiction} has its surcharge added (${got})` : `${r.jurisdiction} ${got}, table ${scaledFormat(want, 4)}`);
+      }
+    }
+    for (const code of base.keys()) if (!seen.has(code)) out.push(`${code} left out`);
+    return out;
+  };
+  const label = TRK_FUEL_KIND_LABELS[fuel];
+  const given = compare(feed.rates);
+  checks.that("trk-fr-feed", `The ${label} rates the worksheet receives are exactly this table's base rates, with no surcharge added`, given.length === 0, given.slice(0, 12).join("; "));
+  const read = trkParseRateText(feed.text);
+  const readBack = [...read.problems.map((p) => `line ${p.rowNumber}: ${p.reason}`), ...compare(read.rates)];
+  checks.that("trk-fr-feed-text", "The rate box text, read back by the worksheet’s own reader, gives the same rates", readBack.length === 0, readBack.slice(0, 12).join("; "));
+  return checks.all;
+}
+function trkCompareRatesToTable(rates, table, fuel) {
+  const changed = [];
+  for (const r of rates) {
+    const row2 = trkFindFuelRate(table, r.jurisdiction);
+    const want = row2 ? trkFuelRate(row2, fuel) : null;
+    if (want !== null && want !== r.rateTenThousandths) changed.push(`${r.jurisdiction} ${scaledFormat(r.rateTenThousandths, 4)} (table ${scaledFormat(want, 4)})`);
+  }
+  return {
+    id: "trk-fr-box-matches",
+    label: `Every rate in the rate box for a jurisdiction in the dated table for ${table.label} is that table's ${TRK_FUEL_KIND_LABELS[fuel]} rate`,
+    passed: changed.length === 0,
+    severity: "warning",
+    ...changed.length ? { detail: `changed from the table: ${changed.join("; ")}` } : {}
+  };
+}
+function trkFuelDatesInTableQuarter(rows, table) {
+  const outside = rows.filter((r) => r.date !== "" && (r.date < table.firstDay || r.date > table.lastDay));
+  const shown = outside.slice(0, 12).map((r) => `row ${r.rowNumber} (${r.date})`);
+  return {
+    id: "trk-fr-dates-in-quarter",
+    label: `Every dated fuel purchase is in ${table.label} (${table.firstDay} to ${table.lastDay}), the quarter of the dated table the rates came from`,
+    passed: outside.length === 0,
+    severity: "error",
+    ...outside.length ? { detail: `${outside.length} row(s) dated outside it: ${shown.join(", ")}${outside.length > shown.length ? ", …" : ""}` } : {}
+  };
+}
+function trkFuelSurchargeCheck(jurisdictions, table, fuel) {
+  const hits = [];
+  for (const code of [...new Set(jurisdictions)].sort()) {
+    const row2 = trkFindFuelRate(table, code);
+    const extra = row2 ? trkFuelSurchargeRate(row2, fuel) : null;
+    if (row2 && extra !== null && extra > 0) hits.push(`${code} ${scaledFormat(extra, 4)} per gallon (${row2.surcharge.citation})`);
+  }
+  return {
+    id: "trk-fr-surcharge",
+    label: `No jurisdiction here has a surcharge in the dated table for ${table.label}`,
+    passed: hits.length === 0,
+    severity: "warning",
+    ...hits.length ? { detail: `not computed here, see the table: ${hits.join("; ")}` } : {}
+  };
+}
+
+// packages/core/src/trucking/fuelRates2026q3.ts
+var QUARTER = "2026-Q3";
+var OWN_CHECKED = "2026-10-14";
+var CHECKED = "2026-10-19";
+function row(jurisdiction, dieselTenThousandths, citation, sourceUrl, note = "") {
+  return { jurisdiction, quarter: QUARTER, dieselTenThousandths, gasolineTenThousandths: null, surcharge: null, note, citation, sourceUrl, checkedOn: OWN_CHECKED, ownAgency: true };
+}
+var NY_TABLE = {
+  citation: "New York State Department of Taxation and Finance, IFTA-105 (3rd Quarter 2026, July 1 - September 30)",
+  sourceUrl: "https://www.tax.ny.gov/forms/html-instructions/2026/motor/ifta105-926.htm",
+  checkedOn: CHECKED
+};
+function ny(jurisdiction, dieselTenThousandths, note = "", surchargeTenThousandths = null) {
+  return {
+    jurisdiction,
+    quarter: QUARTER,
+    dieselTenThousandths,
+    gasolineTenThousandths: null,
+    surcharge: surchargeTenThousandths === null ? null : { dieselTenThousandths: surchargeTenThousandths, gasolineTenThousandths: null, ...NY_TABLE, citation: `${NY_TABLE.citation}, the surcharge line` },
+    note,
+    ...NY_TABLE,
+    ownAgency: false
+  };
+}
+var ROWS_UNSORTED = [
+  row(
+    "CA",
+    9790,
+    "California Department of Tax and Fee Administration, Special Notice L-1031 (June 2026): Rates Effective July 1, 2026, Through June 30, 2027",
+    "https://cdtfa.ca.gov/formspubs/L1031.pdf",
+    "Diesel fuel tax 48.2 cents plus excise tax 49.7 cents per gallon."
+  ),
+  row("CO", 3350, "Colorado Department of Revenue, IFTA 3rd Quarter 2026 Tax Table", "https://tax.colorado.gov/ifta-3rd-quarter-fuel-tax-rates-2026", "The table’s special fuel column."),
+  row(
+    "IL",
+    7380,
+    "Illinois Department of Revenue, Informational Bulletin FY 2026-24-A: Revised Motor Fuel Use Tax Rates Effective July 1, 2026, through December 31, 2026",
+    "https://tax.illinois.gov/research/publications/bulletins/fy-2026-24.html",
+    "Part A 55.8 cents plus Part B 18.0 cents per gallon."
+  ),
+  row("IN", 6300, "Indiana Department of Revenue, Motor Carrier Services, Fuel Tax (IFTA/MCFT): Special Fuel tax rate from July 1, 2026 to June 30, 2027", "https://www.in.gov/dor/motor-carrier-services/fuel-tax/"),
+  row("KS", 2600, "Kansas Department of Revenue, Form 85A: Third Quarter-2026 Kansas Schedule 1, IFTA Fuel Tax Computation, Diesel (tax period Jul 1, 2026 to Sep 30, 2026)", "https://www.ksrevenue.gov/pdf/die326.pdf"),
+  row(
+    "MI",
+    5240,
+    "Michigan Department of Treasury, Notice Concerning Inflation Adjusted Fuel Tax Rate and Applicable to IFTA Motor Carriers That Will Take Effect on January 1, 2026 (January 1 through December 31, 2026)",
+    "https://www.michigan.gov/treasury/reference/taxpayer-notices/2025/11/25/notice-concerning-inflation-adjusted-fuel-tax-rate-and-applicable-to-ifta-motor-carriers",
+    "The notice gives 52.4 cents per gallon on motor fuel for 2026; the department’s rate page lists diesel fuel at the same $.524."
+  ),
+  row(
+    "NC",
+    4100,
+    "North Carolina Department of Revenue, GAS-1278: IFTA Fuel Tax Rates for 3rd Quarter 2026 Returns",
+    "https://www.ncdor.gov/gas-1278-3rd-quarter-9-29-26/open"
+  ),
+  row(
+    "NE",
+    3180,
+    "Nebraska Department of Motor Vehicles, IFTA Newsletter, 3rd Quarter 2026: IFTA Fuel Tax Reporting Rates, Third Quarter 2026",
+    "https://dmv.nebraska.gov/sites/default/files/doc/mc/newsletters/IFTA%20newsletter%203rd%20quarter%202026%20ADA%20Accessible.pdf",
+    "The same newsletter reports an executive order of September 24, 2026 exempting some agricultural and livestock hauling within Nebraska from diesel tax; see the source."
+  ),
+  row("NY", 3805, "New York State Department of Taxation and Finance, IFTA-105 (3rd Quarter 2026, July 1 - September 30)", "https://www.tax.ny.gov/forms/html-instructions/2026/motor/ifta105-926.htm"),
+  row(
+    "PA",
+    7410,
+    "Pennsylvania Department of Revenue, IFTA-400 MF AFP: Third Quarter 2026 Fuel Tax Rates (MCRT/IFTA)",
+    "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforbusinesses/maft/mcrt-ifta/documents/2026_ifta-400_quarter3.pdf",
+    "The table’s diesel and kerosene column."
+  ),
+  row(
+    "WI",
+    3290,
+    "Wisconsin Department of Transportation, MV2754 (9/2026), Word file: IFTA Tax Rates for 3rd Quarter 2026",
+    "https://wisconsindot.gov/Documents/formdocs/mv2754-3q2026.docx",
+    "Linked from the department’s IFTA page as “3rd quarter 2026, Instructions and tax rates”."
+  ),
+  // Read from New York's IFTA-105 for the quarter on October 19, 2026.
+  ny("AL", 3100),
+  ny("AZ", 2600),
+  ny("AR", 2850),
+  ny("CT", 4990),
+  ny("DE", 2200),
+  ny("FL", 4097),
+  ny(
+    "GA",
+    3730,
+    "Georgia suspended collection of its motor fuel excise tax, clear diesel included, from 12:01 a.m. on September 29, 2026 (Department of Revenue Informational Bulletin MFT-2026-03). For its earlier 2026 suspension, its IFTA filing guidance had Georgia miles in the suspension period reported as non-taxable. The rate here does not reflect the suspension; see the department’s notices."
+  ),
+  ny("ID", 3200),
+  ny("IA", 3250),
+  ny("KY", 2200, "Kentucky’s surcharge (surtax) line is in its own column; it is not part of the base rate.", 1050),
+  ny("LA", 2e3),
+  ny("ME", 3120),
+  ny("MD", 4745),
+  ny("MA", 2400),
+  ny("MN", 3260),
+  ny("MS", 2400),
+  ny("MO", 2950),
+  ny("MT", 2975),
+  ny("NV", 2700),
+  ny("NH", 2220),
+  ny("NJ", 5610),
+  ny("NM", 2100),
+  ny("ND", 2300),
+  ny("OH", 4700),
+  ny("OK", 1900),
+  ny("RI", 4e3),
+  ny("SC", 2800),
+  ny("SD", 2800),
+  ny("TN", 2700),
+  ny("TX", 2e3),
+  ny("UT", 3790),
+  ny("VT", 3100),
+  ny("VA", 3360, "Virginia’s surcharge line is in its own column; it is not part of the base rate.", 1430),
+  ny("WA", 5950),
+  ny("WV", 3570),
+  ny("WY", 2400),
+  ...[
+    ["AB", 3519, "Alberta", "0.1300"],
+    ["BC", 4060, "British Columbia", "0.1500"],
+    ["MB", 3383, "Manitoba", "0.1250"],
+    ["NB", 4182, "New Brunswick", "0.1545"],
+    ["NL", 2572, "Newfoundland and Labrador", "0.0950"],
+    ["NS", 4168, "Nova Scotia", "0.1540"],
+    ["ON", 2436, "Ontario", "0.0900"],
+    ["PE", 3830, "Prince Edward Island", "0.1415"],
+    ["QC", 5468, "Quebec", "0.2020"],
+    ["SK", 4060, "Saskatchewan", "0.1500"]
+  ].map(
+    ([code, rate, name, litre]) => ny(code, rate, `${name} sets its rate per litre in Canadian dollars. New York’s table prints it as C$${litre} per litre and as this figure in US dollars per US gallon for the quarter, at the exchange rate the quarter’s tables print (US$1 = C$1.3984).`)
+  )
+];
+var ROWS = [...ROWS_UNSORTED].sort((a, b) => a.jurisdiction < b.jurisdiction ? -1 : a.jurisdiction > b.jurisdiction ? 1 : 0);
+var GAPS = [
+  {
+    jurisdiction: "OR",
+    reason: "The quarter’s rate tables print no diesel rate for Oregon (New York’s shows N/A, Pennsylvania’s 0.0000, North Carolina’s a dash), and Oregon’s own table lists every other jurisdiction and not itself."
+  }
+];
+var CROSS_CHECKS = [
+  {
+    name: "Pennsylvania’s IFTA-400",
+    citation: "Pennsylvania Department of Revenue, IFTA-400 MF AFP (9/30/2026): Third Quarter 2026 Fuel Tax Rates (MCRT/IFTA), the diesel/kerosene column",
+    sourceUrl: "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforbusinesses/maft/mcrt-ifta/documents/2026_ifta-400_quarter3.pdf",
+    checkedOn: CHECKED,
+    diesel: {
+      AL: 3100,
+      AZ: 2600,
+      AR: 2850,
+      CA: 9790,
+      CO: 3350,
+      CT: 4990,
+      DE: 2200,
+      FL: 4097,
+      GA: 3730,
+      ID: 3200,
+      IL: 7380,
+      IN: 6300,
+      IA: 3250,
+      KS: 2600,
+      KY: 2200,
+      LA: 2e3,
+      ME: 3120,
+      MD: 4745,
+      MA: 2400,
+      MI: 5240,
+      MN: 3260,
+      MS: 2400,
+      MO: 2950,
+      MT: 2975,
+      NE: 3180,
+      NV: 2700,
+      NH: 2220,
+      NJ: 5610,
+      NM: 2100,
+      NY: 3805,
+      NC: 4100,
+      ND: 2300,
+      OH: 4700,
+      OK: 1900,
+      PA: 7410,
+      RI: 4e3,
+      SC: 2800,
+      SD: 2800,
+      TN: 2700,
+      TX: 2e3,
+      UT: 3790,
+      VT: 3100,
+      VA: 3360,
+      WA: 5950,
+      WV: 3570,
+      WI: 3290,
+      WY: 2400,
+      AB: 3519,
+      BC: 4060,
+      MB: 3383,
+      NB: 4182,
+      NL: 2572,
+      NS: 4168,
+      ON: 2436,
+      PE: 3830,
+      QC: 5468,
+      SK: 4060
+    },
+    dieselSurcharge: { KY: 1050, VA: 1430 }
+  },
+  {
+    name: "North Carolina’s GAS-1278",
+    citation: "North Carolina Department of Revenue, GAS-1278 (Web, 9-26): IFTA Fuel Tax Rates for 3rd Quarter 2026 Returns, the diesel column",
+    sourceUrl: "https://www.ncdor.gov/gas-1278-3rd-quarter-9-29-26/open",
+    checkedOn: CHECKED,
+    diesel: {
+      AL: 3100,
+      AZ: 2600,
+      AR: 2850,
+      CA: 9790,
+      CO: 3350,
+      CT: 4990,
+      DE: 2200,
+      FL: 4097,
+      GA: 3730,
+      ID: 3200,
+      IL: 7380,
+      IN: 6300,
+      IA: 3250,
+      KS: 2600,
+      KY: 2200,
+      LA: 2e3,
+      ME: 3120,
+      MD: 4745,
+      MA: 2400,
+      MI: 5240,
+      MN: 3260,
+      MS: 2400,
+      MO: 2950,
+      MT: 2975,
+      NE: 3180,
+      NV: 2700,
+      NH: 2220,
+      NJ: 5610,
+      NM: 2100,
+      NY: 3805,
+      NC: 4100,
+      ND: 2300,
+      OH: 4700,
+      OK: 1900,
+      PA: 7410,
+      RI: 4e3,
+      SC: 2800,
+      SD: 2800,
+      TN: 2700,
+      TX: 2e3,
+      UT: 3790,
+      VT: 3100,
+      VA: 3360,
+      WA: 5950,
+      WV: 3570,
+      WI: 3290,
+      WY: 2400,
+      AB: 3519,
+      BC: 4060,
+      MB: 3383,
+      NB: 4182,
+      NL: 2572,
+      NS: 4168,
+      ON: 2436,
+      PE: 3830,
+      QC: 5468,
+      SK: 4060
+    },
+    dieselSurcharge: { KY: 1050, VA: 1430 }
+  },
+  {
+    name: "Oregon’s 3rd Quarter 2026 table",
+    citation: "Oregon Department of Transportation, 3rd Quarter 2026 FINAL Fuel Tax Rates (IFTA), the special diesel column",
+    sourceUrl: "https://www.oregon.gov/odot/MCT/Fuel%20Tax%20Rates/3Q2026FuelRates.pdf",
+    checkedOn: CHECKED,
+    diesel: {
+      AL: 3100,
+      AZ: 2600,
+      AR: 2850,
+      CA: 9790,
+      CO: 3350,
+      CT: 4990,
+      DE: 2200,
+      FL: 4097,
+      GA: 3730,
+      ID: 3200,
+      IL: 7380,
+      IN: 6300,
+      IA: 3250,
+      KS: 2600,
+      KY: 2200,
+      LA: 2e3,
+      ME: 3120,
+      MD: 4745,
+      MA: 2400,
+      MI: 5240,
+      MN: 3260,
+      MS: 2400,
+      MO: 2950,
+      MT: 2975,
+      NE: 3180,
+      NV: 2700,
+      NH: 2220,
+      NJ: 5610,
+      NM: 2100,
+      NY: 3805,
+      NC: 4100,
+      ND: 2300,
+      OH: 4700,
+      OK: 1900,
+      PA: 7410,
+      RI: 4e3,
+      SC: 2800,
+      SD: 2800,
+      TN: 2700,
+      TX: 2e3,
+      UT: 3790,
+      VT: 3100,
+      VA: 3360,
+      WA: 5950,
+      WV: 3570,
+      WI: 3290,
+      WY: 2400,
+      AB: 3519,
+      BC: 4060,
+      MB: 3383,
+      NB: 4182,
+      NL: 2572,
+      NS: 4168,
+      ON: 2436,
+      PE: 3830,
+      QC: 5468,
+      SK: 4060
+    },
+    dieselSurcharge: { KY: 1050, VA: 1430 }
+  }
+];
+var TRK_FUEL_RATES_2026Q3 = {
+  id: "2026q3",
+  quarter: QUARTER,
+  label: "the third quarter of 2026",
+  firstDay: "2026-07-01",
+  lastDay: "2026-09-30",
+  checkedOn: CHECKED,
+  rows: ROWS,
+  notCovered: GAPS,
+  crossChecks: CROSS_CHECKS
+};
+
 // packages/agents/src/tables/index.ts
 var MEMBER_SHAPE = /^(?:[A-Za-z]{1,3}|\d{4}-[A-Za-z]{1,3})$/;
 var DAY_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
@@ -751,18 +1641,18 @@ function tablePageUrl(t, ref) {
   return `${SITE}/${t.page}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 }
 function resolveMember(t, raw, date) {
-  const text2 = raw.trim();
-  if (!MEMBER_SHAPE.test(text2)) throw new AgentInputError(`The member must be a member's code: ${t.memberHelp}. It is never an amount or a name.`);
-  if (t.resolve) return t.resolve(text2, date);
-  const code = text2.toUpperCase();
+  const text = raw.trim();
+  if (!MEMBER_SHAPE.test(text)) throw new AgentInputError(`The member must be a member's code: ${t.memberHelp}. It is never an amount or a name.`);
+  if (t.resolve) return t.resolve(text, date);
+  const code = text.toUpperCase();
   const found = t.members.find((m) => m.code === code);
   if (!found) throw new AgentInputError(`That code is not one of this table's ${t.members.length} ${t.memberNoun.many}. Give ${t.memberHelp}.`);
   return found;
 }
 function checkDay(raw) {
-  const text2 = raw.trim();
-  if (!DAY_SHAPE.test(text2) || !refIsDay(text2) || text2 < "1900-01-01" || text2 > "2200-12-31") throw new AgentInputError("The date must be a real day written YYYY-MM-DD, such as 2026-08-15.");
-  return text2;
+  const text = raw.trim();
+  if (!DAY_SHAPE.test(text) || !refIsDay(text) || text < "1900-01-01" || text > "2200-12-31") throw new AgentInputError("The date must be a real day written YYYY-MM-DD, such as 2026-08-15.");
+  return text;
 }
 function withoutFigures(checks) {
   return checks.map((c) => ({ id: c.id, label: c.label, passed: c.passed, severity: c.severity }));
@@ -962,931 +1852,368 @@ function lookupEntries() {
   return AGENT_TABLES.map(entryFor);
 }
 
-// packages/core/src/crypto/input.ts
-var CX_QUANTITY_PLACES = 8;
-var CX_TRADE_ROLES = ["date", "type", "asset", "quantity", "amount", "fee", "basis", "account"];
-var CX_TRADE_LABELS = {
-  date: "Date (and time)",
-  type: "Type (buy or sell)",
-  asset: "Asset",
-  quantity: "Quantity",
-  amount: "Total cost or proceeds",
-  fee: "Fee",
-  basis: "Cost basis listed for a sale",
-  account: "Account or wallet"
-};
-var SYNONYMS = {
-  date: ["timestamp", "date", "date time", "time", "date sold", "transaction date", "trade date", "datetime", "date utc", "timestamp utc"],
-  type: ["transaction type", "type", "side", "action", "operation", "trade type"],
-  asset: ["asset", "currency", "coin", "symbol", "ticker", "base asset", "base currency", "token"],
-  quantity: ["quantity transacted", "quantity", "amount of asset", "units", "qty", "size", "volume", "quantity sold"],
-  amount: ["proceeds", "total", "subtotal", "total usd", "usd amount", "gross proceeds", "value usd", "cost", "amount usd", "amount"],
-  fee: ["fee", "fees", "fee usd", "fees usd", "commission", "fees and or spread"],
-  basis: ["cost basis", "basis", "cost basis usd"],
-  account: ["account", "wallet", "exchange", "portfolio", "source", "account name"]
-};
-function cxGuessTradeColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, CX_TRADE_ROLES, SYNONYMS, atHeaderRow);
-}
-function cxTimestamp(raw) {
-  const s = raw.trim();
-  const iso = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
-  if (iso) return `${pmCellToIsoDate(iso[1])}T${iso[2]}:${iso[3]}:${iso[4] ?? "00"}`;
-  const time = /\s(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*(?:UTC|Z)?$/.exec(s);
-  if (!time) return `${pmCellToIsoDate(s)}T00:00:00`;
-  let hour = Number(time[1]);
-  const half = time[4]?.toLowerCase();
-  if (half === "pm" && hour < 12) hour += 12;
-  if (half === "am" && hour === 12) hour = 0;
-  if (hour > 23 || Number(time[2]) > 59 || Number(time[3] ?? "0") > 59) throw new Error(`not a recognizable time: "${raw}"`);
-  return `${pmCellToIsoDate(s.slice(0, time.index))}T${String(hour).padStart(2, "0")}:${time[2]}:${time[3] ?? "00"}`;
-}
-function cxSide(text2) {
-  const t = text2.toLowerCase();
-  if (/\b(sell|sold|sale|dispos\w*)\b/.test(t)) return "sell";
-  if (/\b(buy|bought|purchase\w*)\b/.test(t)) return "buy";
-  return null;
-}
-function cxExtractTrades(rows, mapping, defaultSide) {
-  const c = mapping.columns;
-  for (const role of ["date", "asset", "amount"]) if (c[role] < 0) throw new Error(`Choose the column that holds: ${CX_TRADE_LABELS[role]}.`);
-  if (c.type < 0 && !defaultSide) throw new Error(`Choose the column that holds: ${CX_TRADE_LABELS.type}.`);
-  const out = { trades: [], problems: [], skipped: [], otherRows: 0 };
-  const abs2 = (n) => n < 0 ? -n : n;
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const dateText = sheetCell(cells, c.date);
-    const typeText = sheetCell(cells, c.type);
-    if (!dateText && cells.some(sheetIsTotalWord)) {
-      out.skipped.push({ rowNumber, reason: "total line" });
-      continue;
-    }
-    if (!dateText && !sheetCell(cells, c.asset) && !sheetCell(cells, c.amount)) {
-      out.skipped.push({ rowNumber, reason: "no date, asset, or amount" });
-      continue;
-    }
-    const side = c.type >= 0 ? cxSide(typeText) : defaultSide;
-    if (!side) {
-      out.skipped.push({ rowNumber, reason: typeText ? `not a buy or a sale (${typeText.slice(0, 40)})` : "no type" });
-      out.otherRows++;
-      continue;
-    }
-    try {
-      if (!dateText) throw new Error("no date");
-      const asset = sheetCell(cells, c.asset).toUpperCase();
-      if (!asset) throw new Error("no asset");
-      const quantityText2 = sheetCell(cells, c.quantity);
-      let quantity = quantityText2 ? scaledParse(quantityText2, CX_QUANTITY_PLACES, "quantity") : 0n;
-      if (quantity < 0n) quantity = -quantity;
-      const amountText = sheetCell(cells, c.amount);
-      if (!amountText) throw new Error("no cost or proceeds");
-      const feeText = sheetCell(cells, c.fee);
-      const basisText = sheetCell(cells, c.basis);
-      out.trades.push({
-        rowNumber,
-        timestamp: cxTimestamp(dateText),
-        side,
-        asset,
-        quantity,
-        amount: abs2(pmCellToCents(amountText)),
-        fee: feeText ? abs2(pmCellToCents(feeText)) : 0,
-        basis: basisText ? abs2(pmCellToCents(basisText)) : null,
-        account: sheetCell(cells, c.account)
-      });
-    } catch (err) {
-      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
-    }
+// packages/core/src/trucking/costPerMileCheck.ts
+var SCALE = 10000n;
+var abs = (v) => v < 0n ? -v : v;
+function grouped(digits) {
+  let rest = digits;
+  let out = "";
+  while (rest.length > 3) {
+    out = `,${rest.slice(-3)}${out}`;
+    rest = rest.slice(0, -3);
   }
-  return out;
+  return `${rest}${out}`;
 }
-
-// packages/core/src/crypto/lotsCheck.ts
-var text = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-var magnitude = (n) => n < 0n ? -n : n;
-var rowList = (rows) => [...new Set(rows)].sort((a, b) => a - b).join(", ");
-function cxSecondLotPass(input) {
-  const adjust = input.feeHandling === "adjust";
-  const byAsset = /* @__PURE__ */ new Map();
-  for (const t of input.trades) {
-    let lists = byAsset.get(t.asset);
-    if (!lists) {
-      lists = { buys: [], sales: [] };
-      byAsset.set(t.asset, lists);
-    }
-    (t.side === "buy" ? lists.buys : lists.sales).push(t);
-  }
-  const inTime = (a, b) => text(a.timestamp, b.timestamp) || a.rowNumber - b.rowNumber;
-  const sells = [];
-  const pieces = [];
-  const holdings = [];
-  for (const asset of [...byAsset.keys()].sort(text)) {
-    const { buys, sales } = byAsset.get(asset);
-    buys.sort(inTime);
-    sales.sort(inTime);
-    const quantities = [];
-    const costs = [];
-    const lotRows = [];
-    let nextBuy = 0;
-    for (const sale of sales) {
-      while (nextBuy < buys.length && buys[nextBuy].timestamp <= sale.timestamp) {
-        const buy = buys[nextBuy++];
-        quantities.push(buy.quantity);
-        costs.push(BigInt(buy.amount) + (adjust ? BigInt(buy.fee) : 0n));
-        lotRows.push(buy.rowNumber);
-      }
-      let left = sale.quantity;
-      let matched = 0n;
-      let used = 0n;
-      while (left > 0n) {
-        let pick = -1;
-        if (input.method === "fifo") {
-          pick = quantities.findIndex((q) => q > 0n);
-        } else {
-          for (let i = quantities.length - 1; i >= 0; i--) {
-            if (quantities[i] > 0n && (pick < 0 || costs[i] * quantities[pick] >= costs[pick] * quantities[i])) pick = i;
-          }
-        }
-        if (pick < 0) break;
-        const held = quantities[pick];
-        const cost = costs[pick];
-        const take = left < held ? left : held;
-        const n = cost * (held - take);
-        const stays = n / held + (2n * (n % held) > held ? 1n : 0n);
-        quantities[pick] = held - take;
-        costs[pick] = stays;
-        left -= take;
-        matched += take;
-        used += cost - stays;
-        pieces.push({ sellRowNumber: sale.rowNumber, buyRowNumber: lotRows[pick], quantity: take, costBasis: Number(cost - stays) });
-      }
-      sells.push({ sellRowNumber: sale.rowNumber, quantity: matched, costBasis: Number(used) });
-    }
-    for (; nextBuy < buys.length; nextBuy++) {
-      quantities.push(buys[nextBuy].quantity);
-      costs.push(BigInt(buys[nextBuy].amount) + (adjust ? BigInt(buys[nextBuy].fee) : 0n));
-    }
-    holdings.push({ asset, quantity: quantities.reduce((a, q) => a + q, 0n), costBasis: Number(costs.reduce((a, c) => a + c, 0n)) });
-  }
-  sells.sort((a, b) => a.sellRowNumber - b.sellRowNumber);
-  pieces.sort((a, b) => a.sellRowNumber - b.sellRowNumber);
-  return { sells, pieces, holdings };
+function plain(value, places, trim = false) {
+  const text = scaledFormat(value, places, trim);
+  const dot = text.indexOf(".");
+  return dot < 0 ? grouped(text) : `${grouped(text.slice(0, dot))}${text.slice(dot)}`;
 }
-function cxIsRounded(value, n, d) {
-  if (d <= 0n) return false;
-  const gap = magnitude(value * d - n);
-  if (2n * gap !== d) return 2n * gap < d;
-  return magnitude(value * d) > magnitude(n);
-}
-function cxIsRealTimestamp(stamp) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(stamp);
-  if (!m) return false;
-  const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
-  const leap = year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
-  const daysIn = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysIn[month - 1] && hour <= 23 && minute <= 59 && second <= 59;
-}
-function cxVerifyGains(input, result, second) {
+var dollars = (cents) => `${cents < 0n ? "-" : ""}$${plain(abs(cents), 2)}`;
+var perMileText = (k) => `${k < 0n ? "-" : ""}$${plain(abs(k), 3)}`;
+var milesText = (k) => `${k < 0n ? "-" : ""}${plain(abs(k), 3, true)}`;
+function trkVerifyCostPerMile(input, result) {
   const checks = new CheckList();
-  const adjust = input.feeHandling === "adjust";
-  const quantityText2 = (q) => scaledFormat(q, CX_QUANTITY_PLACES, true);
   let notWhole = 0;
-  const cents = (n) => {
+  const B = (n) => {
     if (typeof n === "number" && Number.isSafeInteger(n)) return BigInt(n);
     notWhole++;
     return 0n;
   };
-  const units = (q) => {
-    if (typeof q === "bigint") return q;
-    notWhole++;
-    return 0n;
+  const optional = (n) => n === null || n === void 0 ? null : B(n);
+  const miles = B(input.milesK);
+  const typed = input.lines.map((l) => ({ label: l.label, group: String(l.group), amount: B(l.amount) }));
+  const revenue = optional(input.revenue);
+  let fixed = 0n;
+  let variable = 0n;
+  for (const l of typed) {
+    if (l.group === "fixed") fixed += l.amount;
+    if (l.group === "variable") variable += l.amount;
+  }
+  let all2 = 0n;
+  for (let i = typed.length - 1; i >= 0; i--) all2 += typed[i].amount;
+  const lines = result.lines.map((l) => ({ label: l.label, group: String(l.group), amount: B(l.amount), perMile: B(l.perMileK) }));
+  const shown = {
+    miles: B(result.milesK),
+    fixed: B(result.fixedCents),
+    variable: B(result.variableCents),
+    total: B(result.totalCents),
+    fixedPerMile: B(result.fixedPerMileK),
+    variablePerMile: B(result.variablePerMileK),
+    totalPerMile: B(result.totalPerMileK),
+    revenue: optional(result.revenue),
+    revenuePerMile: optional(result.revenuePerMileK),
+    net: optional(result.netCents),
+    netPerMile: optional(result.netPerMileK)
   };
-  const buys = /* @__PURE__ */ new Map();
-  const sales = /* @__PURE__ */ new Map();
-  const seenRows = /* @__PURE__ */ new Set();
-  const repeatedRows = [];
-  const assets = /* @__PURE__ */ new Set();
-  const accounts = /* @__PURE__ */ new Set();
-  let saleProceeds = 0n;
-  for (const t of input.trades) {
-    if (seenRows.has(t.rowNumber)) repeatedRows.push(t.rowNumber);
-    seenRows.add(t.rowNumber);
-    assets.add(t.asset);
-    accounts.add(t.account);
-    const amount = cents(t.amount);
-    const fee = adjust ? cents(t.fee) : 0n;
-    if (t.side === "buy") {
-      if (!buys.has(t.rowNumber)) buys.set(t.rowNumber, { asset: t.asset, timestamp: t.timestamp, quantity: units(t.quantity), cost: amount + fee });
-    } else {
-      saleProceeds += amount - fee;
-      if (!sales.has(t.rowNumber)) sales.set(t.rowNumber, { asset: t.asset, timestamp: t.timestamp, quantity: units(t.quantity), proceeds: amount - fee });
-    }
-  }
-  const rows = result.rows.map((r) => ({ ...r, q: units(r.quantity), p: cents(r.proceeds), c: cents(r.costBasis), g: cents(r.gain) }));
-  const left = result.remaining.map((l) => ({ ...l, q: units(l.quantity), c: cents(l.costBasis) }));
-  const short = result.shortfalls.map((s) => ({ ...s, q: units(s.quantity), p: cents(s.proceeds) }));
-  const otherSells = second.sells.map((s) => ({ row: s.sellRowNumber, q: units(s.quantity), c: cents(s.costBasis) }));
-  const otherPieces = second.pieces.map((p) => ({ sell: p.sellRowNumber, buy: p.buyRowNumber, q: units(p.quantity), c: cents(p.costBasis) }));
-  const otherHoldings = second.holdings.map((h) => ({ asset: h.asset, q: units(h.quantity), c: cents(h.costBasis) }));
-  checks.that("cx-gain-whole-numbers", "Every amount is a whole number of cents and every quantity a whole number of units", notWhole === 0, `${notWhole} figure(s) are not whole numbers`);
-  const matchedBySale = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const m = matchedBySale.get(r.sellRowNumber) ?? { q: 0n, c: 0n };
-    matchedBySale.set(r.sellRowNumber, { q: m.q + r.q, c: m.c + r.c });
-  }
-  const engineSales = [];
-  const otherBySale = /* @__PURE__ */ new Map();
-  for (const s of otherSells) {
-    if (otherBySale.has(s.row) || !sales.has(s.row)) engineSales.push(s.row);
-    otherBySale.set(s.row, { q: s.q, c: s.c });
-  }
-  for (const row of /* @__PURE__ */ new Set([...sales.keys(), ...matchedBySale.keys()])) {
-    const mine = matchedBySale.get(row) ?? { q: 0n, c: 0n };
-    const theirs = otherBySale.get(row) ?? { q: 0n, c: 0n };
-    if (mine.q !== theirs.q || mine.c !== theirs.c) engineSales.push(row);
-  }
-  const pairs = /* @__PURE__ */ new Map();
-  const pairOf = (sell, buy) => {
-    const key = `${sell}:${buy}`;
-    let pair = pairs.get(key);
-    if (!pair) {
-      pair = { sell, q: 0n, c: 0n, other: { q: 0n, c: 0n } };
-      pairs.set(key, pair);
-    }
-    return pair;
-  };
-  for (const r of rows) {
-    const pair = pairOf(r.sellRowNumber, r.buyRowNumber);
-    pair.q += r.q;
-    pair.c += r.c;
-  }
-  for (const p of otherPieces) {
-    const pair = pairOf(p.sell, p.buy);
-    pair.other.q += p.q;
-    pair.other.c += p.c;
-  }
-  for (const pair of pairs.values()) if (pair.q !== pair.other.q || pair.c !== pair.other.c) engineSales.push(pair.sell);
-  const leftByAsset = /* @__PURE__ */ new Map();
-  for (const l of left) {
-    const m = leftByAsset.get(l.asset) ?? { q: 0n, c: 0n };
-    leftByAsset.set(l.asset, { q: m.q + l.q, c: m.c + l.c });
-  }
-  const engineAssets = [];
-  const otherAssets = /* @__PURE__ */ new Set();
-  for (const h of otherHoldings) {
-    const mine = leftByAsset.get(h.asset) ?? { q: 0n, c: 0n };
-    if (otherAssets.has(h.asset) || mine.q !== h.q || mine.c !== h.c) engineAssets.push(h.asset);
-    otherAssets.add(h.asset);
-  }
-  for (const asset of /* @__PURE__ */ new Set([...assets, ...leftByAsset.keys()])) if (!otherAssets.has(asset)) engineAssets.push(asset);
+  const rounded = (figure, cents) => trkIsRounded(figure, cents * SCALE, miles, 1n);
+  checks.that("trk-cpm-whole-numbers", "Every figure typed and every figure on the result is a whole number in its unit", notWhole === 0, `${notWhole} figure(s) are not whole numbers`);
+  const sameMiles = shown.miles === miles;
+  const samePeriod = result.period === input.period;
   checks.that(
-    "cx-gain-engines",
-    "A second lot engine, written a different way, agrees on the lots, quantity, and cost basis of every sale and on what is left of every asset",
-    engineSales.length === 0 && engineAssets.length === 0,
-    [engineSales.length ? `sale row(s) ${rowList(engineSales)}` : "", engineAssets.length ? `asset(s) ${[...new Set(engineAssets)].sort(text).join(", ")}` : ""].filter(Boolean).join("; ")
+    "trk-cpm-typed",
+    "The period and the miles on the result are the ones typed",
+    sameMiles && samePeriod,
+    [sameMiles ? "" : `${milesText(miles)} miles typed, ${milesText(shown.miles)} on the result`, samePeriod ? "" : "the period on the result is not the one typed"].filter(Boolean).join("; ")
   );
-  const strayRows = rows.filter((r) => {
-    const sale = sales.get(r.sellRowNumber);
-    const buy = buys.get(r.buyRowNumber);
-    return !sale || !buy || sale.asset !== r.asset || buy.asset !== r.asset || r.acquired !== buy.timestamp || r.disposed !== sale.timestamp || r.q <= 0n;
-  });
-  const strayShort = short.filter((s) => {
-    const sale = sales.get(s.sellRowNumber);
-    return !sale || sale.asset !== s.asset || s.disposed !== sale.timestamp || s.q <= 0n;
-  });
-  const lotRows = /* @__PURE__ */ new Set();
-  const strayLots = left.filter((l) => {
-    const buy = buys.get(l.buyRowNumber);
-    const repeated = lotRows.has(l.buyRowNumber);
-    lotRows.add(l.buyRowNumber);
-    return repeated || !buy || buy.asset !== l.asset || l.acquired !== buy.timestamp || l.q <= 0n;
-  });
+  const key = (l) => JSON.stringify([l.label, l.group, l.amount.toString()]);
+  const describe = (l) => `${l.label} (${l.group}, ${dollars(l.amount)})`;
+  const waiting = /* @__PURE__ */ new Map();
+  for (const l of typed) waiting.set(key(l), (waiting.get(key(l)) ?? 0) + 1);
+  const notTyped = [];
+  for (const l of lines) {
+    const left = waiting.get(key(l)) ?? 0;
+    if (left > 0) waiting.set(key(l), left - 1);
+    else notTyped.push(describe(l));
+  }
+  const missing = [];
+  for (const l of typed) {
+    const left = waiting.get(key(l)) ?? 0;
+    if (left > 0) {
+      missing.push(describe(l));
+      waiting.set(key(l), left - 1);
+    }
+  }
   checks.that(
-    "cx-gain-rows-trades",
-    "Every worksheet row, lot still held, and unmatched quantity belongs to a real buy or sale of its own asset and carries that trade’s date and time",
-    strayRows.length === 0 && strayShort.length === 0 && strayLots.length === 0,
-    [strayRows.length + strayShort.length ? `sale row(s) ${rowList([...strayRows, ...strayShort].map((r) => r.sellRowNumber))}` : "", strayLots.length ? `buy row(s) ${rowList(strayLots.map((l) => l.buyRowNumber))}` : ""].filter(Boolean).join("; ")
+    "trk-cpm-lines",
+    "Every cost typed is on the result exactly once, with the amount typed and marked fixed or variable as typed",
+    missing.length === 0 && notTyped.length === 0,
+    [missing.length ? `typed but not on the result: ${missing.join("; ")}` : "", notTyped.length ? `on the result but not typed: ${notTyped.join("; ")}` : ""].filter(Boolean).join(". ")
   );
-  const badQuantity = [.../* @__PURE__ */ new Set([...assets, ...rows.map((r) => r.asset), ...left.map((l) => l.asset), ...short.map((s) => s.asset)])].filter((asset) => {
-    const of = (list, pick) => [...list].filter((x) => x.asset === asset).reduce((a, x) => a + pick(x), 0n);
-    const bought = of(buys.values(), (b) => b.quantity);
-    const sold = of(sales.values(), (s) => s.quantity);
-    const matched = of(rows, (r) => r.q);
-    return bought - matched !== of(left, (l) => l.q) || sold !== matched + of(short, (s) => s.q);
-  });
-  checks.that("cx-gain-quantity", "Quantity is conserved for every asset: bought minus sold equals what is left", badQuantity.length === 0, badQuantity.sort(text).join(", "));
-  const fromLot = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const m = fromLot.get(r.buyRowNumber) ?? { q: 0n, c: 0n };
-    fromLot.set(r.buyRowNumber, { q: m.q + r.q, c: m.c + r.c });
-  }
-  const leftInLot = /* @__PURE__ */ new Map();
-  for (const l of left) {
-    const m = leftInLot.get(l.buyRowNumber) ?? { q: 0n, c: 0n };
-    leftInLot.set(l.buyRowNumber, { q: m.q + l.q, c: m.c + l.c });
-  }
-  const badLots = [...buys].filter(([row, buy]) => {
-    const used = fromLot.get(row) ?? { q: 0n, c: 0n };
-    const kept = leftInLot.get(row) ?? { q: 0n, c: 0n };
-    return used.q + kept.q !== buy.quantity || used.c + kept.c !== buy.cost;
-  });
-  checks.that("cx-gain-lots", "Every lot is conserved: what was sold from it plus what is left equals what was bought, in quantity and in cost", badLots.length === 0, `buy row(s) ${rowList(badLots.map(([row]) => row))}`);
-  const badBasis = [.../* @__PURE__ */ new Set([...assets, ...rows.map((r) => r.asset), ...left.map((l) => l.asset)])].filter((asset) => {
-    const cost = [...buys.values()].filter((b) => b.asset === asset).reduce((a, b) => a + b.cost, 0n);
-    const used = rows.filter((r) => r.asset === asset).reduce((a, r) => a + r.c, 0n);
-    const kept = left.filter((l) => l.asset === asset).reduce((a, l) => a + l.c, 0n);
-    return cost !== used + kept;
-  });
-  checks.that("cx-gain-basis", "Cost basis used plus basis left equals total cost, for every asset", badBasis.length === 0, badBasis.sort(text).join(", "));
-  const lotState = /* @__PURE__ */ new Map();
-  const badCost = [];
-  for (const r of rows) {
-    const buy = buys.get(r.buyRowNumber);
-    if (!buy) continue;
-    const lot = lotState.get(r.buyRowNumber) ?? { q: buy.quantity, c: buy.cost };
-    const fits = r.q > 0n && r.q <= lot.q;
-    const right = fits && (r.q === lot.q ? r.c === lot.c : cxIsRounded(r.c, lot.c * r.q, lot.q));
-    if (!right) badCost.push(r.sellRowNumber);
-    lotState.set(r.buyRowNumber, { q: lot.q - r.q, c: lot.c - r.c });
-  }
-  checks.that("cx-gain-row-cost", "Each row’s cost basis is its lot’s cost times the quantity taken divided by the lot’s quantity, rounded to the cent, and a lot taken whole gives all its cost", badCost.length === 0, `sale row(s) ${rowList(badCost)}`);
-  const shownProceeds = rows.reduce((a, r) => a + r.p, 0n) + short.reduce((a, s) => a + s.p, 0n);
-  checks.cents("cx-gain-proceeds", "Proceeds on the worksheet plus proceeds of any unmatched quantity equal total sale proceeds", Number(saleProceeds), Number(shownProceeds));
-  const running = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const sale = sales.get(r.sellRowNumber);
-    if (!sale) continue;
-    const so = running.get(r.sellRowNumber) ?? { q: 0n, p: 0n, bad: false };
-    const q = so.q + r.q;
-    const p = so.p + r.p;
-    running.set(r.sellRowNumber, { q, p, bad: so.bad || q > sale.quantity || !cxIsRounded(p, sale.proceeds * q, sale.quantity) });
-  }
-  const shortBySale = /* @__PURE__ */ new Map();
-  for (const s of short) {
-    const m = shortBySale.get(s.sellRowNumber) ?? { q: 0n, p: 0n };
-    shortBySale.set(s.sellRowNumber, { q: m.q + s.q, p: m.p + s.p });
-  }
-  const badProceeds = [...sales].filter(([row, sale]) => {
-    const so = running.get(row) ?? { q: 0n, p: 0n, bad: false };
-    const rest = shortBySale.get(row) ?? { q: 0n, p: 0n };
-    return so.bad || so.q + rest.q !== sale.quantity || so.p + rest.p !== sale.proceeds;
-  });
-  checks.that("cx-gain-row-proceeds", "Each sale’s own proceeds are split over its rows by quantity, to the cent, and any unmatched quantity carries the rest", badProceeds.length === 0, `sale row(s) ${rowList(badProceeds.map(([row]) => row))}`);
-  const badGain = rows.filter((r) => r.g !== r.p - r.c).map((r) => r.sellRowNumber);
-  checks.that("cx-gain-sum", "Gain or loss is proceeds minus cost basis on every row", badGain.length === 0, `sale row(s) ${rowList(badGain)}`);
-  const badDates = rows.filter((r) => !cxIsRealTimestamp(r.acquired) || !cxIsRealTimestamp(r.disposed) || r.acquired > r.disposed).map((r) => r.sellRowNumber);
-  checks.that("cx-gain-dates", "Acquired and disposed are real calendar dates and times, and every lot was acquired on or before the time it was sold", badDates.length === 0, `sale row(s) ${rowList(badDates)}`);
-  checks.that("cx-gain-holdings", "No sale is larger than the holdings before it", short.length === 0, short.map((s) => `row ${s.sellRowNumber}: ${quantityText2(s.q)} ${s.asset} more than was held`).join("; "));
-  checks.that("cx-gain-rows-once", "Every trade row was read once", repeatedRows.length === 0, `row(s) ${rowList(repeatedRows)}`);
-  const named = [...accounts].sort(text).map((a) => a || "(no account)");
-  checks.that("cx-gain-accounts", "All trades come from one account or wallet", accounts.size <= 1, `trades come from ${accounts.size} accounts or wallets (${named.slice(0, 6).join(", ")}${named.length > 6 ? ", …" : ""}); lots are pooled per asset across all of them`, "warning");
-  return checks.all;
-}
-
-// packages/core/src/crypto/lots.ts
-function cxRoundDiv(n, d) {
-  if (d <= 0n) throw new Error("Division by zero or a negative number.");
-  const abs2 = n < 0n ? -n : n;
-  const q = abs2 / d + (2n * (abs2 % d) >= d ? 1n : 0n);
-  return n < 0n ? -q : q;
-}
-function cxBuyCost(trade, feeHandling) {
-  return feeHandling === "adjust" ? trade.amount + trade.fee : trade.amount;
-}
-function cxSellProceeds(trade, feeHandling) {
-  return feeHandling === "adjust" ? trade.amount - trade.fee : trade.amount;
-}
-function cxOrderTrades(trades) {
-  for (const t of trades) {
-    if (typeof t.quantity !== "bigint" || t.quantity <= 0n) throw new Error(`Row ${t.rowNumber}: the quantity must be more than zero.`);
-    if (!Number.isSafeInteger(t.amount) || t.amount < 0) throw new Error(`Row ${t.rowNumber}: the cost or proceeds must be a whole number of cents, zero or more.`);
-    if (!Number.isSafeInteger(t.fee) || t.fee < 0) throw new Error(`Row ${t.rowNumber}: the fee must be a whole number of cents, zero or more.`);
-    if (t.asset === "") throw new Error(`Row ${t.rowNumber}: no asset.`);
-  }
-  const rank = (t) => t.side === "buy" ? 0 : 1;
-  return [...trades].sort((a, b) => a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : rank(a) - rank(b) || a.rowNumber - b.rowNumber);
-}
-function cxMatchLots(input) {
-  const rows = [];
-  const shortfalls = [];
-  const lots = [];
-  for (const trade of cxOrderTrades(input.trades)) {
-    if (trade.side === "buy") {
-      lots.push({ buyRowNumber: trade.rowNumber, asset: trade.asset, acquired: trade.timestamp, quantity: trade.quantity, costBasis: cxBuyCost(trade, input.feeHandling) });
-      continue;
-    }
-    const proceeds = BigInt(cxSellProceeds(trade, input.feeHandling));
-    let left = trade.quantity;
-    let matched = 0n;
-    let given = 0n;
-    while (left > 0n) {
-      let lot = null;
-      for (const candidate of lots) {
-        if (candidate.asset !== trade.asset || candidate.quantity <= 0n) continue;
-        if (lot === null) {
-          lot = candidate;
-          if (input.method === "fifo") break;
-        } else if (BigInt(candidate.costBasis) * lot.quantity > BigInt(lot.costBasis) * candidate.quantity) {
-          lot = candidate;
-        }
-      }
-      if (lot === null) break;
-      const take = left < lot.quantity ? left : lot.quantity;
-      const cost = take === lot.quantity ? lot.costBasis : Number(cxRoundDiv(BigInt(lot.costBasis) * take, lot.quantity));
-      lot.quantity -= take;
-      lot.costBasis -= cost;
-      matched += take;
-      left -= take;
-      const upTo = cxRoundDiv(proceeds * matched, trade.quantity);
-      const piece = Number(upTo - given);
-      given = upTo;
-      rows.push({
-        sellRowNumber: trade.rowNumber,
-        buyRowNumber: lot.buyRowNumber,
-        asset: trade.asset,
-        acquired: lot.acquired,
-        disposed: trade.timestamp,
-        quantity: take,
-        proceeds: piece,
-        costBasis: cost,
-        gain: piece - cost
-      });
-    }
-    if (left > 0n) {
-      shortfalls.push({ sellRowNumber: trade.rowNumber, asset: trade.asset, disposed: trade.timestamp, quantity: left, proceeds: Number(proceeds - given) });
-    }
-  }
-  return { method: input.method, rows, remaining: lots.filter((lot) => lot.quantity > 0n), shortfalls };
-}
-function cxCapitalGainsWorksheet(input) {
-  cxOrderTrades(input.trades);
-  const result = cxMatchLots(input);
-  const checks = cxVerifyGains(input, result, cxSecondLotPass(input));
-  const totalProceeds = sum(result.rows.map((r) => r.proceeds));
-  const totalCostBasis = sum(result.rows.map((r) => r.costBasis));
-  return { ...result, totalProceeds, totalCostBasis, totalGain: totalProceeds - totalCostBasis, checks };
-}
-function cxGainsTables(r) {
-  const q = (n) => scaledFormat(n, CX_QUANTITY_PLACES, true);
-  const day = (timestamp) => timestamp.slice(0, 10);
-  return {
-    rows: [
-      ["Asset", "Quantity", "Date acquired", "Date disposed", "Proceeds", "Cost basis", "Gain or loss", "Sale row", "Buy row"],
-      ...r.rows.map((x) => [x.asset, q(x.quantity), day(x.acquired), day(x.disposed), toDecimal(x.proceeds), toDecimal(x.costBasis), toDecimal(x.gain), x.sellRowNumber, x.buyRowNumber]),
-      ["Total", "", "", "", toDecimal(r.totalProceeds), toDecimal(r.totalCostBasis), toDecimal(r.totalGain), "", ""]
-    ],
-    remaining: [["Asset", "Quantity", "Date acquired", "Cost basis", "Buy row"], ...r.remaining.map((l) => [l.asset, q(l.quantity), day(l.acquired), toDecimal(l.costBasis), l.buyRowNumber])],
-    shortfalls: [["Sale row", "Asset", "Date disposed", "Quantity with no lot", "Proceeds of that quantity"], ...r.shortfalls.map((s) => [s.sellRowNumber, s.asset, day(s.disposed), q(s.quantity), toDecimal(s.proceeds)])]
-  };
-}
-
-// packages/core/src/crypto/averageCost.ts
-var CX_PRICE_PLACES = 8;
-var CENT_UNITS = 10n ** 14n;
-function validate(input) {
-  if (input.buys.length === 0) throw new Error("Add at least one buy.");
-  for (const b of input.buys) {
-    if (typeof b.quantity !== "bigint" || b.quantity <= 0n) throw new Error(`Line ${b.line}: the quantity must be more than zero.`);
-    if (!Number.isSafeInteger(b.amount) || b.amount < 0) throw new Error(`Line ${b.line}: the cost must be a whole number of cents, zero or more.`);
-    if (!Number.isSafeInteger(b.fee) || b.fee < 0) throw new Error(`Line ${b.line}: the fee must be a whole number of cents, zero or more.`);
-  }
-  if (input.price !== null && input.price !== void 0 && (typeof input.price !== "bigint" || input.price < 0n)) throw new Error("The price to compare with must be zero or more.");
-}
-var unitCost = (cost, quantity) => cxRoundDiv(BigInt(cost) * CENT_UNITS, quantity);
-function cxAverageCost(input) {
-  validate(input);
-  const lines = input.buys.map((b) => {
-    const cost = input.feeHandling === "adjust" ? b.amount + b.fee : b.amount;
-    return { line: b.line, quantity: b.quantity, cost, unitCost: unitCost(cost, b.quantity) };
-  });
-  let totalQuantity = 0n;
-  let totalAmount = 0;
-  let totalFees = 0;
-  let totalCost = 0;
-  input.buys.forEach((b, i) => {
-    totalQuantity += b.quantity;
-    totalAmount += b.amount;
-    totalFees += b.fee;
-    totalCost += lines[i].cost;
-  });
-  if (!Number.isSafeInteger(totalAmount + totalFees)) throw new Error("The total cost is too large to work with.");
-  const price = input.price ?? null;
-  const value = price === null ? null : Number(cxRoundDiv(totalQuantity * price, CENT_UNITS));
-  if (value !== null && !Number.isSafeInteger(value)) throw new Error("The value at that price is too large to work with.");
-  const result = { feeHandling: input.feeHandling, lines, totalQuantity, totalAmount, totalFees, totalCost, average: unitCost(totalCost, totalQuantity), price, value, difference: value === null ? null : value - totalCost };
-  return { ...result, checks: cxVerifyAverageCost(input, result) };
-}
-var abs = (n) => n < 0n ? -n : n;
-function cxVerifyAverageCost(input, r) {
-  const checks = new CheckList();
-  const adjust = input.feeHandling === "adjust";
-  const whole = 10n ** BigInt(CX_QUANTITY_PLACES);
-  let units = 0n;
-  let fraction = 0n;
-  let amounts = 0n;
-  let fees = 0n;
-  for (const b of input.buys) {
-    units += b.quantity / whole;
-    fraction += b.quantity % whole;
-    amounts += BigInt(b.amount);
-    fees += BigInt(b.fee);
-  }
-  const quantity = units * whole + fraction;
-  const cost = adjust ? amounts + fees : amounts;
-  const same = r.lines.length === input.buys.length && input.buys.every((b, i) => {
-    const l = r.lines[i];
-    return l.line === b.line && l.quantity === b.quantity && BigInt(l.cost) === BigInt(b.amount) + (adjust ? BigInt(b.fee) : 0n);
-  });
-  checks.that("ac-lines", adjust ? "Every buy is in the result once, with its quantity, and its cost is the amount paid plus the fee" : "Every buy is in the result once, with its quantity, and its cost is the amount paid with the fee left out", same);
-  checks.equal("ac-quantity", "Total quantity equals the quantities added a second way", scaledFormat(quantity, CX_QUANTITY_PLACES, true), scaledFormat(r.totalQuantity, CX_QUANTITY_PLACES, true));
-  checks.cents("ac-amount", "Total paid before fees equals the amounts added a second way", Number(amounts), r.totalAmount);
-  checks.cents("ac-fees", "Total fees equal the fees added a second way", Number(fees), r.totalFees);
-  checks.cents("ac-cost", adjust ? "Total cost equals total paid before fees plus total fees" : "Total cost equals total paid before fees, with fees left out", Number(cost), r.totalCost);
-  const back = (perUnit, q, c) => q > 0n && 2n * abs(perUnit * q - c * CENT_UNITS) <= q;
-  const offLines = r.lines.filter((l) => !back(l.unitCost, l.quantity, BigInt(l.cost))).map((l) => l.line);
-  checks.that("ac-line-unit", "Each buy's cost per unit, multiplied by its quantity, gives its cost back", offLines.length === 0, `Not so on line(s) ${offLines.join(", ")}`);
-  checks.that("ac-average", "The average cost per unit, multiplied by the total quantity, gives the total cost back", back(r.average, quantity, cost), `${cxFormatPrice(r.average)} × ${scaledFormat(quantity, CX_QUANTITY_PLACES, true)} is not ${toDecimal(Number(cost))}`);
-  const between = input.buys.length > 0 && input.buys.some((b) => (BigInt(b.amount) + (adjust ? BigInt(b.fee) : 0n)) * quantity <= cost * b.quantity) && input.buys.some((b) => (BigInt(b.amount) + (adjust ? BigInt(b.fee) : 0n)) * quantity >= cost * b.quantity);
-  const low = r.lines.reduce((m, l) => l.unitCost < m ? l.unitCost : m, r.lines[0]?.unitCost ?? 0n);
-  const high = r.lines.reduce((m, l) => l.unitCost > m ? l.unitCost : m, r.lines[0]?.unitCost ?? 0n);
-  checks.that("ac-range", "The average cost per unit lies between the lowest and the highest cost per unit among the buys", between && r.average >= low && r.average <= high);
-  const price = input.price ?? null;
-  if (price !== null) {
-    const ok = r.value !== null && r.price === price && 2n * abs(BigInt(r.value) * CENT_UNITS - quantity * price) <= CENT_UNITS;
-    checks.that("ac-value", "The value at the price typed is the total quantity times that price, to the cent", ok);
-    checks.cents("ac-difference", "The difference is the value at the price typed minus the total cost", (r.value ?? 0) - Number(cost), r.difference ?? Number.NaN);
+  const sumProblems = [
+    shown.fixed === fixed ? "" : `the fixed lines typed add up to ${dollars(fixed)}, the result shows ${dollars(shown.fixed)}`,
+    shown.variable === variable ? "" : `the variable lines typed add up to ${dollars(variable)}, the result shows ${dollars(shown.variable)}`,
+    shown.total === all2 ? "" : `every line typed adds up to ${dollars(all2)}, the result shows a total cost of ${dollars(shown.total)}`,
+    fixed + variable === all2 ? "" : "a line typed is marked neither fixed nor variable",
+    shown.fixed + shown.variable === shown.total ? "" : `the two subtotals shown add up to ${dollars(shown.fixed + shown.variable)}, the total cost shown is ${dollars(shown.total)}`
+  ].filter(Boolean);
+  checks.that(
+    "trk-cpm-subtotals",
+    "Fixed costs add up to the fixed subtotal, variable costs to the variable subtotal, and the two subtotals to total cost, with the dollars added a second time in a separate pass",
+    sumProblems.length === 0,
+    sumProblems.join("; ")
+  );
+  const badLines = lines.filter((l) => !rounded(l.perMile, l.amount)).map((l) => `${l.label} (${perMileText(l.perMile)} shown for ${dollars(l.amount)})`);
+  checks.that("trk-cpm-line-per-mile", "The cost per mile of each line is its own amount divided by the miles typed, rounded to a tenth of a cent", badLines.length === 0, `over ${milesText(miles)} miles: ${badLines.join("; ")}`);
+  const groups = [
+    ["fixed", shown.fixedPerMile, fixed],
+    ["variable", shown.variablePerMile, variable],
+    ["total", shown.totalPerMile, all2]
+  ];
+  const badGroups = groups.filter(([, figure, cents]) => !rounded(figure, cents)).map(([name, figure, cents]) => `${name} (${perMileText(figure)} shown for ${dollars(cents)})`);
+  checks.that(
+    "trk-cpm-group-per-mile",
+    "Fixed, variable, and total cost per mile are each their own dollars divided by the miles typed, rounded to a tenth of a cent; none is made by adding up rounded lines",
+    badGroups.length === 0,
+    `over ${milesText(miles)} miles: ${badGroups.join("; ")}`
+  );
+  const lineSum = lines.reduce((n, l) => n + l.perMile, 0n);
+  const count = BigInt(typed.length);
+  const gap = lineSum * miles - all2 * SCALE;
+  const allowed = `$${plain(count * 5n, 4)}`;
+  checks.that(
+    "trk-cpm-line-sum",
+    `Each line is rounded on its own, so the lines added up (${perMileText(lineSum)} per mile) need not equal total cost divided by miles (${perMileText(shown.totalPerMile)} when rounded). They are within half of a tenth of a cent per line (${allowed} for ${typed.length} ${typed.length === 1 ? "line" : "lines"}) of it before rounding`,
+    miles > 0n && 2n * abs(gap) <= count * miles,
+    "the lines added up are further from total cost divided by miles than rounding can explain"
+  );
+  if (revenue === null) {
+    checks.that("trk-cpm-no-revenue", "No revenue was typed, so no revenue per mile and nothing left after costs is shown", shown.revenue === null && shown.revenuePerMile === null && shown.net === null && shown.netPerMile === null);
   } else {
-    checks.that("ac-no-price", "No price was typed, so no value is shown", r.value === null && r.difference === null && r.price === null);
-  }
-  return checks.all;
-}
-function cxFormatPrice(value) {
-  const text2 = scaledFormat(abs(value), CX_PRICE_PLACES);
-  const [whole, decimals] = text2.split(".");
-  const trimmed = decimals.replace(/0+$/, "").padEnd(2, "0");
-  return `${value < 0n ? "-" : ""}$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${trimmed}`;
-}
-function cxAverageCostTables(r) {
-  const q = (n) => scaledFormat(n, CX_QUANTITY_PLACES, true);
-  const p = (n) => scaledFormat(n, CX_PRICE_PLACES);
-  return {
-    lines: [
-      ["Line", "Quantity", "Cost", "Cost per unit"],
-      ...r.lines.map((l) => [l.line, q(l.quantity), toDecimal(l.cost), p(l.unitCost)]),
-      ["Total", q(r.totalQuantity), toDecimal(r.totalCost), p(r.average)]
-    ],
-    summary: [
-      ["Item", "Value"],
-      ["Fees", r.feeHandling === "adjust" ? "Added to cost" : "Left out"],
-      ["Total quantity", q(r.totalQuantity)],
-      ["Total paid before fees", toDecimal(r.totalAmount)],
-      ["Total fees", toDecimal(r.totalFees)],
-      ["Total cost", toDecimal(r.totalCost)],
-      ["Average cost per unit", p(r.average)],
-      ...r.price !== null && r.value !== null && r.difference !== null ? [["Price compared with", p(r.price)], ["Value at that price", toDecimal(r.value)], ["Value minus total cost", toDecimal(r.difference)]] : []
-    ]
-  };
-}
-
-// packages/core/src/crypto/holdingPeriod.ts
-var CX_HELD_ROLES = ["asset", "quantity", "acquired", "disposed", "proceeds", "basis", "gain"];
-var CX_HELD_LABELS = {
-  asset: "Asset",
-  quantity: "Quantity",
-  acquired: "Date acquired",
-  disposed: "Date disposed",
-  proceeds: "Proceeds",
-  basis: "Cost basis",
-  gain: "Gain or loss listed in the file"
-};
-var SYNONYMS2 = {
-  asset: ["asset", "currency", "coin", "symbol", "ticker", "token", "description", "asset name"],
-  quantity: ["quantity", "qty", "units", "amount", "size", "quantity sold"],
-  acquired: ["date acquired", "acquired", "acquisition date", "date bought", "buy date", "purchase date", "date purchased", "open date", "received date"],
-  disposed: ["date disposed", "disposed", "date sold", "sale date", "sell date", "disposal date", "date of sale", "close date", "sold date"],
-  proceeds: ["proceeds", "gross proceeds", "sale proceeds", "proceeds usd", "amount received"],
-  basis: ["cost basis", "basis", "cost basis usd", "cost"],
-  gain: ["gain or loss", "gain loss", "gains losses", "realized gain", "realized gain loss", "gain", "profit", "profit loss"]
-};
-function cxGuessHeldColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, CX_HELD_ROLES, SYNONYMS2, atHeaderRow);
-}
-function cxExtractHeldRows(rows, mapping) {
-  const c = mapping.columns;
-  for (const role of ["acquired", "disposed", "proceeds", "basis"]) if (c[role] < 0) throw new Error(`Choose the column that holds: ${CX_HELD_LABELS[role]}.`);
-  const out = { rows: [], problems: [], skipped: [], fileTotal: null };
-  const optional = (text2) => {
-    if (!text2) return null;
-    try {
-      return pmCellToCents(text2);
-    } catch {
-      return null;
-    }
-  };
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const acquiredText = sheetCell(cells, c.acquired);
-    const disposedText = sheetCell(cells, c.disposed);
-    const proceedsText = sheetCell(cells, c.proceeds);
-    const basisText = sheetCell(cells, c.basis);
-    const gainText = sheetCell(cells, c.gain);
-    if (!acquiredText && !disposedText) {
-      if (cells.some(sheetIsTotalWord)) {
-        out.fileTotal ??= { rowNumber, proceeds: optional(proceedsText), costBasis: optional(basisText), gain: optional(gainText) };
-        out.skipped.push({ rowNumber, reason: "total line" });
-        continue;
-      }
-      if (!proceedsText && !basisText) {
-        out.skipped.push({ rowNumber, reason: "no dates and no amounts" });
-        continue;
-      }
-    }
-    try {
-      if (!acquiredText) throw new Error("no date acquired");
-      if (!disposedText) throw new Error("no date disposed");
-      if (!proceedsText) throw new Error("no proceeds");
-      if (!basisText) throw new Error("no cost basis");
-      out.rows.push({
-        rowNumber,
-        asset: sheetCell(cells, c.asset).toUpperCase(),
-        quantity: sheetCell(cells, c.quantity),
-        acquired: pmCellToIsoDate(acquiredText),
-        disposed: pmCellToIsoDate(disposedText),
-        proceeds: pmCellToCents(proceedsText),
-        costBasis: pmCellToCents(basisText),
-        listedGain: gainText ? pmCellToCents(gainText) : null
-      });
-    } catch (err) {
-      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
-    }
-  }
-  return out;
-}
-var CX_HELD_NAMES = {
-  "year-or-less": "One year or less",
-  "over-a-year": "More than one year"
-};
-function fields(date) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!m) throw new Error(`Not a date written as YYYY-MM-DD: "${date}".`);
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-var isLeap = (year) => year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
-var monthLength = (year, month) => month === 2 ? isLeap(year) ? 29 : 28 : [4, 6, 9, 11].includes(month) ? 30 : 31;
-var write = (y, m, d) => `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-function cxOverAYearFrom(acquired) {
-  let [y, m, d] = fields(acquired);
-  if (d < monthLength(y, m)) d += 1;
-  else if (m < 12) [m, d] = [m + 1, 1];
-  else [y, m, d] = [y + 1, 1, 1];
-  y += 1;
-  if (m === 2 && d === 29 && !isLeap(y)) [m, d] = [3, 1];
-  return write(y, m, d);
-}
-function cxDayNumber(date) {
-  const [year, month, day] = fields(date);
-  const y = month <= 2 ? year - 1 : year;
-  const era = Math.floor(y / 400);
-  const yearOfEra = y - era * 400;
-  const dayOfYear = Math.floor((153 * (month > 2 ? month - 3 : month + 9) + 2) / 5) + day - 1;
-  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
-  return era * 146097 + dayOfEra - 719468;
-}
-function cxOverAYearByDays(acquired, disposed) {
-  const [y, m, d] = fields(acquired);
-  const anniversary = m === 2 && d === monthLength(y, 2) ? write(y + 1, 2, monthLength(y + 1, 2)) : write(y + 1, m, d);
-  return cxDayNumber(disposed) - cxDayNumber(acquired) > cxDayNumber(anniversary) - cxDayNumber(acquired);
-}
-function listRows(rows) {
-  return `row(s) ${rows.slice(0, 20).join(", ")}${rows.length > 20 ? ` and ${rows.length - 20} more` : ""}`;
-}
-function cxHoldingPeriodSplit(rows, fileTotal = null) {
-  for (const r of rows) {
-    if (!Number.isSafeInteger(r.proceeds) || !Number.isSafeInteger(r.costBasis)) throw new Error(`Row ${r.rowNumber}: proceeds and cost basis must be whole numbers of cents.`);
-    if (r.listedGain !== null && !Number.isSafeInteger(r.listedGain)) throw new Error(`Row ${r.rowNumber}: the gain or loss must be a whole number of cents.`);
-    fields(r.acquired);
-    fields(r.disposed);
-  }
-  const lines = rows.map((r) => ({
-    ...r,
-    daysHeld: cxDayNumber(r.disposed) - cxDayNumber(r.acquired),
-    held: r.disposed >= cxOverAYearFrom(r.acquired) ? "over-a-year" : "year-or-less",
-    gain: r.proceeds - r.costBasis
-  }));
-  const group = (held) => {
-    const mine = lines.filter((l) => l.held === held);
-    return { held, count: mine.length, proceeds: sum(mine.map((l) => l.proceeds)), costBasis: sum(mine.map((l) => l.costBasis)), gain: sum(mine.map((l) => l.gain)) };
-  };
-  const groups = [group("year-or-less"), group("over-a-year")];
-  const totalProceeds = groups[0].proceeds + groups[1].proceeds;
-  const totalCostBasis = groups[0].costBasis + groups[1].costBasis;
-  const totalGain = groups[0].gain + groups[1].gain;
-  const result = { lines, groups, totalProceeds, totalCostBasis, totalGain };
-  return { ...result, checks: cxVerifyHoldingPeriod(rows, fileTotal, result) };
-}
-function cxVerifyHoldingPeriod(rows, fileTotal, r) {
-  const checks = new CheckList();
-  const same = r.lines.length === rows.length && rows.every((row, i) => {
-    const l = r.lines[i];
-    return l.rowNumber === row.rowNumber && l.acquired === row.acquired && l.disposed === row.disposed && l.proceeds === row.proceeds && l.costBasis === row.costBasis;
-  });
-  checks.that("hp-rows", "The result has every row of the file once, with the dates and amounts read from it", same);
-  const backwards = rows.filter((x) => x.disposed < x.acquired).map((x) => x.rowNumber);
-  checks.that("hp-dates", "Every row was acquired on or before the date it was disposed", backwards.length === 0, `Disposed before acquired: ${listRows(backwards)}`);
-  const disagree = r.lines.filter((l) => l.held === "over-a-year" !== cxOverAYearByDays(l.acquired, l.disposed)).map((l) => l.rowNumber);
-  checks.that("hp-two-ways", "The one-year line worked out from calendar dates and from day counts puts every row in the same group", disagree.length === 0, `The two ways differ on ${listRows(disagree)}`);
-  const badGain = r.lines.filter((l) => l.gain !== l.proceeds - l.costBasis).map((l) => l.rowNumber);
-  checks.that("hp-row-gain", "Gain or loss is proceeds minus cost basis on every row", badGain.length === 0, `Not so on ${listRows(badGain)}`);
-  checks.equal("hp-once", "Every row is in exactly one group: the two row counts add up to the number of rows", rows.length, r.groups[0].count + r.groups[1].count);
-  let allProceeds = 0n;
-  let allBasis = 0n;
-  for (const g of r.groups) {
-    const over = g.held === "over-a-year";
-    let count = 0;
-    let proceeds = 0n;
-    let basis = 0n;
-    for (const row of rows) {
-      if (cxOverAYearByDays(row.acquired, row.disposed) !== over) continue;
-      count++;
-      proceeds += BigInt(row.proceeds);
-      basis += BigInt(row.costBasis);
-    }
-    allProceeds += proceeds;
-    allBasis += basis;
-    const name = CX_HELD_NAMES[g.held];
-    checks.equal(`hp-count-${g.held}`, `${name}: the row count equals the rows counted a second way`, count, g.count);
-    checks.cents(`hp-proceeds-${g.held}`, `${name}: proceeds equal the rows added a second way`, Number(proceeds), g.proceeds);
-    checks.cents(`hp-basis-${g.held}`, `${name}: cost basis equals the rows added a second way`, Number(basis), g.costBasis);
-    checks.cents(`hp-gain-${g.held}`, `${name}: gain or loss equals proceeds minus cost basis`, Number(proceeds - basis), g.gain);
-  }
-  checks.cents("hp-total-proceeds", "Total proceeds equal the proceeds of the two groups", Number(allProceeds), r.totalProceeds);
-  checks.cents("hp-total-basis", "Total cost basis equals the cost basis of the two groups", Number(allBasis), r.totalCostBasis);
-  checks.cents("hp-total-gain", "Total gain or loss equals total proceeds minus total cost basis", Number(allProceeds - allBasis), r.totalGain);
-  const listed = rows.filter((x) => x.listedGain !== null);
-  if (listed.length > 0) {
-    const off = listed.filter((x) => x.listedGain !== x.proceeds - x.costBasis).map((x) => x.rowNumber);
-    checks.that("hp-listed-gain", `The gain or loss the file lists on ${listed.length} row(s) equals proceeds minus cost basis on each`, off.length === 0, `The file's figure differs on ${listRows(off)}`);
-  }
-  if (fileTotal) {
-    if (fileTotal.proceeds !== null) checks.cents("hp-file-proceeds", `Proceeds on the file's own total line (row ${fileTotal.rowNumber}) equal the proceeds of the rows`, fileTotal.proceeds, r.totalProceeds);
-    if (fileTotal.costBasis !== null) checks.cents("hp-file-basis", `Cost basis on the file's own total line (row ${fileTotal.rowNumber}) equals the cost basis of the rows`, fileTotal.costBasis, r.totalCostBasis);
-    if (fileTotal.gain !== null) checks.cents("hp-file-gain", `Gain or loss on the file's own total line (row ${fileTotal.rowNumber}) equals the gain or loss of the rows`, fileTotal.gain, r.totalGain);
-  }
-  const near = rows.filter((x) => x.disposed >= x.acquired && Math.abs(cxDayNumber(x.disposed) - cxDayNumber(cxOverAYearFrom(x.acquired))) <= 1).map((x) => x.rowNumber);
-  checks.that("hp-near-line", "No row was disposed within a day of its one-year line", near.length === 0, `Within a day of the line, where one day decides the group: ${listRows(near)}`, "warning");
-  return checks.all;
-}
-function cxHoldingPeriodTables(r) {
-  return {
-    summary: [
-      ["Held", "Rows", "Proceeds", "Cost basis", "Gain or loss"],
-      ...r.groups.map((g) => [CX_HELD_NAMES[g.held], g.count, toDecimal(g.proceeds), toDecimal(g.costBasis), toDecimal(g.gain)]),
-      ["Total", r.lines.length, toDecimal(r.totalProceeds), toDecimal(r.totalCostBasis), toDecimal(r.totalGain)]
-    ],
-    rows: [
-      ["Asset", "Quantity", "Date acquired", "Date disposed", "Days held", "Line date", "Held", "Proceeds", "Cost basis", "Gain or loss", "File row"],
-      ...r.lines.map((l) => [l.asset, l.quantity, l.acquired, l.disposed, l.daysHeld, cxOverAYearFrom(l.acquired), CX_HELD_NAMES[l.held], toDecimal(l.proceeds), toDecimal(l.costBasis), toDecimal(l.gain), l.rowNumber])
-    ]
-  };
-}
-
-// packages/core/src/crypto/tieOut.ts
-function cxProceedsTieOut(input) {
-  const { disposals, reported } = input;
-  if (disposals.length === 0) throw new Error("There are no sales in the export.");
-  if (reported.length === 0) throw new Error("Type the total proceeds from the broker statement.");
-  const typed = /* @__PURE__ */ new Map();
-  for (const entry of reported) {
-    if (typed.has(entry.account)) throw new Error(`Account ${entry.account} has more than one typed total.`);
-    typed.set(entry.account, entry);
-  }
-  const byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-  const listedBasis = (d) => d.basis === null ? 0 : d.basis;
-  const shown = (account) => account === "" ? "(no account)" : account;
-  const accountNames = [.../* @__PURE__ */ new Set([...disposals.map((d) => d.account), ...reported.map((r) => r.account)])].sort(byText);
-  const accounts = accountNames.map((account) => {
-    const mine = disposals.filter((d) => d.account === account);
-    const proceeds = sum(mine.map((d) => d.proceeds));
-    const basis = sum(mine.map(listedBasis));
-    const entry = typed.get(account);
-    const reportedProceeds2 = entry === void 0 ? null : entry.proceeds;
-    const reportedBasis = entry === void 0 || entry.basis === void 0 ? null : entry.basis;
-    const reportedCount = entry === void 0 || entry.count === void 0 ? null : entry.count;
-    return {
-      account,
-      count: mine.length,
-      proceeds,
-      basis,
-      reportedProceeds: reportedProceeds2,
-      difference: reportedProceeds2 === null ? null : proceeds - reportedProceeds2,
-      reportedBasis,
-      basisDifference: reportedBasis === null ? null : basis - reportedBasis,
-      reportedCount
-    };
-  });
-  const linesBy = (keyOf) => [...new Set(disposals.map(keyOf))].sort(byText).map((key) => {
-    const mine = disposals.filter((d) => keyOf(d) === key);
-    return { key, count: mine.length, proceeds: sum(mine.map((d) => d.proceeds)), basis: sum(mine.map(listedBasis)) };
-  });
-  const byAsset = linesBy((d) => d.asset);
-  const byMonth = linesBy((d) => d.date.slice(0, 7));
-  const count = disposals.length;
-  const totalProceeds = sum(disposals.map((d) => d.proceeds));
-  const totalBasis = sum(disposals.map(listedBasis));
-  const reportedProceeds = sum(reported.map((r) => r.proceeds));
-  const checks = new CheckList();
-  checks.cents("cx-tie-proceeds", "Total proceeds in your export equal the total typed from the broker statement", reportedProceeds, totalProceeds);
-  const untied = accounts.filter((a) => a.reportedProceeds === null || a.difference !== 0);
-  checks.that(
-    "cx-tie-accounts",
-    "Every account's proceeds equal the amount typed for it",
-    untied.length === 0,
-    untied.map((a) => `${shown(a.account)}: export ${formatUSD(a.proceeds)}, statement ${a.reportedProceeds === null ? "not typed" : formatUSD(a.reportedProceeds)}`).join("; ")
-  );
-  const basisTyped = reported.some((r) => r.basis !== void 0);
-  if (basisTyped) {
-    const off = accounts.filter((a) => a.reportedBasis !== null && a.basisDifference !== 0);
+    const net = revenue - all2;
+    checks.add({
+      id: "trk-cpm-net",
+      label: "What is left after costs is the revenue typed minus total cost",
+      passed: shown.revenue === revenue && shown.net === net,
+      severity: "error",
+      expected: dollars(net),
+      actual: shown.net === null ? "not shown" : dollars(shown.net),
+      ...shown.revenue === revenue ? {} : { detail: `revenue typed ${dollars(revenue)}, revenue on the result ${shown.revenue === null ? "not shown" : dollars(shown.revenue)}` }
+    });
+    const what = (figure, cents) => `${figure === null ? "nothing" : perMileText(figure)} shown for ${dollars(cents)} over ${milesText(miles)} miles`;
+    checks.that("trk-cpm-revenue-per-mile", "Revenue per mile is the revenue typed divided by the miles typed, rounded to a tenth of a cent", shown.revenuePerMile !== null && rounded(shown.revenuePerMile, revenue), what(shown.revenuePerMile, revenue));
     checks.that(
-      "cx-tie-basis",
-      "Cost basis in your export equals the amount typed, wherever one was typed",
-      off.length === 0,
-      off.map((a) => `${shown(a.account)}: export ${formatUSD(a.basis)}, statement ${formatUSD(a.reportedBasis === null ? 0 : a.reportedBasis)}`).join("; ")
+      "trk-cpm-net-per-mile",
+      "What is left per mile is revenue minus total cost, divided by the miles typed and rounded to a tenth of a cent; it is not one rounded figure taken from another",
+      shown.netPerMile !== null && rounded(shown.netPerMile, net),
+      what(shown.netPerMile, net)
     );
   }
-  if (reported.some((r) => r.count !== void 0)) {
-    const off = accounts.filter((a) => a.reportedCount !== null && a.reportedCount !== a.count);
-    checks.that("cx-tie-count", "The number of sales equals the count typed, wherever one was typed", off.length === 0, off.map((a) => `${shown(a.account)}: export ${a.count}, statement ${a.reportedCount}`).join("; "));
+  const zero = typed.filter((l) => l.amount === 0n).map((l) => l.label);
+  checks.that("trk-cpm-zero-lines", "Every line has an amount above zero", zero.length === 0, `Zero amount: ${zero.join(", ")}`, "warning");
+  if (revenue !== null) {
+    checks.that("trk-cpm-costs-above-revenue", "Total cost is not more than revenue for the period", all2 <= revenue, `Costs are more than revenue for the period: total cost ${dollars(all2)}, revenue ${dollars(revenue)}`, "warning");
   }
-  let allProceeds = 0n;
-  let allBasis = 0n;
-  for (const d of disposals) {
-    allProceeds += BigInt(d.proceeds);
-    allBasis += BigInt(listedBasis(d));
+  return checks.all;
+}
+
+// packages/core/src/trucking/costPerMile.ts
+var PER_MILE_SCALE = 10000n;
+function trkBuildCostPerMile(input) {
+  if (input.lines.length === 0) throw new Error("Type at least one cost and its amount.");
+  for (const l of input.lines) {
+    if (typeof l.label !== "string" || l.label.trim() === "") throw new Error(Number.isSafeInteger(l.amount) ? `A cost of ${formatUSD(l.amount)} has no name.` : "A cost with an amount has no name.");
+    if (!Number.isSafeInteger(l.amount)) throw new Error(`The amount for "${l.label}" must be dollars and whole cents.`);
+    if (l.group !== "fixed" && l.group !== "variable") throw new Error(`"${l.label}" is not marked fixed or variable.`);
+    if (l.amount < 0) throw new Error(`The amount for "${l.label}" is below zero. Amounts are zero or more: a credit is typed by taking it off the cost it belongs to.`);
   }
-  const readds = (lines) => {
-    let proceeds = 0n;
-    let basis = 0n;
-    let n = 0;
-    for (const line of lines) {
-      proceeds += BigInt(line.proceeds);
-      basis += BigInt(line.basis);
-      n += line.count;
-    }
-    return { ok: proceeds === allProceeds && basis === allBasis && n === disposals.length, proceeds };
+  if (!Number.isSafeInteger(input.milesK)) throw new Error("Miles must be a number with up to 3 decimal places.");
+  if (input.milesK <= 0) throw new Error("Miles must be more than zero.");
+  const revenue = input.revenue ?? null;
+  if (revenue !== null && !Number.isSafeInteger(revenue)) throw new Error("Revenue must be dollars and whole cents.");
+  if (revenue !== null && revenue < 0) throw new Error("Revenue must be zero or more.");
+  const miles = BigInt(input.milesK);
+  const perMile = (cents, what) => trkSafe(trkRoundDiv(cents * PER_MILE_SCALE, miles), what);
+  let fixed = 0n;
+  let variable = 0n;
+  for (const l of input.lines) {
+    if (l.group === "fixed") fixed += BigInt(l.amount);
+    else variable += BigInt(l.amount);
+  }
+  const total = fixed + variable;
+  const totalCents = trkSafe(total, "total cost");
+  const net = revenue === null ? null : BigInt(revenue) - total;
+  return {
+    period: input.period,
+    milesK: input.milesK,
+    lines: input.lines.map((l) => ({ label: l.label, group: l.group, amount: l.amount, perMileK: perMile(BigInt(l.amount), `cost per mile for "${l.label}"`) })),
+    fixedCents: trkSafe(fixed, "fixed subtotal"),
+    variableCents: trkSafe(variable, "variable subtotal"),
+    totalCents,
+    fixedPerMileK: perMile(fixed, "fixed cost per mile"),
+    variablePerMileK: perMile(variable, "variable cost per mile"),
+    totalPerMileK: perMile(total, "total cost per mile"),
+    revenue,
+    revenuePerMileK: revenue === null ? null : perMile(BigInt(revenue), "revenue per mile"),
+    netCents: net === null ? null : trkSafe(net, "amount left after costs"),
+    netPerMileK: net === null ? null : perMile(net, "amount left per mile after costs")
   };
-  const assets = readds(byAsset);
-  checks.that(
-    "cx-tie-by-asset",
-    "Asset totals re-add to the export total and every sale is under exactly one asset",
-    assets.ok,
-    `assets add to ${formatUSD(Number(assets.proceeds))}, export total ${formatUSD(Number(allProceeds))}`
+}
+function trkCostPerMile(input) {
+  const figures = trkBuildCostPerMile(input);
+  return { ...figures, checks: trkVerifyCostPerMile(input, figures) };
+}
+var thousands = (digits) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+function trkPerMileText(perMileK) {
+  const [whole, decimals] = scaledFormat(perMileK < 0 ? -perMileK : perMileK, 3).split(".");
+  return `${perMileK < 0 ? "-" : ""}$${thousands(whole)}.${decimals}`;
+}
+function milesText2(milesK) {
+  const [whole, decimals] = scaledFormat(milesK, 3, true).split(".");
+  return decimals === void 0 ? thousands(whole) : `${thousands(whole)}.${decimals}`;
+}
+function trkCostPerMileTable(r, style = "plain") {
+  const amount = (cents) => style === "display" ? formatUSD(cents) : toDecimal(cents);
+  const perMile = (k) => style === "display" ? trkPerMileText(k) : scaledFormat(k, 3);
+  const lines = (group) => r.lines.filter((l) => l.group === group).map((l) => [l.label, group === "fixed" ? "Fixed" : "Variable", amount(l.amount), perMile(l.perMileK)]);
+  const table = [
+    ["Cost", "Fixed or variable", "Amount", "Per mile"],
+    ...lines("fixed"),
+    ["Fixed costs", "", amount(r.fixedCents), perMile(r.fixedPerMileK)],
+    ...lines("variable"),
+    ["Variable costs", "", amount(r.variableCents), perMile(r.variablePerMileK)],
+    ["Total cost", "", amount(r.totalCents), perMile(r.totalPerMileK)]
+  ];
+  if (r.revenue !== null && r.revenuePerMileK !== null && r.netCents !== null && r.netPerMileK !== null) {
+    table.push(["Revenue", "", amount(r.revenue), perMile(r.revenuePerMileK)], ["Left after costs", "", amount(r.netCents), perMile(r.netPerMileK)]);
+  }
+  return table;
+}
+function trkCostPerMileSummary(r, style = "plain") {
+  const perMile = (k) => style === "display" ? trkPerMileText(k) : scaledFormat(k, 3);
+  const summary = [["Item", "Value"]];
+  if (r.period.trim() !== "") summary.push(["Period", r.period.trim()]);
+  summary.push(
+    ["Miles driven", style === "display" ? milesText2(r.milesK) : scaledFormat(r.milesK, 3, true)],
+    ["Fixed cost per mile", perMile(r.fixedPerMileK)],
+    ["Variable cost per mile", perMile(r.variablePerMileK)],
+    ["Total cost per mile", perMile(r.totalPerMileK)]
   );
-  const months = readds(byMonth);
-  checks.that(
-    "cx-tie-by-month",
-    "Month totals re-add to the export total and every sale is in exactly one month",
-    months.ok,
-    `months add to ${formatUSD(Number(months.proceeds))}, export total ${formatUSD(Number(allProceeds))}`
-  );
+  if (r.revenuePerMileK !== null && r.netPerMileK !== null) summary.push(["Revenue per mile", perMile(r.revenuePerMileK)], ["Left per mile after costs", perMile(r.netPerMileK)]);
+  return summary;
+}
+
+// packages/core/src/trucking/fuelLedger.ts
+var TRK_NO_UNIT = "(no unit)";
+function trkBuildFuelLedger(input) {
+  const rows = input.rows;
+  if (rows.length === 0) throw new Error("There are no fuel rows.");
+  for (const r of rows) {
+    if (!Number.isSafeInteger(r.gallonsK)) throw new Error(`Gallons on row ${r.rowNumber} must be a whole number of thousandths.`);
+    if (!Number.isSafeInteger(r.amount)) throw new Error(`Amount on row ${r.rowNumber} must be a whole number of cents.`);
+  }
+  const byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const bucketOf = /* @__PURE__ */ new Map();
+  const unassigned = [];
+  for (const r of rows) {
+    if (r.jurisdiction === "") {
+      unassigned.push(r);
+      continue;
+    }
+    const unit = r.unit === "" ? TRK_NO_UNIT : r.unit;
+    const key = JSON.stringify([r.jurisdiction, unit]);
+    const bucket = bucketOf.get(key) ?? { jurisdiction: r.jurisdiction, unit, count: 0, gallonsK: 0, amount: 0 };
+    bucket.count += 1;
+    bucket.gallonsK += r.gallonsK;
+    bucket.amount += r.amount;
+    bucketOf.set(key, bucket);
+  }
+  const buckets = [...bucketOf.values()].sort((a, b) => byText(a.jurisdiction, b.jurisdiction) || byText(a.unit, b.unit));
+  const jurisdictionOf = /* @__PURE__ */ new Map();
+  for (const b of buckets) {
+    const j = jurisdictionOf.get(b.jurisdiction) ?? { jurisdiction: b.jurisdiction, count: 0, gallonsK: 0, amount: 0 };
+    j.count += b.count;
+    j.gallonsK += b.gallonsK;
+    j.amount += b.amount;
+    jurisdictionOf.set(b.jurisdiction, j);
+  }
+  const jurisdictions = [...jurisdictionOf.values()].sort((a, b) => byText(a.jurisdiction, b.jurisdiction));
+  const totalCount = rows.length;
+  const totalGallonsK = rows.reduce((n, r) => n + r.gallonsK, 0);
+  const totalAmount = sum(rows.map((r) => r.amount));
+  const looseGallonsK = unassigned.reduce((n, r) => n + r.gallonsK, 0);
+  const looseAmount = sum(unassigned.map((r) => r.amount));
+  const checks = new CheckList();
   const seen = /* @__PURE__ */ new Set();
   const repeated = /* @__PURE__ */ new Set();
-  for (const d of disposals) {
-    if (seen.has(d.rowNumber)) repeated.add(d.rowNumber);
-    seen.add(d.rowNumber);
+  for (const r of rows) {
+    if (seen.has(r.rowNumber)) repeated.add(r.rowNumber);
+    seen.add(r.rowNumber);
   }
-  checks.that("cx-tie-rows-once", "Every sale was counted once", repeated.size === 0, `row(s) ${[...repeated].sort((a, b) => a - b).join(", ")}`);
-  if (basisTyped) {
-    const unlisted = disposals.filter((d) => d.basis === null).length;
-    checks.that("cx-tie-basis-listed", "Every sale in the export lists a cost basis", unlisted === 0, `${unlisted} sale(s) list no cost basis and count as zero`, "warning");
+  const placed = buckets.reduce((n, b) => n + b.count, 0) + unassigned.length;
+  checks.that(
+    "trk-fl-rows-once",
+    "Every row is in exactly one jurisdiction bucket or on the no-jurisdiction list",
+    repeated.size === 0 && placed === rows.length,
+    repeated.size > 0 ? `row(s) ${[...repeated].sort((a, b) => a - b).join(", ")}` : "counts do not add up"
+  );
+  let rowGallons = 0n;
+  let rowAmount = 0n;
+  for (const r of rows) {
+    rowGallons += BigInt(r.gallonsK);
+    rowAmount += BigInt(r.amount);
   }
-  return { accounts, byAsset, byMonth, count, totalProceeds, totalBasis, reportedProceeds, difference: totalProceeds - reportedProceeds, checks: checks.all };
+  let bucketGallons = BigInt(looseGallonsK);
+  let bucketAmount = BigInt(looseAmount);
+  for (const b of buckets) {
+    bucketGallons += BigInt(b.gallonsK);
+    bucketAmount += BigInt(b.amount);
+  }
+  const jurisdictionsAgree = jurisdictions.every((j) => {
+    const mine = buckets.filter((b) => b.jurisdiction === j.jurisdiction);
+    return j.count === mine.reduce((n, b) => n + b.count, 0) && BigInt(j.gallonsK) === mine.reduce((n, b) => n + BigInt(b.gallonsK), 0n) && BigInt(j.amount) === mine.reduce((n, b) => n + BigInt(b.amount), 0n);
+  });
+  checks.that(
+    "trk-fl-readd",
+    "Buckets plus rows with no jurisdiction re-add to all rows, in gallons and dollars",
+    rowGallons === bucketGallons && rowAmount === bucketAmount && jurisdictionsAgree,
+    `gallons ${scaledFormat(rowGallons, 3)} vs ${scaledFormat(bucketGallons, 3)}, dollars ${formatUSD(Number(rowAmount))} vs ${formatUSD(Number(bucketAmount))}`
+  );
+  if (input.typedGallonsK !== void 0) {
+    checks.equal("trk-fl-statement-gallons", "Gallons add up to the statement total you typed", scaledFormat(input.typedGallonsK, 3), scaledFormat(totalGallonsK, 3));
+  }
+  if (input.typedAmount !== void 0) {
+    checks.cents("trk-fl-statement-amount", "Dollars add up to the statement total you typed", input.typedAmount, totalAmount);
+  }
+  if (input.typedGallonsK === void 0 && input.typedAmount === void 0) {
+    checks.that("trk-fl-statement-missing", "The rows are tied to a statement total you typed", false, "no statement total was typed", "warning");
+  }
+  checks.that(
+    "trk-fl-unassigned",
+    "Every row names a jurisdiction",
+    unassigned.length === 0,
+    `${unassigned.length} row(s), ${scaledFormat(looseGallonsK, 3)} gallons, ${formatUSD(looseAmount)} are not in any jurisdiction`,
+    "warning"
+  );
+  return { buckets, jurisdictions, unassigned, totalCount, totalGallonsK, totalAmount, checks: checks.all };
 }
-function cxDisposalsFrom(trades, lessFees) {
-  return trades.filter((t) => t.side === "sell").map((t) => ({ rowNumber: t.rowNumber, date: t.timestamp.slice(0, 10), asset: t.asset, account: t.account, proceeds: lessFees ? t.amount - t.fee : t.amount, basis: t.basis }));
-}
-function cxTieOutTables(r) {
-  const opt = (c) => c === null ? "" : toDecimal(c);
-  const lines = (label, list) => [
-    [label, "Sales", "Proceeds", "Cost basis listed"],
-    ...list.map((l) => [l.key, l.count, toDecimal(l.proceeds), toDecimal(l.basis)]),
-    ["Total", r.count, toDecimal(r.totalProceeds), toDecimal(r.totalBasis)]
-  ];
+function trkLedgerTables(r) {
+  const g = (k) => scaledFormat(k, 3);
+  const looseGallons = r.unassigned.reduce((n, u) => n + u.gallonsK, 0);
+  const looseAmount = sum(r.unassigned.map((u) => u.amount));
   return {
-    accounts: [
-      ["Account", "Sales", "Proceeds in export", "Proceeds typed", "Difference", "Cost basis listed", "Cost basis typed", "Basis difference"],
-      ...r.accounts.map((a) => [a.account || "(no account)", a.count, toDecimal(a.proceeds), opt(a.reportedProceeds), opt(a.difference), toDecimal(a.basis), opt(a.reportedBasis), opt(a.basisDifference)]),
-      ["Total", r.count, toDecimal(r.totalProceeds), toDecimal(r.reportedProceeds), toDecimal(r.difference), toDecimal(r.totalBasis), "", ""]
+    jurisdictions: [
+      ["Jurisdiction", "Rows", "Gallons", "Amount"],
+      ...r.jurisdictions.map((j) => [j.jurisdiction, j.count, g(j.gallonsK), toDecimal(j.amount)]),
+      ...r.unassigned.length ? [["(no jurisdiction)", r.unassigned.length, g(looseGallons), toDecimal(looseAmount)]] : [],
+      ["Total", r.totalCount, g(r.totalGallonsK), toDecimal(r.totalAmount)]
     ],
-    byAsset: lines("Asset", r.byAsset),
-    byMonth: lines("Month", r.byMonth)
+    buckets: [["Jurisdiction", "Unit", "Rows", "Gallons", "Amount"], ...r.buckets.map((b) => [b.jurisdiction, b.unit, b.count, g(b.gallonsK), toDecimal(b.amount)])],
+    unassigned: [["File row", "Date", "Location", "Unit", "Card or driver", "Gallons", "Amount"], ...r.unassigned.map((u) => [u.rowNumber, u.date, u.location, u.unit, u.card, g(u.gallonsK), toDecimal(u.amount)])]
   };
 }
 
-// packages/core/src/crypto/tradeLogTemplate.ts
-var CX_TEMPLATE_MAX_ACCOUNTS = 50;
-var CX_TEMPLATE_SHEETS = ["Trades", "Accounts", "Log", "Instructions"];
-var CX_TEMPLATE_TRADE_HEADERS = ["Date", "Type", "Asset", "Quantity", "Total USD", "Fee USD", "Cost basis USD", "Account", "Notes"];
-var CX_TEMPLATE_ACCOUNT_HEADERS = ["Line", "Account or wallet", "Kind", "Notes"];
-function cleanOwner(value) {
+// packages/core/src/trucking/logTemplate.ts
+var TRK_TEMPLATE_MAX_UNITS = 50;
+var TRK_TEMPLATE_SHEETS = ["Miles", "Fuel", "Units", "Log", "Instructions"];
+var TRK_TEMPLATE_MILES_HEADERS = ["Date", "Unit", "Jurisdiction", "Miles", "Trip or load", "Notes"];
+var TRK_TEMPLATE_FUEL_HEADERS = ["Date", "Unit", "Jurisdiction", "Location", "Gallons", "Amount", "Card or driver", "Notes"];
+var TRK_TEMPLATE_UNIT_HEADERS = ["Line", "Unit", "Notes"];
+var TRK_TEMPLATE_MILES_COLUMNS = { jurisdiction: 2, miles: 3 };
+var TRK_TEMPLATE_FUEL_COLUMNS = { date: 0, unit: 1, jurisdiction: 2, location: 3, gallons: 4, amount: 5, card: 6 };
+function cleanCarrier(value) {
   const s = value.replace(/[\u0000-\u001f￾￿]/g, " ").replace(/\s+/g, " ").trim();
-  if (s.length > 120) throw new Error("The name is longer than 120 characters.");
+  if (s.length > 120) throw new Error("The carrier name is longer than 120 characters.");
   return s;
 }
 function cleanYear(value) {
@@ -1894,608 +2221,987 @@ function cleanYear(value) {
   if (s !== "" && !/^20\d{2}$/.test(s)) throw new Error("The year must be four digits, from 2000 to 2099.");
   return s;
 }
+function cleanQuarter(value) {
+  const s = value.trim();
+  if (s !== "" && !/^[1-4]$/.test(s)) throw new Error("The quarter must be 1, 2, 3, or 4.");
+  return s;
+}
 function cleanCount(value) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > CX_TEMPLATE_MAX_ACCOUNTS) throw new Error(`The number of accounts and wallets must be a whole number from 1 to ${CX_TEMPLATE_MAX_ACCOUNTS}.`);
+  if (!Number.isSafeInteger(value) || value < 1 || value > TRK_TEMPLATE_MAX_UNITS) throw new Error(`The number of units must be a whole number from 1 to ${TRK_TEMPLATE_MAX_UNITS}.`);
   return value;
 }
-function cxTradeLogTemplateSheets(o) {
-  const owner = cleanOwner(o.owner);
+function trkLogTemplateSheets(o) {
+  const carrier = cleanCarrier(o.carrier);
   const year = cleanYear(o.year);
-  const accounts = cleanCount(o.accountCount);
+  const quarter = cleanQuarter(o.quarter);
+  const units = cleanCount(o.unitCount);
   const site = (o.siteUrl ?? "").trim().replace(/\/+$/, "");
-  const page = (slug) => `${site}/crypto/${slug}/${site ? "?src=template" : ""}`;
+  const page = (slug) => `${site}/trucking/${slug}/${site ? "?src=template" : ""}`;
   return [
     {
-      name: CX_TEMPLATE_SHEETS[0],
-      rows: [[...CX_TEMPLATE_TRADE_HEADERS]],
-      money: ["Total USD", "Fee USD", "Cost basis USD"],
-      widths: [20, 12, 10, 16, 16, 12, 18, 22, 40]
-    },
-    {
-      name: CX_TEMPLATE_SHEETS[1],
-      rows: [[...CX_TEMPLATE_ACCOUNT_HEADERS], ...Array.from({ length: accounts }, (_, i) => [i + 1, "", "", ""])],
+      name: TRK_TEMPLATE_SHEETS[0],
+      rows: [[...TRK_TEMPLATE_MILES_HEADERS]],
       money: [],
-      widths: [8, 34, 20, 40]
+      widths: [14, 10, 14, 12, 20, 40]
     },
     {
-      name: CX_TEMPLATE_SHEETS[2],
+      name: TRK_TEMPLATE_SHEETS[1],
+      rows: [[...TRK_TEMPLATE_FUEL_HEADERS]],
+      money: ["Amount"],
+      widths: [14, 10, 14, 28, 12, 14, 22, 40]
+    },
+    {
+      name: TRK_TEMPLATE_SHEETS[2],
+      rows: [[...TRK_TEMPLATE_UNIT_HEADERS], ...Array.from({ length: units }, (_, i) => [i + 1, "", ""])],
+      money: [],
+      widths: [8, 20, 40]
+    },
+    {
+      name: TRK_TEMPLATE_SHEETS[3],
       rows: [
         ["Item", "Value"],
-        ["Kept for", owner],
+        ["Kept for", carrier],
         ["Year", year],
+        ["Quarter", quarter],
         ["Date last updated", ""]
       ],
       money: [],
       widths: [24, 36]
     },
     {
-      name: CX_TEMPLATE_SHEETS[3],
+      name: TRK_TEMPLATE_SHEETS[4],
       rows: [
-        ["Where", "What goes there"],
-        ["About this workbook", "A layout to fill in with buys and sales. It holds values only, with no formulas, so nothing in it calculates."],
-        ["Trades", "One row per transaction, under the header row. Do not leave a row blank between two transactions and do not add a total row."],
-        ["Date", "The date, with the time when there is one, written like 2026-03-15 or 2026-03-15 16:45:00. The time is kept as written."],
-        ["Type", "Buy or Sell. A row with any other type (Send, Receive, Reward, Convert) can be kept here; the tools list it by row number and do not use it."],
-        ["Asset", "The symbol, such as BTC."],
-        ["Quantity", "How much was bought or sold, with up to 8 decimal places."],
-        ["Total USD", "What the buy cost or what the sale brought in, in dollars, before the fee."],
-        ["Fee USD", "The fee on the transaction, in dollars. Blank means no fee."],
-        ["Cost basis USD", "Only for a sale, and only when a statement or export lists a cost basis for it. Blank otherwise. The tools never fill this in."],
-        ["Account", "The account or wallet the row belongs to, as named on the Accounts sheet."],
-        ["Accounts", `One row per exchange account or wallet; rows are numbered 1 to ${accounts}. Rows can be added under the last one.`],
-        ["Log", "Whose trades these are, the year, and the date the workbook was last updated."],
-        ["Capital gains worksheet", `${page("capital-gains-worksheet")} opens this workbook, reads the Trades sheet, and matches each sale to the lots it came from under the method picked there.`],
-        ["Proceeds tie-out", `${page("proceeds-tie-out")} opens this workbook, adds up the sales on the Trades sheet, and compares the totals with the ones typed from a broker statement.`]
+        ["Sheet", "Column", "What it holds"],
+        ["This workbook", "", "A layout to fill in with one quarter of miles and fuel purchases. It holds values only, with no formulas, so nothing in it adds up; the tools listed at the foot of this sheet do the adding."],
+        ["Miles", "", "One row for the miles driven in one jurisdiction: by trip, by day, or for the whole quarter. Rows go under the header row, with no blank row between two entries and no total row. The tools add the rows of one jurisdiction together."],
+        ["Miles", "Date", "The date of the miles, written like 2026-07-03. It can be left blank."],
+        ["Miles", "Unit", "The truck or unit that drove the miles, as it is named on the Units sheet."],
+        ["Miles", "Jurisdiction", "The state or province the miles were driven in, as a code such as TX. The tools compare the text itself, capitals aside, so TX and Texas count as two jurisdictions."],
+        ["Miles", "Miles", "The miles as a plain number, with up to 3 decimal places."],
+        ["Miles", "Trip or load", "The trip or load the miles belong to. It can be left blank."],
+        ["Miles", "Notes", "Anything else about the row."],
+        ["Fuel", "", "One row per fuel purchase, under the header row, with no blank row between two purchases and no total row."],
+        ["Fuel", "Date", "The date of the purchase, written like 2026-07-03. The tools list a row that has gallons and no date as a row they could not read."],
+        ["Fuel", "Unit", "The truck or unit that was fueled, as it is named on the Units sheet."],
+        ["Fuel", "Jurisdiction", "The state or province the fuel was bought in, written the way it is on the Miles sheet. When it is blank, the tools take the two-letter code at the end of a Location written like Amarillo, TX."],
+        ["Fuel", "Location", "The city or the station. It can be left blank."],
+        ["Fuel", "Gallons", "The gallons bought as a plain number, with up to 3 decimal places. A reversal is a negative number."],
+        ["Fuel", "Amount", "What the purchase cost, in dollars. It can be left blank."],
+        ["Fuel", "Card or driver", "The card or the driver the purchase belongs to. It can be left blank."],
+        ["Fuel", "Notes", "Anything else about the row."],
+        ["Units", "", `One row per truck or unit; rows are numbered 1 to ${units}. Rows can be added under the last one.`],
+        ["Log", "", "The carrier, the year and the quarter the workbook covers, and the date it was last updated."],
+        [
+          "Tools on the site",
+          "Quarterly fuel tax worksheet",
+          `${page("quarterly-fuel-tax-worksheet")} takes this one workbook in both of its boxes: it reads the Miles sheet in the first box and the Fuel sheet in the second, and works out miles per gallon, taxable gallons, and tax per jurisdiction at the rates typed there.`
+        ],
+        ["Tools on the site", "Fuel-card ledger", `${page("fuel-card-ledger")} opens this workbook, reads the Fuel sheet, and adds up gallons and dollars by jurisdiction and by unit.`],
+        ["Tools on the site", "Miles per gallon by truck", `${page("miles-per-gallon-by-truck")} takes this one workbook in both of its boxes as well, reads the Miles sheet and the Fuel sheet, and works out miles per gallon for each unit.`]
       ],
       money: [],
-      widths: [26, 130]
+      widths: [20, 30, 130]
     }
   ];
 }
-function cxVerifyTradeLogTemplate(o, bytes) {
-  const sheets = cxTradeLogTemplateSheets(o);
+function trkVerifyLogTemplate(o, bytes) {
+  const sheets = trkLogTemplateSheets(o);
   const checks = new CheckList();
   checks.addAll(verifyTemplateWorkbook(sheets, bytes));
   const read = readXlsx(bytes);
   const rowsOf = (name) => read.find((s) => s.name === name)?.rows ?? [];
-  const log = rowsOf(CX_TEMPLATE_SHEETS[2]);
-  const cell = (label) => log.find((r) => r[0] === label)?.[1] ?? "";
-  checks.equal("owner", "The Log sheet carries the name as typed", cleanOwner(o.owner), cell("Kept for"));
+  const log = rowsOf(TRK_TEMPLATE_SHEETS[3]);
+  const cell = (label) => {
+    const row2 = log.find((r) => r[0] === label);
+    return row2 ? row2[1] ?? "" : "(no such row)";
+  };
+  checks.equal("carrier", "The Log sheet carries the carrier name as typed", cleanCarrier(o.carrier), cell("Kept for"));
   checks.equal("year", "The Log sheet carries the year as typed", cleanYear(o.year), cell("Year"));
-  const accounts = rowsOf(CX_TEMPLATE_SHEETS[1]).slice(1);
+  checks.equal("quarter", "The Log sheet carries the quarter as typed", cleanQuarter(o.quarter), cell("Quarter"));
+  const units = rowsOf(TRK_TEMPLATE_SHEETS[2]).slice(1);
   checks.that(
-    "account-rows",
-    `The Accounts sheet has ${o.accountCount} blank rows numbered 1 to ${o.accountCount}`,
-    accounts.length === o.accountCount && accounts.every((r, i) => r[0] === String(i + 1) && r.slice(1).every((c) => c === ""))
+    "unit-rows",
+    `The Units sheet has ${o.unitCount} blank rows numbered 1 to ${o.unitCount}`,
+    units.length === o.unitCount && units.every((r, i) => r[0] === String(i + 1) && r.slice(1).every((c) => c === ""))
   );
   const first = read.find((s) => s.rows.some((r) => r.some((c) => c.trim() !== "")));
-  checks.equal("trades-first", "The Trades sheet is the first sheet in the file, the one the tools open", CX_TEMPLATE_SHEETS[0], first?.name ?? "");
-  const trades = rowsOf(CX_TEMPLATE_SHEETS[0]);
-  const mapping = cxGuessTradeColumns(trades);
-  const found = mapping.headerRow === 0 && CX_TRADE_ROLES.every((role) => mapping.columns[role] >= 0);
-  const distinct = new Set(CX_TRADE_ROLES.map((role) => mapping.columns[role])).size === CX_TRADE_ROLES.length;
-  checks.that("trades-readable", "Every part the tie-out and the capital gains worksheet read is found in the Trades header row, each in a column of its own", found && distinct);
-  let empty = false;
-  if (found) {
-    const x = cxExtractTrades(trades, mapping);
-    empty = x.trades.length === 0 && x.problems.length === 0 && x.skipped.length === 0;
+  checks.equal("miles-first", "The Miles sheet is the first sheet in the file, the one opened when no sheet is asked for by name", TRK_TEMPLATE_SHEETS[0], first?.name ?? "");
+  const miles = rowsOf(TRK_TEMPLATE_SHEETS[0]);
+  const milesMapping = trkGuessMilesColumns(miles);
+  const milesFound = milesMapping.headerRow === 0 && TRK_MILES_ROLES.every((role) => milesMapping.columns[role] === TRK_TEMPLATE_MILES_COLUMNS[role]);
+  checks.that("miles-readable", "The jurisdiction and the miles are found in the Miles header row the way the fuel tax worksheet finds them, each in the column written for it", milesFound);
+  let milesEmpty = false;
+  if (milesFound) {
+    const x = trkExtractMiles(miles, milesMapping);
+    milesEmpty = x.rows.length === 0 && x.problems.length === 0 && x.skipped.length === 0;
   }
-  checks.that("trades-empty", "The Trades sheet reads as a trade list with nothing entered yet", empty);
+  checks.that("miles-empty", "The Miles sheet reads as a list of miles with nothing entered yet", milesEmpty);
+  const fuel = rowsOf(TRK_TEMPLATE_SHEETS[1]);
+  const fuelMapping = trkGuessFuelColumns(fuel);
+  const fuelFound = fuelMapping.headerRow === 0 && TRK_FUEL_ROLES.every((role) => fuelMapping.columns[role] === TRK_TEMPLATE_FUEL_COLUMNS[role]);
+  checks.that(
+    "fuel-readable",
+    "The date, unit, jurisdiction, location, gallons, amount, and card or driver are found in the header row of the sheet named Fuel the way the fuel tools find them, each in the column written for it",
+    fuelFound
+  );
+  let fuelEmpty = false;
+  if (fuelFound) {
+    const x = trkExtractFuelCard(fuel, fuelMapping);
+    fuelEmpty = x.rows.length === 0 && x.problems.length === 0 && x.skipped.length === 0;
+  }
+  checks.that("fuel-empty", "The Fuel sheet reads as a list of fuel purchases with nothing entered yet", fuelEmpty);
   return checks.all;
 }
 
-// packages/agents/src/registry/crypto.ts
-var FEE_CHOICES = ["added", "left out"];
-var feeHandlingOf = (choice) => choice === "added" ? "adjust" : "ignore";
-var METHOD_CHOICES = ["first in first out", "highest cost first"];
-var METHOD_NAMES = { fifo: "First in, first out", hcfo: "Highest cost first" };
-var GAINS_TRADE_COLUMNS = { roles: CX_TRADE_ROLES, labels: CX_TRADE_LABELS, required: ["date", "type", "asset", "quantity", "amount"], guess: (rows, at) => cxGuessTradeColumns(rows, at) };
-var TIE_OUT_TRADE_COLUMNS = { roles: CX_TRADE_ROLES, labels: CX_TRADE_LABELS, required: ["date", "asset", "amount"], guess: (rows, at) => cxGuessTradeColumns(rows, at) };
-var HELD_COLUMNS = { roles: CX_HELD_ROLES, labels: CX_HELD_LABELS, required: ["acquired", "disposed", "proceeds", "basis"], guess: (rows, at) => cxGuessHeldColumns(rows, at) };
-var quantityText = (q) => scaledFormat(q, CX_QUANTITY_PLACES, true);
-var TRADES_SHEET = /^trades$/i;
-function fieldText(v) {
-  if (v === null || v === void 0) return "";
-  if (typeof v === "string") return v.trim();
-  if (typeof v === "number" && Number.isFinite(v)) return String(v);
-  throw new AgentInputError('Each field of a purchase in "buys" must be a number or text.');
+// packages/core/src/trucking/unitMpg.ts
+function trkUnitName(raw) {
+  return raw.trim().toUpperCase().replace(/\s+/g, " ");
 }
-var BUY_KEYS = ["quantity", "amountPaid", "fee"];
-function readBuyLines(raw) {
-  const text2 = raw.trim();
-  let items;
-  if (text2.startsWith("[")) {
-    let parsed;
-    try {
-      parsed = JSON.parse(text2);
-    } catch {
-      throw new AgentInputError('"buys" starts with "[" but is not a JSON list. Give one purchase per line as "quantity; amount paid; fee", or a JSON list of [quantity, amount paid, fee].');
+var TRK_UNIT_MILES_ROLES = ["unit", "miles"];
+var TRK_UNIT_MILES_LABELS = { unit: "Unit or truck", miles: "Miles" };
+var UNIT_MILES_SYNONYMS = {
+  unit: ["unit number", "unit id", "unit", "truck number", "truck id", "truck", "tractor", "vehicle id", "vehicle", "power unit", "equipment"],
+  miles: ["total miles", "miles", "distance miles", "distance", "mileage", "miles driven", "trip miles"]
+};
+function trkGuessUnitMilesColumns(rows, atHeaderRow) {
+  return sheetGuessColumns(rows, TRK_UNIT_MILES_ROLES, UNIT_MILES_SYNONYMS, atHeaderRow);
+}
+function trkExtractUnitMiles(rows, mapping) {
+  const c = mapping.columns;
+  for (const role of TRK_UNIT_MILES_ROLES) if (c[role] < 0) throw new Error(`Choose the column that holds: ${TRK_UNIT_MILES_LABELS[role]}.`);
+  const out = { rows: [], problems: [], skipped: [] };
+  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
+    const unitText = sheetCell(cells, c.unit);
+    const milesText3 = sheetCell(cells, c.miles);
+    if (sheetIsTotalWord(unitText) || !unitText && cells.some(sheetIsTotalWord)) {
+      out.skipped.push({ rowNumber, reason: "total line" });
+      continue;
     }
-    if (!Array.isArray(parsed)) throw new AgentInputError('"buys" must be a list of purchases.');
-    items = parsed.map((b, i) => {
-      if (Array.isArray(b)) return b.map(fieldText);
-      if (b !== null && typeof b === "object") {
-        const o = b;
-        const unknown = Object.keys(o).filter((k) => !BUY_KEYS.includes(k));
-        if (unknown.length > 0) throw new AgentInputError(`Purchase ${i + 1} of "buys" has ${unknown.map((k) => `"${k}"`).join(", ")}; a purchase written as an object takes only "quantity", "amountPaid" and "fee".`);
-        return [fieldText(o.quantity), fieldText(o.amountPaid), fieldText(o.fee)];
-      }
-      throw new AgentInputError(`Purchase ${i + 1} of "buys" must be [quantity, amount paid, fee] or {"quantity", "amountPaid", "fee"}.`);
-    });
-  } else {
-    items = text2.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "").map((l) => {
-      if (!/[;|\t]/.test(l)) throw new AgentInputError(`Each line of "buys" is "quantity; amount paid; fee", the three separated by semicolons: "${l.slice(0, 80)}".`);
-      return l.split(/[;|\t]/).map((s) => s.trim());
-    });
+    if (!milesText3) {
+      out.skipped.push({ rowNumber, reason: "no miles" });
+      continue;
+    }
+    try {
+      const milesK = scaledParseNumber(milesText3, 3, "miles");
+      if (milesK < 0) throw new Error("miles are negative");
+      out.rows.push({ rowNumber, unit: trkUnitName(unitText), milesK });
+    } catch (err) {
+      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
+    }
   }
-  const buys = [];
-  items.forEach((fields2, i) => {
-    const line = i + 1;
-    while (fields2.length > 3 && fields2[fields2.length - 1] === "") fields2.pop();
-    if (fields2.every((f2) => f2 === "")) return;
-    if (fields2.length > 3) throw new AgentInputError(`Purchase ${line} of "buys" has more than three parts; give quantity, amount paid and fee.`);
-    const [q = "", a = "", f = ""] = fields2;
-    let quantity;
-    try {
-      quantity = scaledParse(q.replace(/^\$/, ""), CX_QUANTITY_PLACES, "quantity");
-    } catch {
-      throw new AgentInputError(`Purchase ${line}: the quantity "${q}" is not a number with up to 8 decimal places.`);
+  return out;
+}
+function byUnitName(a, b) {
+  const chunks = (s) => s.match(/\d+|\D+/g) ?? [];
+  const left = chunks(a);
+  const right = chunks(b);
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const x = left[i];
+    const y = right[i];
+    if (x === y) continue;
+    if (/^\d/.test(x) && /^\d/.test(y)) {
+      const nx = x.replace(/^0+(?=\d)/, "");
+      const ny2 = y.replace(/^0+(?=\d)/, "");
+      if (nx.length !== ny2.length) return nx.length < ny2.length ? -1 : 1;
+      if (nx !== ny2) return nx < ny2 ? -1 : 1;
+      continue;
     }
-    if (quantity <= 0n) throw new AgentInputError(`Purchase ${line}: the quantity must be more than zero.`);
-    if (a === "") throw new AgentInputError(`Purchase ${line}: the amount paid is missing.`);
-    const cents = (text3, what) => {
-      if (text3 === "") return 0;
-      let c;
-      try {
-        c = parseAmount(text3);
-      } catch {
-        throw new AgentInputError(`Purchase ${line}: the ${what} "${text3}" is not an amount in dollars and cents.`);
-      }
-      if (c < 0) throw new AgentInputError(`Purchase ${line}: the ${what} must be zero or more.`);
-      return c;
+    return x < y ? -1 : 1;
+  }
+  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function repeatedRows(entries2) {
+  const seen = /* @__PURE__ */ new Set();
+  const again = /* @__PURE__ */ new Set();
+  for (const e of entries2) {
+    if (seen.has(e.rowNumber)) again.add(e.rowNumber);
+    seen.add(e.rowNumber);
+  }
+  return [...again].sort((x, y) => x - y);
+}
+function trkUnitMpg(input) {
+  if (input.miles.length === 0) throw new Error("There are no miles rows to work with.");
+  if (input.fuel.length === 0) throw new Error("There are no fuel rows to work with.");
+  for (const m of input.miles) {
+    if (!Number.isSafeInteger(m.milesK) || m.milesK < 0) throw new Error(`Miles on row ${m.rowNumber} of the miles file must be a whole number of thousandths, zero or more.`);
+  }
+  for (const f of input.fuel) {
+    if (!Number.isSafeInteger(f.gallonsK)) throw new Error(`Gallons on row ${f.rowNumber} of the fuel file must be a whole number of thousandths.`);
+    if (!Number.isSafeInteger(f.amount)) throw new Error(`The amount on row ${f.rowNumber} of the fuel file must be a whole number of cents.`);
+  }
+  if (input.typedTotalMilesK !== void 0 && (!Number.isSafeInteger(input.typedTotalMilesK) || input.typedTotalMilesK < 0)) {
+    throw new Error("The total miles you typed must be a whole number of thousandths, zero or more.");
+  }
+  if (input.typedTotalGallonsK !== void 0 && !Number.isSafeInteger(input.typedTotalGallonsK)) throw new Error("The total gallons you typed must be a whole number of thousandths.");
+  for (const [value, which] of [[input.mpgMinHundredths, "lowest"], [input.mpgMaxHundredths, "highest"]]) {
+    if (value !== void 0 && (!Number.isSafeInteger(value) || value < 0)) throw new Error(`The ${which} miles per gallon must be a whole number of hundredths, zero or more.`);
+  }
+  if (input.mpgMinHundredths !== void 0 && input.mpgMaxHundredths !== void 0 && input.mpgMinHundredths > input.mpgMaxHundredths) {
+    throw new Error("Set the lowest miles per gallon at or below the highest.");
+  }
+  const groups = /* @__PURE__ */ new Map();
+  const groupOf = (rawUnit) => {
+    const name = trkUnitName(rawUnit) || TRK_NO_UNIT;
+    let g = groups.get(name);
+    if (!g) {
+      g = { milesRows: 0, fuelRows: 0, miles: 0n, gallons: 0n, amount: 0n };
+      groups.set(name, g);
+    }
+    return g;
+  };
+  for (const m of input.miles) {
+    const g = groupOf(m.unit);
+    g.milesRows += 1;
+    g.miles += BigInt(m.milesK);
+  }
+  for (const f of input.fuel) {
+    const g = groupOf(f.unit);
+    g.fuelRows += 1;
+    g.gallons += BigInt(f.gallonsK);
+    g.amount += BigInt(f.amount);
+  }
+  const names = [...groups.keys()].filter((name) => name !== TRK_NO_UNIT).sort(byUnitName);
+  if (groups.has(TRK_NO_UNIT)) names.push(TRK_NO_UNIT);
+  let totalMiles = 0n;
+  let totalGallons = 0n;
+  let totalAmount = 0n;
+  const rows = names.map((unit) => {
+    const g = groups.get(unit);
+    totalMiles += g.miles;
+    totalGallons += g.gallons;
+    totalAmount += g.amount;
+    return {
+      unit,
+      milesRows: g.milesRows,
+      fuelRows: g.fuelRows,
+      milesK: trkSafe(g.miles, `miles for unit ${unit}`),
+      gallonsK: trkSafe(g.gallons, `gallons for unit ${unit}`),
+      amount: trkSafe(g.amount, `fuel amount for unit ${unit}`),
+      mpgHundredths: g.gallons > 0n ? trkSafe(trkRoundDiv(g.miles * 100n, g.gallons), `miles per gallon for unit ${unit}`) : null
     };
-    buys.push({ line, quantity, amount: cents(a, "amount paid"), fee: cents(f, "fee") });
   });
-  if (buys.length === 0) throw new AgentInputError('Type at least one purchase in "buys": its quantity and the amount paid.');
-  if (buys.length > 200) throw new AgentInputError('"buys" has more than 200 purchases; the page takes up to 200 lines.');
-  return buys;
-}
-function averageSummary(r, asset) {
-  const of = asset ? ` of ${asset}` : "";
-  const total = quantityText(r.totalQuantity);
-  const parts = [
-    `${r.lines.length} purchase(s)${of}, fees ${r.feeHandling === "adjust" ? "added to cost" : "left out"}: total quantity ${total}, total paid before fees ${formatUSD(r.totalAmount)}, total fees ${formatUSD(r.totalFees)}, total cost ${formatUSD(r.totalCost)}.`,
-    `Average cost per unit: ${formatUSD(r.totalCost)} divided by ${total} is ${cxFormatPrice(r.average)}.`
-  ];
-  if (r.price !== null && r.value !== null && r.difference !== null) {
-    const diff = r.difference === 0 ? "the same as the total cost" : `which is ${formatUSD(Math.abs(r.difference))} ${r.difference > 0 ? "more" : "less"} than the total cost`;
-    parts.push(`At ${cxFormatPrice(r.price)} per unit, ${total} is worth ${formatUSD(r.value)}, ${diff}.`);
+  const report = {
+    rows,
+    totalMilesK: trkSafe(totalMiles, "total miles"),
+    totalGallonsK: trkSafe(totalGallons, "total gallons"),
+    totalAmount: trkSafe(totalAmount, "total fuel amount"),
+    fleetMpgHundredths: totalGallons > 0n ? trkSafe(trkRoundDiv(totalMiles * 100n, totalGallons), "fleet miles per gallon") : null
+  };
+  const checks = new CheckList();
+  const milesAgain = repeatedRows(input.miles);
+  const fuelAgain = repeatedRows(input.fuel);
+  const placedMiles = rows.reduce((n, r) => n + r.milesRows, 0);
+  const placedFuel = rows.reduce((n, r) => n + r.fuelRows, 0);
+  const repeated = [milesAgain.length ? `miles file row(s) ${milesAgain.join(", ")}` : "", fuelAgain.length ? `fuel file row(s) ${fuelAgain.join(", ")}` : ""].filter(Boolean);
+  checks.that(
+    "trk-um-rows-once",
+    "Every miles row and every fuel row is in exactly one unit",
+    repeated.length === 0 && placedMiles === input.miles.length && placedFuel === input.fuel.length,
+    repeated.length ? `${repeated.join("; ")} appear more than once` : "counts do not add up"
+  );
+  let rowMiles = 0n;
+  let rowGallons = 0n;
+  let rowAmount = 0n;
+  for (const m of input.miles) rowMiles += BigInt(m.milesK);
+  for (const f of input.fuel) {
+    rowGallons += BigInt(f.gallonsK);
+    rowAmount += BigInt(f.amount);
   }
-  return parts.join(" ");
+  let unitMiles = 0n;
+  let unitGallons = 0n;
+  let unitAmount = 0n;
+  for (const r of rows) {
+    unitMiles += BigInt(r.milesK);
+    unitGallons += BigInt(r.gallonsK);
+    unitAmount += BigInt(r.amount);
+  }
+  checks.that(
+    "trk-um-readd",
+    "The units re-add to all rows, in miles, gallons, and dollars",
+    rowMiles === unitMiles && rowGallons === unitGallons && rowAmount === unitAmount,
+    `miles ${scaledFormat(rowMiles, 3)} vs ${scaledFormat(unitMiles, 3)}, gallons ${scaledFormat(rowGallons, 3)} vs ${scaledFormat(unitGallons, 3)}, dollars ${scaledFormat(rowAmount, 2)} vs ${scaledFormat(unitAmount, 2)}`
+  );
+  return { ...report, checks: checks.all };
 }
-var averageCost = {
-  name: "crypto_average_cost_per_coin",
-  page: "crypto/average-cost-calculator",
-  section: "crypto",
+function trkUnitMpgTable(r) {
+  const mpg = (hundredths) => hundredths === null ? "" : scaledFormat(hundredths, 2);
+  return [
+    ["Unit", "Miles", "Gallons", "Fuel amount", "Miles per gallon"],
+    ...r.rows.map((u) => [u.unit, scaledFormat(u.milesK, 3, true), scaledFormat(u.gallonsK, 3), toDecimal(u.amount), mpg(u.mpgHundredths)]),
+    ["Fleet total", scaledFormat(r.totalMilesK, 3, true), scaledFormat(r.totalGallonsK, 3), toDecimal(r.totalAmount), mpg(r.fleetMpgHundredths)]
+  ];
+}
+
+// packages/core/src/trucking/unitMpgCheck.ts
+var SPACES = new RegExp("\\s+");
+function unitOf(raw) {
+  const words = (typeof raw === "string" ? raw : "").toUpperCase().split(SPACES).filter((word) => word !== "");
+  return words.length === 0 ? TRK_NO_UNIT : words.join(" ");
+}
+var sorted2 = (names) => [...new Set(names)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+function trkVerifyUnitMpg(input, report) {
+  const checks = new CheckList();
+  const k3 = (v) => scaledFormat(v, 3);
+  const mpg2 = (v) => v === null ? "blank" : scaledFormat(v, 2);
+  let notWhole = 0;
+  const B = (n) => {
+    if (typeof n === "number" && Number.isSafeInteger(n)) return BigInt(n);
+    notWhole++;
+    return 0n;
+  };
+  const said = /* @__PURE__ */ new Map();
+  const sumsOf = (name) => {
+    let s = said.get(name);
+    if (!s) {
+      s = { miles: 0n, gallons: 0n, amount: 0n };
+      said.set(name, s);
+    }
+    return s;
+  };
+  let totalMiles = 0n;
+  let totalGallons = 0n;
+  let totalAmount = 0n;
+  let unnamedMilesRows = 0;
+  let unnamedFuelRows = 0;
+  for (const m of input.miles) {
+    const name = unitOf(m.unit);
+    const miles = B(m.milesK);
+    if (name === TRK_NO_UNIT) unnamedMilesRows++;
+    sumsOf(name).miles += miles;
+    totalMiles += miles;
+  }
+  for (const f of input.fuel) {
+    const name = unitOf(f.unit);
+    const gallons = B(f.gallonsK);
+    const amount = B(f.amount);
+    if (name === TRK_NO_UNIT) unnamedFuelRows++;
+    const s = sumsOf(name);
+    s.gallons += gallons;
+    s.amount += amount;
+    totalGallons += gallons;
+    totalAmount += amount;
+  }
+  const none = { miles: 0n, gallons: 0n, amount: 0n };
+  const inputFor = (name) => said.get(name) ?? none;
+  const rows = report.rows.map((r) => ({
+    unit: typeof r.unit === "string" ? r.unit : "",
+    miles: B(r.milesK),
+    gallons: B(r.gallonsK),
+    amount: B(r.amount),
+    mpg: r.mpgHundredths === null ? null : B(r.mpgHundredths)
+  }));
+  const shown = {
+    miles: B(report.totalMilesK),
+    gallons: B(report.totalGallonsK),
+    amount: B(report.totalAmount),
+    mpg: report.fleetMpgHundredths === null ? null : B(report.fleetMpgHundredths)
+  };
+  const typedMiles = input.typedTotalMilesK === void 0 ? void 0 : B(input.typedTotalMilesK);
+  const typedGallons = input.typedTotalGallonsK === void 0 ? void 0 : B(input.typedTotalGallonsK);
+  const mpgMin = input.mpgMinHundredths === void 0 ? void 0 : B(input.mpgMinHundredths);
+  const mpgMax = input.mpgMaxHundredths === void 0 ? void 0 : B(input.mpgMaxHundredths);
+  checks.that("trk-um-whole-numbers", "Every figure in the input and in the result is a whole number in its unit", notWhole === 0, `${notWhole} figure(s) are not whole numbers`);
+  const seen = /* @__PURE__ */ new Set();
+  const wrongNames = [];
+  for (const r of rows) {
+    if (seen.has(r.unit) || !said.has(r.unit)) wrongNames.push(r.unit);
+    seen.add(r.unit);
+  }
+  for (const name of said.keys()) if (!seen.has(name)) wrongNames.push(name);
+  checks.that("trk-um-units", "Every unit with a miles row or a fuel row is in the result exactly once", wrongNames.length === 0, sorted2(wrongNames).join(", "));
+  const badMiles = rows.filter((r) => r.miles !== inputFor(r.unit).miles).map((r) => r.unit);
+  const rowMiles = rows.reduce((n, r) => n + r.miles, 0n);
+  const milesTotalsOk = totalMiles === rowMiles && totalMiles === shown.miles;
+  checks.that(
+    "trk-um-miles",
+    "Each unit’s miles are its own miles rows added up, and the units add up to total miles",
+    badMiles.length === 0 && milesTotalsOk,
+    [sorted2(badMiles).join(", "), milesTotalsOk ? "" : `miles rows ${k3(totalMiles)}, units ${k3(rowMiles)}, total ${k3(shown.miles)}`].filter(Boolean).join("; ")
+  );
+  if (typedMiles !== void 0) checks.equal("trk-um-miles-typed", "Total miles equal the total you typed", k3(typedMiles), k3(shown.miles));
+  const badGallons = rows.filter((r) => r.gallons !== inputFor(r.unit).gallons).map((r) => r.unit);
+  const rowGallons = rows.reduce((n, r) => n + r.gallons, 0n);
+  const gallonsTotalsOk = totalGallons === rowGallons && totalGallons === shown.gallons;
+  checks.that(
+    "trk-um-gallons",
+    "Each unit’s gallons are its own fuel rows added up, and the units add up to total gallons",
+    badGallons.length === 0 && gallonsTotalsOk,
+    [sorted2(badGallons).join(", "), gallonsTotalsOk ? "" : `fuel rows ${k3(totalGallons)}, units ${k3(rowGallons)}, total ${k3(shown.gallons)}`].filter(Boolean).join("; ")
+  );
+  if (typedGallons !== void 0) checks.equal("trk-um-gallons-typed", "Total gallons equal the total you typed", k3(typedGallons), k3(shown.gallons));
+  const badAmount = rows.filter((r) => r.amount !== inputFor(r.unit).amount).map((r) => r.unit);
+  const rowAmount = rows.reduce((n, r) => n + r.amount, 0n);
+  const amountTotalsOk = totalAmount === rowAmount && totalAmount === shown.amount;
+  checks.that(
+    "trk-um-amount",
+    "Each unit’s fuel amount is its own fuel rows added up, and the units add up to the total fuel amount",
+    badAmount.length === 0 && amountTotalsOk,
+    [sorted2(badAmount).join(", "), amountTotalsOk ? "" : `fuel rows ${scaledFormat(totalAmount, 2)}, units ${scaledFormat(rowAmount, 2)}, total ${scaledFormat(shown.amount, 2)}`].filter(Boolean).join("; ")
+  );
+  const badMpg = rows.filter((r) => {
+    const own = inputFor(r.unit);
+    if (own.gallons <= 0n) return r.mpg !== null;
+    return r.mpg === null || !trkIsRounded(r.mpg, own.miles * 100n, own.gallons, 1n);
+  }).map((r) => r.unit);
+  checks.that(
+    "trk-um-mpg",
+    "Each unit’s miles per gallon is its own miles divided by its own gallons, rounded to 2 decimals, and is blank for a unit with no gallons",
+    badMpg.length === 0,
+    sorted2(badMpg).join(", ")
+  );
+  const fleetOk = totalGallons > 0n ? shown.mpg !== null && trkIsRounded(shown.mpg, totalMiles * 100n, totalGallons, 1n) : shown.mpg === null;
+  checks.that(
+    "trk-um-fleet-mpg",
+    "Fleet miles per gallon is total miles divided by total gallons, rounded to 2 decimals",
+    fleetOk,
+    `total miles ${k3(totalMiles)}, total gallons ${k3(totalGallons)}, shown ${mpg2(shown.mpg)}`
+  );
+  const noGallons = sorted2([...said].filter(([, s]) => s.miles > 0n && s.gallons <= 0n).map(([name]) => name));
+  checks.that("trk-um-no-gallons", "Every unit with miles has gallons", noGallons.length === 0, `miles and no gallons, so no miles per gallon: ${noGallons.join(", ")}`, "warning");
+  const noMiles = sorted2([...said].filter(([, s]) => s.gallons !== 0n && s.miles === 0n).map(([name]) => name));
+  checks.that("trk-um-no-miles", "Every unit with gallons has miles", noMiles.length === 0, `gallons and no miles: ${noMiles.join(", ")}`, "warning");
+  if (mpgMin !== void 0 || mpgMax !== void 0) {
+    const outside = rows.filter((r) => r.mpg !== null && (mpgMin !== void 0 && r.mpg < mpgMin || mpgMax !== void 0 && r.mpg > mpgMax));
+    checks.that("trk-um-band", "Every unit’s miles per gallon is inside the band you set", outside.length === 0, `outside the band: ${outside.map((r) => `${r.unit} (${mpg2(r.mpg)})`).join(", ")}`, "warning");
+  }
+  checks.that(
+    "trk-um-no-unit",
+    "Every miles row and every fuel row names a unit",
+    unnamedMilesRows === 0 && unnamedFuelRows === 0,
+    `${unnamedMilesRows} miles row(s) and ${unnamedFuelRows} fuel row(s) name no unit and are added together as ${TRK_NO_UNIT}`,
+    "warning"
+  );
+  return checks.all;
+}
+
+// packages/agents/src/registry/trucking.ts
+var FUEL_COLUMNS = { roles: TRK_FUEL_ROLES, labels: TRK_FUEL_LABELS, required: ["gallons"], guess: (rows, at) => trkGuessFuelColumns(rows, at) };
+var MILES_COLUMNS = { roles: TRK_MILES_ROLES, labels: TRK_MILES_LABELS, required: TRK_MILES_ROLES, guess: (rows, at) => trkGuessMilesColumns(rows, at) };
+var UNIT_MILES_COLUMNS = { roles: TRK_UNIT_MILES_ROLES, labels: TRK_UNIT_MILES_LABELS, required: TRK_UNIT_MILES_ROLES, guess: (rows, at) => trkGuessUnitMilesColumns(rows, at) };
+var UNIT_FUEL_COLUMNS = { roles: ["unit", "gallons", "amount", "date"], labels: TRK_FUEL_LABELS, required: ["unit", "gallons"], guess: (rows, at) => trkGuessFuelColumns(rows, at) };
+var MILES_SHEET = /^miles$/i;
+var FUEL_SHEET = /^fuel$/i;
+function scaled(value, places, label) {
+  if (value === void 0) return void 0;
+  return scaledParseNumber(String(value), places, label);
+}
+function commas(plain2) {
+  return plain2.replace(/^(-?)(\d+)/, (_m, sign, digits) => sign + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+}
+var qty = (k, places, trim = false) => commas(scaledFormat(k, places, trim));
+function tagged(list, what) {
+  return list.map((p) => ({ rowNumber: p.rowNumber, reason: `${what}: ${p.reason}` }));
+}
+var MAX_COST_LINES = 60;
+var MAX_COST_NAME = 60;
+var COST_LINE = /^(.+?)\s*[,;|\t]\s*(fixed|variable)\s*(?:[,;|\t]\s*(.*))?$/i;
+function readCostLines(text) {
+  const raw = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
+  if (raw.length > MAX_COST_LINES) throw new AgentInputError(`There are ${raw.length} cost lines; the calculator takes up to ${MAX_COST_LINES}.`);
+  const lines = [];
+  const leftOut = [];
+  raw.forEach((line, i) => {
+    const m = COST_LINE.exec(line);
+    const amountText = (m?.[3] ?? "").trim();
+    if (i === 0 && !m && !/\d/.test(line)) {
+      leftOut.push(`the header line "${line}"`);
+      return;
+    }
+    if (!m) throw new AgentInputError(`Cost line ${i + 1} ("${line}") is not written as "<cost>, fixed or variable, <amount>", for example "Insurance, fixed, 1187.00".`);
+    const label = m[1].trim();
+    const group = m[2].toLowerCase();
+    if (label.length > MAX_COST_NAME) throw new AgentInputError(`The cost name on line ${i + 1} is longer than ${MAX_COST_NAME} characters.`);
+    if (amountText === "") {
+      leftOut.push(`"${label}" (no amount)`);
+      return;
+    }
+    let amount;
+    try {
+      amount = parseAmount(amountText);
+    } catch {
+      throw new AgentInputError(`The amount for "${label}" ("${amountText}") is not dollars and cents.`);
+    }
+    if (amount < 0) throw new AgentInputError(`The amount for "${label}" is below zero. Amounts are zero or more: a credit is typed by taking it off the cost it belongs to.`);
+    lines.push({ label, group, amount });
+  });
+  if (lines.length === 0) throw new AgentInputError('Give the amount of at least one cost, as "<cost>, fixed or variable, <amount>".');
+  return { lines, leftOut };
+}
+var costPerMile = {
+  name: "trucking_cost_per_mile",
+  page: "trucking/cost-per-mile-calculator",
+  section: "trucking",
   kind: "tool",
-  title: "Average cost per coin across several purchases",
-  description: "Works out the average cost per unit of one coin or token across several purchases: total quantity, total paid before fees, total fees, total cost, and total cost divided by total quantity to eight decimal places, with each purchase's own cost per unit beside it. Fees are added to cost or left out, as chosen. Every total is added a second way, every divided figure is multiplied back to give its cost, and the average is checked to lie between the lowest and the highest cost per unit. With a price per unit given, it also shows what the total quantity is worth at that price and the difference from the total cost. Use it when someone asks for their average cost per coin, or their cost per unit across several buys of the same asset. Not for sales or lot matching, not for several different coins in one run, and it does not say what cost basis to report.",
-  question: "I bought Bitcoin three times this year. What is my average cost per coin with the fees included?",
+  title: "Trucking cost per mile, fixed and variable",
+  description: "Works out what a truck or small fleet cost to run per mile for a period: each cost typed for the period, marked fixed or variable, is divided by the miles driven, with the fixed and variable subtotals and total cost per mile to a tenth of a cent. With revenue for the same period, also revenue per mile and what is left per mile after costs. Checked: every cost is on the result once, the subtotals add to total cost, and each per-mile figure is its own dollars divided by the miles (tested by multiplying back, with no division), so the rounded lines are shown to be within rounding of the total. Use it when an owner-operator asks for cost per mile, operating cost per mile, or what is left per mile from their own costs and miles. Not for rate quotes or comparing with industry averages: it holds no rates and no averages, and it does not say what a load is worth.",
+  question: "My truck cost me $14,838.50 to run in March over 10,000 miles. What is my cost per mile, fixed and variable?",
   inputs: [
     {
-      name: "buys",
+      name: "costs",
       kind: "text",
-      label: "Purchases",
-      description: 'The purchases of one asset, one per line as "quantity; amount paid; fee" (semicolons between the three), for example "0.5; 15,000.00; 15.00". Quantity takes up to 8 decimal places; amount paid is the total for the purchase in dollars before the fee; a blank fee is zero. A JSON list also works, each purchase as [quantity, amount paid, fee] or as {"quantity", "amountPaid", "fee"} (no other keys). Up to 200 purchases.',
+      label: "Costs for the period",
+      description: `One cost per line: its name, fixed or variable, and the amount for the period, separated by commas, semicolons, tabs or "|", for example "Truck payment, fixed, 2156.00" or "Fuel; variable; $5,538.00". Amounts are dollars and cents, zero or more (a credit is taken off the cost it belongs to). Which costs are fixed and which variable is the person's own call. A line with no amount is left out, and a first line not in this shape with no figure in it (such as "Cost, Fixed or variable, Amount") is read as a header; both are named in the answer. A line whose amount cannot be read is refused. Up to 60 lines.`,
       required: true
     },
-    { name: "fees", kind: "choice", label: "Fees", choices: FEE_CHOICES, description: '"added": each purchase costs its amount paid plus its fee. "left out": each costs its amount paid alone (the total of the fees is still shown). The person chooses; it is not picked for them.', required: true },
-    { name: "price", kind: "number", label: "Price per unit to compare with", description: "Optional. A price per unit in dollars, up to 8 decimal places, written without the $ sign (such as 40000 or 0.00001234): the value of the total quantity at that price and its difference from the total cost are shown.", required: false },
-    { name: "asset", kind: "text", label: "Asset", description: "Optional. The asset symbol, such as BTC, for the heading of the result.", required: false }
+    { name: "miles", kind: "number", label: "Miles driven", description: "Miles driven in the same period, more than zero, with up to 3 decimal places.", required: true },
+    { name: "revenue", kind: "amount", label: "Revenue for the period", description: "Optional. Revenue for the same period, zero or more, for revenue per mile and what is left per mile after costs.", required: false },
+    { name: "period", kind: "text", label: "Period", description: 'Optional. A name for the period, such as "March 2026", printed on the result.', required: false }
   ],
   limits: "site",
-  notAdvice: "Mathproven divides total cost by total quantity; it does not match sales to lots, it is not a tax form, and it does not say what to report.",
+  notAdvice: "Mathproven divides the costs typed by the miles typed. It holds no rates and no averages, and it does not say what a mile ought to cost, what a load is worth, or what belongs on a tax form.",
   run({ values }) {
-    const buys = readBuyLines(String(values.buys ?? ""));
-    let price = null;
-    if (values.price !== void 0) {
-      const text2 = String(values.price);
-      if (text2.endsWith("%")) throw new AgentInputError('"price" is a price per unit in dollars, not a percent.');
-      try {
-        price = scaledParse(text2, CX_PRICE_PLACES, "price");
-      } catch {
-        throw new AgentInputError(`"price" "${text2}" is not a price with up to 8 decimal places.`);
-      }
-      if (price < 0n) throw new AgentInputError('"price" must be zero or more.');
+    const { lines, leftOut } = readCostLines(String(values.costs ?? ""));
+    const milesK = scaledParseNumber(String(values.miles), 3, "miles");
+    if (milesK <= 0) throw new AgentInputError("Miles must be more than zero.");
+    const revenue = values.revenue === void 0 ? null : values.revenue;
+    if (revenue !== null && revenue < 0) throw new AgentInputError("Revenue must be zero or more.");
+    const period = typeof values.period === "string" ? values.period.trim() : "";
+    const r = trkCostPerMile({ period, lines, milesK, revenue });
+    const parts = [
+      `${period ? `${period}: ` : ""}${r.lines.length} cost(s) over ${qty(r.milesK, 3, true)} miles. Total cost ${formatUSD(r.totalCents)}, ${trkPerMileText(r.totalPerMileK)} a mile: fixed ${formatUSD(r.fixedCents)} (${trkPerMileText(r.fixedPerMileK)} a mile) and variable ${formatUSD(r.variableCents)} (${trkPerMileText(r.variablePerMileK)} a mile).`
+    ];
+    if (r.revenue !== null && r.revenuePerMileK !== null && r.netCents !== null && r.netPerMileK !== null) {
+      parts.push(`Revenue ${formatUSD(r.revenue)} is ${trkPerMileText(r.revenuePerMileK)} a mile; left after costs ${formatUSD(r.netCents)}, ${trkPerMileText(r.netPerMileK)} a mile.`);
     }
-    const asset = String(values.asset ?? "").trim().toUpperCase().slice(0, 20);
-    const r = cxAverageCost({ buys, feeHandling: feeHandlingOf(values.fees), price });
-    const t = cxAverageCostTables(r);
-    const summary = asset ? [t.summary[0], ["Asset", asset], ...t.summary.slice(1)] : t.summary;
+    parts.push("Each figure is its own dollars divided by the miles, rounded to a tenth of a cent, half away from zero, so the rounded lines can add up to a few tenths of a cent more or less than the total.");
+    if (leftOut.length > 0) parts.push(`Left out: ${leftOut.join(", ")}.`);
     return {
-      summary: averageSummary(r, asset),
+      summary: parts.join(" "),
       tables: [
-        { name: "Average cost", rows: summary },
-        { name: "Buys", rows: t.lines }
+        { name: "Cost per mile", rows: trkCostPerMileTable(r, "display") },
+        { name: "Summary", rows: trkCostPerMileSummary(r, "display") }
       ],
       checks: r.checks
     };
   },
   examples: [
     {
-      label: "The page's worked example: three purchases of one coin, fees added to cost, compared with $40,000.00 per unit",
-      args: { buys: "0.5; 15,000.00; 15.00\n0.25; 10,000.00; 10.00\n0.1; 4,500.00; 4.50", fees: "added", price: "40000.00", asset: "BTC" },
+      label: "The page's worked example: March 2026, eight costs, 10,000 miles, $19,254.00 of revenue",
+      args: {
+        costs: "Truck payment, fixed, 2156.00\nInsurance, fixed, 1187.00\nPermits and plates, fixed, 166.00\nFuel, variable, 5538.00\nMaintenance and repairs, variable, 746.00\nTires, variable, 317.00\nTolls, variable, 128.50\nDriver pay, variable, $4,600.00",
+        miles: "10,000",
+        revenue: "19,254.00",
+        period: "March 2026"
+      },
       verified: true,
       contains: [
-        "total quantity 0.85",
-        "$29,500.00",
-        "$29.50",
-        "$29,529.50",
-        "$34,740.58823529",
-        "$34,000.00",
-        "$4,470.50",
-        "| 1 | 0.5 | 15015.00 | 30030.00000000 |",
-        "| 2 | 0.25 | 10010.00 | 40040.00000000 |",
-        "| 3 | 0.1 | 4504.50 | 45045.00000000 |"
+        "| Truck payment | Fixed | $2,156.00 | $0.216 |",
+        "| Insurance | Fixed | $1,187.00 | $0.119 |",
+        "| Permits and plates | Fixed | $166.00 | $0.017 |",
+        "| Fixed costs |  | $3,509.00 | $0.351 |",
+        "| Fuel | Variable | $5,538.00 | $0.554 |",
+        "| Maintenance and repairs | Variable | $746.00 | $0.075 |",
+        "| Tires | Variable | $317.00 | $0.032 |",
+        "| Tolls | Variable | $128.50 | $0.013 |",
+        "| Driver pay | Variable | $4,600.00 | $0.460 |",
+        "| Variable costs |  | $11,329.50 | $1.133 |",
+        "| Total cost |  | $14,838.50 | $1.484 |",
+        "| Revenue |  | $19,254.00 | $1.925 |",
+        "| Left after costs |  | $4,415.50 | $0.442 |",
+        "| Total cost per mile | $1.484 |"
       ]
-    },
-    {
-      label: "The page's worked example with fees left out",
-      args: { buys: '[["0.5", "15000.00", "15.00"], ["0.25", "10000.00", "10.00"], ["0.1", "4500.00", "4.50"]]', fees: "left out" },
-      verified: true,
-      contains: ["total cost $29,500.00", "$34,705.88235294"]
     }
   ]
 };
-var capitalGains = {
-  name: "crypto_capital_gains_worksheet",
-  page: "crypto/capital-gains-worksheet",
-  section: "crypto",
+var fuelCardLedger = {
+  name: "fuel_card_ledger_by_jurisdiction",
+  page: "trucking/fuel-card-ledger",
+  section: "trucking",
   kind: "tool",
-  title: "Crypto capital gains worksheet, lot by lot, from an exchange export",
-  description: "Builds a lot-by-lot gains worksheet from an exchange or wallet export of buys and sales (.csv or .xlsx): each sale is matched to the lots it came from under the method chosen (first in, first out, or highest cost first), giving asset, quantity, date acquired, date disposed, proceeds, cost basis and gain or loss per row, plus the lots still held. A second lot engine written a different way has to agree; quantity and cost are proved conserved per asset and per lot, each sale's proceeds are split by quantity to the cent, and a sale larger than the holdings before it is listed and never given a zero basis. Transfers, rewards and swaps are listed, not matched; lots are pooled per asset across accounts. Use it when someone needs gains and losses or cost basis per sale worked out from their own trade history, as at tax time. Not a tax form, it does not pick the method, and it does not say what to report.",
-  question: "Can you work out my crypto capital gains from this exchange export, first in first out, with fees included?",
+  title: "Fuel-card statement to a fuel ledger by jurisdiction and unit",
+  description: `Reads a fuel-card transaction export (.csv or .xlsx, one row per purchase) and adds up gallons and dollars per jurisdiction (state or province) and per jurisdiction and unit, tied to the total gallons and dollars printed on the statement. When the jurisdiction column is blank, the two-letter code at the end of a location such as "Amarillo, TX" is used; rows that name no jurisdiction stay in the totals and are listed separately, never dropped. Checked: every row is in exactly one bucket or on that list, the buckets re-add to all rows in a second pass, the totals equal the statement's, and every row is used, listed as left out (the statement's own total line) or listed as unreadable. Use it when a trucker wants fuel purchases by state from a fuel card statement, or wants a statement's rows tied to its totals. Not for working out fuel tax or miles per gallon (it reads no miles), and it holds no tax rates.`,
+  question: "Can you total the gallons and dollars by state and by truck from my fuel card statement and tie them to the statement totals?",
   inputs: [
     {
-      name: "tradeExport",
+      name: "statement",
       kind: "file",
-      label: "Trade export",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date (and time), type (buy or sell), asset, quantity and total cost or proceeds are needed; fee and account are used when present. Rows of any other type (transfers, rewards, conversions or swaps) are listed and not used. In a workbook, a sheet named Trades is the one read.",
+      label: "Fuel-card statement",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and one row per fuel purchase: gallons are needed; date, jurisdiction (state or province), location, amount, unit and card or driver are used when present. A workbook with a sheet named Fuel is read from that sheet.",
       required: true
     },
-    { name: "method", kind: "choice", label: "Lot method", choices: METHOD_CHOICES, description: '"first in first out" takes the oldest lot first; "highest cost first" takes the lot with the highest cost per unit first. The person chooses; it is not picked for them.', required: true },
-    { name: "fees", kind: "choice", label: "Fees", choices: FEE_CHOICES, description: '"added": each purchase fee is added to its cost and each sale fee is subtracted from its proceeds. "left out": fees are not used. The person chooses; it is not picked for them.', required: true },
-    columnsInput("Trade export", GAINS_TRADE_COLUMNS)
+    { name: "statementGallons", kind: "number", label: "Statement total gallons", description: "Optional. The total gallons printed on the statement, up to 3 decimal places, for the rows to be tied to.", required: false },
+    { name: "statementAmount", kind: "amount", label: "Statement total dollars", description: "Optional. The total dollars printed on the statement, for the rows to be tied to.", required: false },
+    columnsInput("Fuel-card statement", FUEL_COLUMNS)
   ],
   limits: "site",
-  notAdvice: "Mathproven builds a worksheet of your own trades under the method you picked; it is not a tax form, is not in any agency's form layout, and does not say what to report.",
+  // The statement totals the person typed: when only these fail, the page still shows its ledger beside them.
+  comparisonChecks: ["trk-fl-statement-gallons", "trk-fl-statement-amount"],
+  notAdvice: "Mathproven puts each row of the statement in one bucket, adds them up and ties them to the totals typed; it holds no tax rates, does not choose a jurisdiction for a row that names none, and does not say what is owed to anyone.",
   run({ files, values }) {
-    const file = preferSheet(oneFile(files, "tradeExport"), TRADES_SHEET);
-    const mapping = mapColumns(file, GAINS_TRADE_COLUMNS, values.columns, "Trade export");
-    const method = values.method === "highest cost first" ? "hcfo" : "fifo";
-    const feeHandling = feeHandlingOf(values.fees);
-    const x = cxExtractTrades(file.rows, mapping);
-    const problems = [...x.problems, ...x.trades.filter((t2) => t2.quantity === 0n).map((t2) => ({ rowNumber: t2.rowNumber, reason: "no quantity" }))];
-    const trades = x.trades.filter((t2) => t2.quantity > 0n);
-    const r = cxCapitalGainsWorksheet({ trades, method, feeHandling });
-    const t = cxGainsTables(r);
-    const held = /* @__PURE__ */ new Map();
-    for (const lot of r.remaining) {
-      const m = held.get(lot.asset) ?? { q: 0n, c: 0 };
-      held.set(lot.asset, { q: m.q + lot.quantity, c: m.c + lot.costBasis });
-    }
-    const sales = trades.filter((tr) => tr.side === "sell").length;
-    const stillHeld = held.size === 0 ? "Nothing is left in any lot." : `Still held: ${[...held].map(([asset, h]) => `${quantityText(h.q)} ${asset} carrying ${formatUSD(h.c)} of cost basis`).join("; ")}.`;
-    const summary = [
-      `${METHOD_NAMES[method]}, fees ${feeHandling === "adjust" ? "added to cost and subtracted from proceeds" : "left out"}: ${sales} sale(s) matched into ${r.rows.length} worksheet row(s). Proceeds ${formatUSD(r.totalProceeds)}, cost basis ${formatUSD(r.totalCostBasis)}, gain or loss ${formatUSD(r.totalGain)}.`,
-      stillHeld,
-      x.otherRows ? `${x.otherRows} row(s) that are neither a buy nor a sale (transfers, rewards, conversions or swaps of one coin into another) are not used; they are listed on the certificate.` : "",
-      "Lots are pooled per asset across every account or wallet in the file."
-    ].filter(Boolean);
+    const file = preferSheet(oneFile(files, "statement"), FUEL_SHEET);
+    const x = trkExtractFuelCard(file.rows, mapColumns(file, FUEL_COLUMNS, values.columns, "Fuel-card statement"));
+    const r = trkBuildFuelLedger({
+      rows: x.rows,
+      typedGallonsK: scaled(values.statementGallons, 3, "statement gallons"),
+      typedAmount: values.statementAmount
+    });
+    const t = trkLedgerTables(r);
+    const looseGallons = r.unassigned.reduce((n, u) => n + u.gallonsK, 0);
+    const looseAmount = r.unassigned.reduce((n, u) => n + u.amount, 0);
+    const loose = r.unassigned.length === 0 ? "Every row names a jurisdiction." : `${r.unassigned.length} row(s) name no jurisdiction (${qty(looseGallons, 3)} gallons, ${formatUSD(looseAmount)}): they are in the totals, in no jurisdiction, and listed separately.`;
     return {
-      summary: summary.join(" "),
+      summary: `${r.totalCount} fuel row(s), ${qty(r.totalGallonsK, 3)} gallons and ${formatUSD(r.totalAmount)} in all. ${qty(r.totalGallonsK - looseGallons, 3)} gallons and ${formatUSD(r.totalAmount - looseAmount)} are in ${r.jurisdictions.length} jurisdiction(s), split into ${r.buckets.length} jurisdiction and unit bucket(s). ${loose}`,
       tables: [
-        { name: "Worksheet", rows: t.rows },
-        { name: "Sales with no lot", rows: t.shortfalls },
-        { name: "Lots still held", rows: t.remaining }
-      ],
-      checks: [...r.checks, ...sheetRowChecks(problems, x.skipped)]
-    };
-  },
-  examples: [
-    {
-      label: "The page's worked example: two purchases and two sales of BTC, first in first out, fees added",
-      args: { tradeExport: "fixture:crypto/exchange-trades.csv", method: "first in first out", fees: "added" },
-      verified: true,
-      contains: ["Proceeds $50,949.00", "cost basis $38,038.00", "gain or loss $12,911.00", "0.3 BTC carrying $12,012.00", "14985.00", "9009.00", "5976.00", "27972.00", "21021.00", "6951.00", "7992.00", "8008.00", "-16.00"]
-    },
-    {
-      label: "The same export, highest cost first",
-      args: { tradeExport: "fixture:crypto/exchange-trades.csv", method: "highest cost first", fees: "added" },
-      verified: true,
-      contains: ["cost basis $41,041.00", "gain or loss $9,908.00"]
-    },
-    {
-      label: "A sale larger than the holdings before it is not verified",
-      args: { tradeExport: "Timestamp,Transaction Type,Asset,Quantity Transacted,Subtotal,Fees\n2026-01-05 10:15:00,Buy,BTC,1,30000.00,30.00\n2026-03-15 16:45:00,Sell,BTC,1.5,45000.00,45.00\n", method: "first in first out", fees: "added" },
-      verified: false,
-      failedCheck: "cx-gain-holdings"
-    },
-    {
-      label: "A trade row whose total cannot be read is not verified",
-      args: { tradeExport: "Timestamp,Transaction Type,Asset,Quantity Transacted,Subtotal,Fees\n2026-01-05 10:15:00,Buy,BTC,1,30000.00,30.00\n2026-03-15 16:45:00,Sell,BTC,0.5,2OOOO.00,15.00\n", method: "first in first out", fees: "added" },
-      verified: false,
-      failedCheck: "rows-read"
-    }
-  ]
-};
-var holdingPeriod = {
-  name: "crypto_holding_period_split",
-  page: "crypto/holding-period-split",
-  section: "crypto",
-  kind: "tool",
-  title: "Short-term and long-term split of a crypto gains worksheet",
-  description: "Splits a lot-by-lot gains worksheet (.csv or .xlsx, one row per lot sold with date acquired, date disposed, proceeds and cost basis) into rows held one year or less and rows held more than one year, often called short-term and long-term, with the row count, proceeds, cost basis and gain or loss of each group, and every row with its days held and the date its one-year line falls on. The one-year line is worked out two ways that have to agree on every row (the count starts the day after the date acquired), group totals are added a second way, a gain column or total line in the file is checked against the rows, and rows disposed within a day of the line are flagged. Use it when someone asks how much of their crypto gain is short-term and how much long-term, from a worksheet they already have. Not for building the worksheet from raw trades or for tax rates, and it does not say which rule applies or what to report.",
-  question: "How much of my crypto gain this year is short-term and how much is long-term? Here is my gains worksheet.",
-  inputs: [
-    {
-      name: "gainsWorksheet",
-      kind: "file",
-      label: "Gains worksheet",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per lot sold: date acquired, date disposed, proceeds and cost basis are needed; asset, quantity and a gain or loss column are used when present. A total line is checked against the rows. A blank cost basis is unreadable, never zero.",
-      required: true
-    },
-    columnsInput("Gains worksheet", HELD_COLUMNS)
-  ],
-  limits: "site",
-  notAdvice: "Mathproven applies the rule stated on the page (the count starts the day after the date acquired, and a row is held more than one year when the date disposed is on or after that day one year later), using dates only; it counts and adds, it is not a tax form, and it does not say what to report.",
-  run({ files, values }) {
-    const file = oneFile(files, "gainsWorksheet");
-    const x = cxExtractHeldRows(file.rows, mapColumns(file, HELD_COLUMNS, values.columns, "Gains worksheet"));
-    if (x.rows.length === 0 && x.problems.length === 0) throw new Error("No row with a date acquired and a date disposed was found under the header row.");
-    const r = cxHoldingPeriodSplit(x.rows, x.fileTotal);
-    const t = cxHoldingPeriodTables(r);
-    const group = r.groups.map((g) => `${CX_HELD_NAMES[g.held]}: ${g.count} row(s), proceeds ${formatUSD(g.proceeds)}, cost basis ${formatUSD(g.costBasis)}, gain or loss ${formatUSD(g.gain)}.`);
-    return {
-      summary: [...group, `Together: ${r.lines.length} row(s), proceeds ${formatUSD(r.totalProceeds)}, cost basis ${formatUSD(r.totalCostBasis)}, gain or loss ${formatUSD(r.totalGain)}.`, "Rule applied: the count starts the day after the date acquired, and a row is held more than one year when the date disposed is on or after that day one year later."].join(" "),
-      tables: [
-        { name: "By holding period", rows: t.summary },
-        { name: "Rows", rows: t.rows }
+        { name: "By jurisdiction", rows: t.jurisdictions },
+        { name: "By jurisdiction and unit", rows: t.buckets },
+        { name: "No jurisdiction", rows: t.unassigned }
       ],
       checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
     };
   },
   examples: [
     {
-      label: "The page's worked example: four lots of BTC and ETH, one disposed on the first day past its one-year line",
-      args: { gainsWorksheet: "fixture:crypto/lot-worksheet.csv" },
+      label: "The page's worked example: six statement rows, totals of 1,680.000 gallons and $5,853.46",
+      args: { statement: "fixture:trucking/fuel-card-statement.csv", statementGallons: "1,680.000", statementAmount: "$5,853.46" },
       verified: true,
       contains: [
-        "One year or less: 2 row(s), proceeds $19,985.00, cost basis $13,209.00, gain or loss $6,776.00",
-        "More than one year: 2 row(s), proceeds $35,964.00, cost basis $29,029.00, gain or loss $6,935.00",
-        "proceeds $55,949.00, cost basis $42,238.00, gain or loss $13,711.00",
-        "| 319 | 2026-01-06 | One year or less |",
-        "| 366 | 2026-01-06 | More than one year |",
-        "| 434 | 2026-02-11 | More than one year |",
-        "| 204 | 2025-03-11 | One year or less |",
-        "Within a day of the line, where one day decides the group: row(s) 3"
+        "| NM | 1 | 299.500 | 1063.23 |",
+        "| OK | 2 | 400.500 | 1385.73 |",
+        "| TX | 2 | 900.000 | 3136.50 |",
+        "| (no jurisdiction) | 1 | 80.000 | 268.00 |",
+        "| Total | 6 | 1680.000 | 5853.46 |",
+        "| NM | 14 | 1 | 299.500 | 1063.23 |",
+        "| OK | 12 | 1 | 200.250 | 690.86 |",
+        "| OK | 14 | 1 | 200.250 | 694.87 |",
+        "| TX | 12 | 1 | 450.000 | 1575.00 |",
+        "| TX | 14 | 1 | 450.000 | 1561.50 |",
+        "| 8 | 2026-08-05 | Yard tank fill | 14 | 4428 | 80.000 | 268.00 |",
+        "1,600.000 gallons and $5,585.46",
+        "1,680.000 gallons and $5,853.46"
       ]
     },
     {
-      label: "A total line that does not equal the rows is not verified",
-      args: { gainsWorksheet: "Asset,Date acquired,Date disposed,Proceeds,Cost basis\nBTC,2025-01-05,2025-11-20,14985.00,9009.00\nBTC,2025-02-10,2026-04-20,7992.00,8008.00\nTotal,,,23977.00,17017.00\n" },
+      label: "A statement whose rows do not add up to its printed dollar total is not verified",
+      args: { statement: "fixture:trucking/fuel-card-statement.csv", statementGallons: "1,680.000", statementAmount: "$5,835.46" },
       verified: false,
-      failedCheck: "hp-file-proceeds"
+      failedCheck: "trk-fl-statement-amount"
     },
     {
-      label: "A row with a blank cost basis is not verified",
-      args: { gainsWorksheet: "Asset,Date acquired,Date disposed,Proceeds,Cost basis\nBTC,2025-01-05,2025-11-20,14985.00,9009.00\nBTC,2025-02-10,2026-04-20,7992.00,\n" },
+      label: "A row whose gallons cannot be read is not verified",
+      args: { statement: "Date,State,Unit,Gallons,Amount\n2026-07-03,TX,12,450.000,1575.00\n2026-07-09,OK,12,2OO.250,690.86\n" },
       verified: false,
       failedCheck: "rows-read"
     }
   ]
 };
-function readAccountTotals(raw) {
-  return raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "").map((l) => {
-    const parts = l.split("|").map((s) => s.trim());
-    if (parts.length < 2 || parts.length > 4) throw new AgentInputError(`Each line of "statementByAccount" is "account | total proceeds | cost basis | number of sales", the last two optional: "${l.slice(0, 80)}".`);
-    return { account: parts[0], proceeds: parts[1], basis: parts[2] ?? "", count: parts[3] ?? "" };
-  });
-}
-var NO_ACCOUNT = "(no account)";
-var shownAccount = (account) => account === "" ? NO_ACCOUNT : account;
-function typedTotal(account, proceeds, basis, count) {
-  const where = account === "" ? "the sales with no account" : `account ${account}`;
-  const cents = (text2, what) => {
-    try {
-      return parseAmount(text2);
-    } catch {
-      throw new AgentInputError(`The ${what} typed for ${where}, "${text2}", is not an amount in dollars and cents.`);
-    }
-  };
-  if (proceeds === "") throw new AgentInputError(`Type the total proceeds printed on the statement for ${where}.`);
-  if (count !== "" && !/^\d+$/.test(count)) throw new AgentInputError("The number of sales must be a whole number.");
-  return { account, proceeds: cents(proceeds, "total proceeds"), ...basis === "" ? {} : { basis: cents(basis, "cost basis") }, ...count === "" ? {} : { count: Number(count) } };
-}
-var proceedsTieOut = {
-  name: "crypto_proceeds_tie_out",
-  page: "crypto/proceeds-tie-out",
-  section: "crypto",
-  kind: "tool",
-  title: "Crypto proceeds tie-out: an export against a broker statement",
-  description: "Adds up the sales in a person's own exchange or wallet export (.csv or .xlsx) and sets them against the totals typed from a broker statement: total proceeds and each account's proceeds side by side with the difference, plus cost basis and the number of sales wherever those are typed, and the export broken down by asset and by month so a difference can be located. Asset and month totals are re-added to the export total in a separate pass, every sale is counted once, and buys, transfers, rewards and swaps are listed and not added up. When only the comparison with the typed figures fails, the export's own totals and breakdown are still given, marked not verified, so the difference can be located. Use it when the proceeds on a broker or exchange statement do not match someone's own records, or to confirm that they do. Not for working out gains or cost basis, and it does not say which figure is right or what belongs on a return.",
-  question: "The total proceeds on my exchange tax statement do not match my own trade export. Where is the difference?",
-  inputs: [
-    {
-      name: "tradeExport",
-      kind: "file",
-      label: "Trade or sales export",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date, asset and proceeds are needed; type, quantity, fee, cost basis and account are used when present. With a type column only sales are added up; with none, every row is a sale. In a workbook, a sheet named Trades is the one read.",
-      required: true
-    },
-    { name: "statementProceeds", kind: "amount", label: "Total proceeds on the statement", description: "The total proceeds printed on the broker statement, when the export has one account or no account column. For several accounts, give statementByAccount instead.", required: false },
-    { name: "statementBasis", kind: "amount", label: "Cost basis on the statement", description: "Optional, with statementProceeds: the total cost basis printed on the statement.", required: false },
-    { name: "statementSales", kind: "number", label: "Number of sales on the statement", description: "Optional, with statementProceeds: the number of sales the statement lists, a whole number.", required: false },
-    {
-      name: "statementByAccount",
-      kind: "text",
-      label: "Statement totals by account",
-      description: 'For an export with several accounts: one line per account as "account | total proceeds | cost basis | number of sales", the last two optional, with each account named as it is in the export, for example "Main | 4,889.75"; sales with a blank account are named "(no account)". Every account in the export needs a line for the result to tie out.',
-      required: false
-    },
-    { name: "proceedsLessFees", kind: "boolean", label: "Take proceeds less fees", description: "Optional. true takes each sale's proceeds as its amount minus its fee; without it, proceeds are taken as written in the export.", required: false },
-    columnsInput("Trade or sales export", TIE_OUT_TRADE_COLUMNS)
-  ],
-  limits: "site",
-  // The comparisons with what the person typed from the statement; every other check is of the export's own arithmetic.
-  comparisonChecks: ["cx-tie-proceeds", "cx-tie-accounts", "cx-tie-basis", "cx-tie-count"],
-  notAdvice: "Mathproven shows where the arithmetic differs; it does not say which figure is right or what belongs on a return.",
-  run({ files, values }) {
-    const file = preferSheet(oneFile(files, "tradeExport"), TRADES_SHEET);
-    const mapping = mapColumns(file, TIE_OUT_TRADE_COLUMNS, values.columns, "Trade or sales export");
-    const x = cxExtractTrades(file.rows, mapping, mapping.columns.type < 0 ? "sell" : void 0);
-    const disposals = cxDisposalsFrom(x.trades, values.proceedsLessFees === true);
-    const buys = x.trades.filter((t2) => t2.side === "buy");
-    const skipped = [...x.skipped, ...buys.map((t2) => ({ rowNumber: t2.rowNumber, reason: "a buy (only sales are added up)" }))].sort((a, b) => a.rowNumber - b.rowNumber);
-    const otherRows = x.otherRows + buys.length;
-    if (disposals.length === 0) {
-      const unread = x.problems.length ? ` ${x.problems.length} row(s) could not be read: ${x.problems.slice(0, 10).map((p) => `row ${p.rowNumber} (${p.reason})`).join(", ")}.` : "";
-      throw new AgentInputError(`There are no sales in the export to add up.${unread}`);
-    }
-    const accounts = [...new Set(disposals.map((d) => d.account))].sort();
-    const accountList = accounts.map(shownAccount).join(", ");
-    const single = values.statementProceeds !== void 0;
-    const byAccount = values.statementByAccount !== void 0;
-    if (single && byAccount) throw new AgentInputError("Give either statementProceeds (one account) or statementByAccount (one line per account), not both.");
-    if (!single && (values.statementBasis !== void 0 || values.statementSales !== void 0)) throw new AgentInputError("statementBasis and statementSales go with statementProceeds; for several accounts, put them on each line of statementByAccount.");
-    const reported = [];
-    if (single) {
-      if (accounts.length > 1) throw new AgentInputError(`The export's sales are in ${accounts.length} accounts (${accountList}). Give the statement's totals for each with statementByAccount, one line per account, for example "${shownAccount(accounts[0])} | 1,234.56".`);
-      const cents = values.statementProceeds;
-      const basis = values.statementBasis;
-      const count = values.statementSales;
-      if (count !== void 0 && !/^\d+$/.test(count)) throw new AgentInputError("The number of sales must be a whole number.");
-      reported.push({ account: accounts[0], proceeds: cents, ...basis === void 0 ? {} : { basis }, ...count === void 0 ? {} : { count: Number(count) } });
-    } else if (byAccount) {
-      const seen = /* @__PURE__ */ new Set();
-      for (const line of readAccountTotals(String(values.statementByAccount))) {
-        const typed = line.account.toLowerCase() === NO_ACCOUNT ? "" : line.account;
-        const account = accounts.find((a) => a === typed) ?? accounts.find((a) => a.toLowerCase() === typed.toLowerCase());
-        if (account === void 0) throw new AgentInputError(`The export has no sales in an account named "${line.account}". The accounts its sales are in: ${accountList}.`);
-        if (seen.has(account)) throw new AgentInputError(`Account ${shownAccount(account)} has more than one line in statementByAccount.`);
-        seen.add(account);
-        reported.push(typedTotal(account, line.proceeds, line.basis, line.count));
-      }
-      if (reported.length === 0) throw new AgentInputError("statementByAccount has no lines in it.");
-    } else {
-      throw new AgentInputError(`Type the total proceeds from the broker statement: statementProceeds for one account, or statementByAccount with one line per account (the accounts the export's sales are in: ${accountList}).`);
-    }
-    const r = cxProceedsTieOut({ disposals, reported });
-    const t = cxTieOutTables(r);
-    const list = (lines) => lines.map((l) => `${l.key} ${formatUSD(l.proceeds)}`).join(", ");
-    const summary = [
-      `${r.count} sale(s) in the export add up to ${formatUSD(r.totalProceeds)} against ${formatUSD(r.reportedProceeds)} typed from the statement, a difference of ${formatUSD(r.difference)}.`,
-      `By asset: ${list(r.byAsset)}. By month: ${list(r.byMonth)}.`,
-      otherRows ? `${otherRows} row(s) that are not sales (buys, transfers, rewards, conversions or swaps) are not added up; they are listed on the certificate.` : "",
-      values.proceedsLessFees === true ? "Each sale's proceeds are its amount minus its fee." : "Proceeds are taken as written in the export."
-    ].filter(Boolean);
-    return {
-      summary: summary.join(" "),
-      tables: [
-        { name: "Accounts", rows: t.accounts },
-        { name: "By asset", rows: t.byAsset },
-        { name: "By month", rows: t.byMonth }
-      ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, skipped)]
-    };
-  },
-  examples: [
-    {
-      label: "The page's worked example: five sales in one account against $4,889.75 on the statement, not verified, with the breakdown that puts the $310.25 at the SOL sale in February",
-      args: { tradeExport: "fixture:crypto/sales-export.csv", statementProceeds: "4,889.75" },
-      verified: false,
-      failedCheck: "cx-tie-proceeds",
-      contains: [
-        "expected $4,889.75, found $5,200.00): off by $310.25",
-        "They are NOT a verified result",
-        "add up to $5,200.00 against $4,889.75 typed from the statement, a difference of $310.25",
-        "By asset: BTC $3,350.00, ETH $1,539.75, SOL $310.25",
-        "By month: 2026-01 $1,890.50, 2026-02 $2,410.25, 2026-03 $899.25",
-        "| Main | 5 | 5200.00 | 4889.75 | 310.25 |",
-        "| SOL | 1 | 310.25 | 295.00 |",
-        "| 2026-02 | 2 | 2410.25 | 2095.00 |"
-      ]
-    },
-    {
-      label: "The same export against a statement that prints $5,200.00: the breakdown by asset and by month",
-      args: { tradeExport: "fixture:crypto/sales-export.csv", statementProceeds: "5,200.00" },
-      verified: true,
-      contains: ["add up to $5,200.00", "BTC $3,350.00", "ETH $1,539.75", "SOL $310.25", "2026-01 $1,890.50", "2026-02 $2,410.25", "2026-03 $899.25"]
-    },
-    {
-      label: "Statement totals typed per account, with cost basis and the number of sales",
-      args: { tradeExport: "fixture:crypto/sales-export.csv", statementByAccount: "Main | 5,200.00 | 4,705.00 | 5" },
-      verified: true,
-      contains: ["add up to $5,200.00", "| Main | 5 | 5200.00 | 5200.00 | 0.00 | 4705.00 | 4705.00 | 0.00 |"]
-    },
-    {
-      label: "A sale whose proceeds cannot be read is not verified, and no figures are given even though the statement total matches the rest",
-      args: { tradeExport: "Date Sold,Asset,Proceeds,Account\n2026-01-14,BTC,1250.00,Main\n2026-02-19,SOL,31O.25,Main\n", statementProceeds: "1,250.00" },
-      verified: false,
-      failedCheck: "rows-read"
-    }
-  ]
-};
-var fileSlug = (text2) => text2.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
 var TEMPLATE_ROWS = {
-  Trades: () => "One per transaction, under the header row",
-  Accounts: (o) => `${o.accountCount} numbered`,
-  Log: () => "Name and year filled in",
-  Instructions: () => "What each column holds"
+  Miles: () => "One for the miles driven in a jurisdiction, under the header row",
+  Fuel: () => "One per fuel purchase, under the header row",
+  Units: (o) => `${o.unitCount} numbered`,
+  Log: () => "Carrier, year, and quarter filled in",
+  Instructions: () => "What each sheet and column holds"
 };
-var tradeLogTemplate = {
-  name: "crypto_trade_log_template",
-  page: "crypto/trade-log-template",
-  section: "crypto",
+var fileSlug = (text) => text.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+var logTemplate = {
+  name: "mileage_and_fuel_log_template",
+  page: "trucking/mileage-and-fuel-log-template",
+  section: "trucking",
   kind: "template",
-  title: "Blank crypto trade log workbook (Excel)",
-  description: "Builds a blank Excel trade log (.xlsx) for a year of crypto buys and sales: a Trades sheet with date, type, asset, quantity, total USD, fee USD, cost basis USD, account and notes columns, an Accounts sheet with the number of numbered rows asked for, a Log sheet with the name and year, and an Instructions sheet saying what each column holds. The finished file is read back before it is handed over: its sheet names, header rows and row counts are compared with what was asked for, the Trades header is matched the way the gains worksheet and the proceeds tie-out read it, and no cell holds a formula. Use it when someone wants a spreadsheet to keep track of their crypto trades through the year or for tax season. Not a calculator: it holds values only and works nothing out.",
-  question: "Can you make me a spreadsheet to log my crypto trades for 2026? I use three exchanges and wallets.",
+  title: "Mileage and fuel log workbook for a quarter (Excel)",
+  description: "Builds a blank Excel workbook for logging one quarter of miles and fuel purchases: a Miles sheet (date, unit, jurisdiction, miles, trip or load, notes), a Fuel sheet (date, unit, jurisdiction, location, gallons, amount, card or driver, notes), a numbered Units list, a Log sheet with the carrier, year and quarter filled in, and an Instructions sheet. Values only, no formulas. Before it is handed over, the finished file is read back and checked: sheet names, header rows and row counts, the Miles sheet first, its header row matched and its rows read the way the quarterly fuel tax worksheet reads miles, and the Fuel sheet found by name and matched and read the way the fuel tools read fuel purchases, each reading as empty. Use it when an owner-operator or small fleet wants a log to keep miles by state and fuel receipts for the quarterly fuel tax. Not for adding anything up: it holds no rates and no due dates, and it does not say what a mileage or fuel record has to hold.",
+  question: "Can you make me a spreadsheet to log my miles by state and my fuel purchases for the fourth quarter?",
   inputs: [
-    { name: "name", kind: "text", label: "Name", description: "Optional. Whose trades the log holds, printed on the Log sheet and used in the file name; up to 120 characters.", required: false },
-    { name: "year", kind: "year", label: "Year", description: "Optional. The year the log covers, four digits from 2000 to 2099, printed on the Log sheet and used in the file name.", required: false },
-    { name: "accountCount", kind: "number", label: "Number of accounts and wallets", description: "Optional. How many numbered rows the Accounts sheet starts with, a whole number from 1 to 50; 2 when not given, as on the page.", required: false }
+    { name: "carrier", kind: "text", label: "Carrier name", description: "Optional. The carrier the log is kept for, up to 120 characters, written on the Log sheet.", required: false },
+    { name: "year", kind: "year", label: "Year", description: "Optional. The year the log covers, four digits from 2000 to 2099, written on the Log sheet.", required: false },
+    { name: "quarter", kind: "choice", label: "Quarter", description: "Optional. The quarter of that year: 1 (January to March), 2 (April to June), 3 (July to September) or 4 (October to December).", required: false, choices: ["1", "2", "3", "4"] },
+    { name: "unitCount", kind: "number", label: "Number of trucks or units", description: `Optional. How many numbered rows the Units sheet starts with, a whole number from 1 to ${TRK_TEMPLATE_MAX_UNITS}. Without it, 1.`, required: false }
   ],
   limits: "free",
-  notAdvice: "Mathproven builds a layout to fill in; it holds values only, with no formulas, so it does not calculate, and it does not say what to report.",
+  notAdvice: "Mathproven builds a layout of column names and blank rows; it holds no rates, no dates on which anything is due, and no rule about what a mileage or fuel record has to hold or how long it is kept.",
   run({ values }) {
-    const countText = values.accountCount === void 0 ? "2" : String(values.accountCount);
-    if (!/^\d+$/.test(countText)) throw new AgentInputError("The number of accounts and wallets must be a whole number from 1 to 50.");
-    const options = { owner: String(values.name ?? ""), year: values.year === void 0 ? "" : String(values.year), accountCount: Number(countText), siteUrl: SITE_URL };
-    const sheets = cxTradeLogTemplateSheets(options);
+    const countText = values.unitCount === void 0 ? "1" : String(values.unitCount);
+    if (!/^\d+$/.test(countText)) throw new AgentInputError(`The number of units must be a whole number from 1 to ${TRK_TEMPLATE_MAX_UNITS}.`);
+    const options = {
+      carrier: typeof values.carrier === "string" ? values.carrier : "",
+      year: values.year === void 0 ? "" : String(values.year),
+      quarter: typeof values.quarter === "string" ? values.quarter : "",
+      unitCount: Number(countText),
+      siteUrl: SITE_URL
+    };
+    const sheets = trkLogTemplateSheets(options);
     const bytes = writeXlsx(sheets);
-    const checks = cxVerifyTradeLogTemplate(options, bytes);
-    const suggestedName = `${["crypto-trade-log", fileSlug(options.owner), options.year.trim()].filter(Boolean).join("-")}.xlsx`;
-    const rows = sheets.map((s) => [s.name, (s.rows[0] ?? []).map((c) => String(c ?? "")).join(", "), TEMPLATE_ROWS[s.name]?.(options) ?? String(s.rows.length - 1)]);
-    const owner = options.owner.trim();
+    const checks = trkVerifyLogTemplate(options, bytes);
+    const quarter = options.quarter.trim();
+    const suggestedName = `${["mileage-fuel-log", fileSlug(options.carrier), options.year.trim(), quarter ? `q${quarter}` : ""].filter(Boolean).join("-")}.xlsx`;
+    const kept = [options.carrier.trim(), options.year.trim(), quarter ? `quarter ${quarter}` : ""].filter(Boolean).join(", ");
     return {
-      summary: `A blank trade log workbook, ${suggestedName}, with ${sheets.length} sheets: ${sheets.map((s) => s.name).join(", ")}. The Log sheet carries ${owner ? owner : "no name"} and ${options.year ? options.year : "no year"}; the Accounts sheet has rows numbered 1 to ${options.accountCount}, all blank; the Trades sheet has its header row and nothing under it.`,
-      tables: [{ name: "Sheets", rows: [["Sheet", "Columns", "Rows to fill in"], ...rows] }],
+      summary: `A mileage and fuel log workbook${kept ? ` for ${kept}` : ""}, ${suggestedName}: ${sheets.length} sheets (${sheets.map((s) => s.name).join(", ")}), values only with no formulas, and ${options.unitCount} numbered row(s) on the Units sheet. The Miles and Fuel sheets have a header row and nothing under it.`,
+      tables: [
+        {
+          name: "Sheets",
+          rows: [["Sheet", "Columns", "Rows to fill in"], ...sheets.map((s) => [s.name, (s.rows[0] ?? []).map((c) => String(c ?? "")).join(", "), TEMPLATE_ROWS[s.name]?.(options) ?? String(s.rows.length - 1)])]
+        }
+      ],
       checks,
       file: { suggestedName, bytes }
     };
   },
   examples: [
     {
-      label: "The page's worked example: Sam Example, 2026, three accounts and wallets",
-      args: { name: "Sam Example", year: "2026", accountCount: "3" },
+      label: "The page's worked example: Castellan Freight, 2 trucks, the third quarter of 2026",
+      args: { carrier: "Castellan Freight", year: "2026", quarter: "3", unitCount: "2" },
       verified: true,
-      contains: ["crypto-trade-log-sam-example-2026.xlsx", "Date, Type, Asset, Quantity, Total USD, Fee USD, Cost basis USD, Account, Notes", "Line, Account or wallet, Kind, Notes", "3 numbered", "Item, Value", "Where, What goes there"]
+      contains: [
+        "mileage-fuel-log-castellan-freight-2026-q3.xlsx",
+        "| Miles | Date, Unit, Jurisdiction, Miles, Trip or load, Notes | One for the miles driven in a jurisdiction, under the header row |",
+        "| Fuel | Date, Unit, Jurisdiction, Location, Gallons, Amount, Card or driver, Notes | One per fuel purchase, under the header row |",
+        "| Units | Line, Unit, Notes | 2 numbered |",
+        "| Log | Item, Value | Carrier, year, and quarter filled in |"
+      ]
     }
   ]
 };
-var CRYPTO = [capitalGains, proceedsTieOut, holdingPeriod, averageCost, tradeLogTemplate];
-var CRYPTO_NOT_FOR_AGENTS = [];
+var unitMpg = {
+  name: "truck_miles_per_gallon_by_unit",
+  page: "trucking/miles-per-gallon-by-truck",
+  section: "trucking",
+  kind: "tool",
+  title: "Miles per gallon by truck from a miles file and a fuel file",
+  description: "Reads a miles file (trip rows or a summary with a unit and miles) and a fuel file (fuel-card or fuel log rows with a unit and gallons) and gives one row per truck: miles, gallons, fuel amount and miles per gallon to 2 decimals, plus the fleet figure, which is total miles over total gallons, not an average of the trucks. Checked by a separate routine with no division: each unit's figure against its own miles rows and fuel rows (so gallons moved from one truck to another fail even when the totals still add up), the units re-added to all rows, and the totals against any typed. Units with miles and no gallons, gallons and no miles, or outside a typed band are warnings; rows with no unit stay in the fleet total. Use it when someone asks for MPG per truck or fleet fuel economy from their own trip and fuel records. Not for judging whether a figure is good or bad, and it holds no band of its own.",
+  question: "What is the miles per gallon for each of my trucks this month? Here are my trip miles and my fuel card export.",
+  inputs: [
+    {
+      name: "milesFile",
+      kind: "file",
+      label: "Miles file",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a miles column, as trip rows or a summary; rows of one unit are added together. A workbook with a sheet named Miles is read from that sheet.",
+      required: true
+    },
+    {
+      name: "fuelFile",
+      kind: "file",
+      label: "Fuel file",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a gallons column; an amount column and a date column are used when present. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.",
+      required: true
+    },
+    { name: "totalMiles", kind: "number", label: "Total miles", description: "Optional. Total miles from the person's own summary, up to 3 decimal places, compared with the miles file.", required: false },
+    { name: "totalGallons", kind: "number", label: "Total gallons", description: "Optional. Total gallons from the person's own summary, up to 3 decimal places, compared with the fuel file.", required: false },
+    { name: "mpgLow", kind: "number", label: "Lowest miles per gallon", description: 'Optional. With "mpgHigh", a band set by the person: units outside it are listed as a warning. Up to 2 decimals.', required: false },
+    { name: "mpgHigh", kind: "number", label: "Highest miles per gallon", description: "Optional. The top of the band, up to 2 decimals.", required: false },
+    columnsInput("Miles file", UNIT_MILES_COLUMNS, "milesColumns"),
+    columnsInput("Fuel file", UNIT_FUEL_COLUMNS, "fuelColumns")
+  ],
+  limits: "site",
+  // The totals the person typed from their own summary: when only these fail, the page still shows its table beside them.
+  comparisonChecks: ["trk-um-miles-typed", "trk-um-gallons-typed"],
+  notAdvice: "Mathproven adds up and divides your own miles and gallons; it does not say what any figure ought to be.",
+  run({ files, values }) {
+    const milesFile = preferSheet(oneFile(files, "milesFile"), MILES_SHEET);
+    const fuelFile = preferSheet(oneFile(files, "fuelFile"), FUEL_SHEET);
+    const m = trkExtractUnitMiles(milesFile.rows, mapColumns(milesFile, UNIT_MILES_COLUMNS, values.milesColumns, "Miles file"));
+    const f = trkExtractFuelCard(fuelFile.rows, mapColumns(fuelFile, UNIT_FUEL_COLUMNS, values.fuelColumns, "Fuel file"));
+    const problems = [...tagged(m.problems, "miles file"), ...tagged(f.problems, "fuel file")];
+    const skipped = [...tagged(m.skipped, "miles file"), ...tagged(f.skipped, "fuel file")];
+    const input = {
+      miles: m.rows,
+      fuel: f.rows,
+      typedTotalMilesK: scaled(values.totalMiles, 3, "total miles"),
+      typedTotalGallonsK: scaled(values.totalGallons, 3, "total gallons"),
+      mpgMinHundredths: scaled(values.mpgLow, 2, "lowest miles per gallon"),
+      mpgMaxHundredths: scaled(values.mpgHigh, 2, "highest miles per gallon")
+    };
+    const r = trkUnitMpg(input);
+    const checks = [...r.checks, ...trkVerifyUnitMpg(input, r), ...sheetRowChecks(problems, skipped)];
+    const named = r.rows.filter((u) => u.unit !== TRK_NO_UNIT).length;
+    const fleet = r.fleetMpgHundredths === null ? "not shown, because total gallons are not more than zero" : scaledFormat(r.fleetMpgHundredths, 2);
+    return {
+      summary: `${named} unit(s)${named === r.rows.length ? "" : ", and one group of rows with no unit"}: ${qty(r.totalMilesK, 3, true)} miles, ${qty(r.totalGallonsK, 3)} gallons and ${formatUSD(r.totalAmount)} of fuel in all. Fleet miles per gallon (total miles divided by total gallons, rounded to 2 decimals, half away from zero): ${fleet}. ${m.rows.length} miles row(s) and ${f.rows.length} fuel row(s) were used. A unit with no gallons has a blank for miles per gallon.`,
+      tables: [{ name: "By unit", rows: trkUnitMpgTable(r) }],
+      checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: three trucks, seven trip rows and seven fuel rows, each file with its own total line",
+      args: { milesFile: "fixture:trucking/unit-miles.csv", fuelFile: "fixture:trucking/unit-fuel.csv", totalMiles: "13,775.0", totalGallons: "2,100.000" },
+      verified: true,
+      contains: ["| 12 | 6200 | 900.000 | 3136.50 | 6.89 |", "| 14 | 5125 | 800.000 | 2796.00 | 6.41 |", "| 16 | 2450 | 400.000 | 1410.00 | 6.13 |", "| Fleet total | 13775 | 2100.000 | 7342.50 | 6.56 |", "13,775 miles, 2,100.000 gallons and $7,342.50"]
+    },
+    {
+      label: "Total miles typed from a summary that the miles file does not reach are not verified",
+      args: { milesFile: "fixture:trucking/unit-miles.csv", fuelFile: "fixture:trucking/unit-fuel.csv", totalMiles: "13,975.0" },
+      verified: false,
+      failedCheck: "trk-um-miles-typed"
+    },
+    {
+      label: "A miles row whose miles cannot be read is not verified",
+      args: { milesFile: "Unit,Miles\n12,2100.5\n14,248O.0\n", fuelFile: "fixture:trucking/unit-fuel.csv" },
+      verified: false,
+      failedCheck: "rows-read"
+    }
+  ]
+};
+var DATED = TRK_FUEL_RATES_2026Q3;
+var DATED_FUEL = "diesel";
+var DATED_COUNT = trkFuelRateFeed(DATED, DATED_FUEL).rates.length;
+var fuelTaxWorksheet = {
+  name: "fuel_tax_quarterly_worksheet",
+  page: "trucking/quarterly-fuel-tax-worksheet",
+  section: "trucking",
+  kind: "tool",
+  title: "Quarterly fuel tax worksheet from miles and fuel-card files",
+  description: "Works a quarter's fuel tax worksheet by state from a carrier's own records: miles by state or province " +
+    "(an ELD, logging or trip export) and fuel purchases (a fuel-card export or fuel log). Gives fleet miles " +
+    "per gallon, then for each jurisdiction its miles, gallons bought, taxable gallons, net taxable gallons " +
+    "and tax at the rates given, and total tax at those rates. Checked: each jurisdiction against its own " +
+    "miles and fuel rows (gallons moved between states fail even when the totals match), jurisdictions adding " +
+    "to total miles, a rate for every jurisdiction, and every row used or listed. Use it when an owner-operator " +
+    "or small fleet is getting a quarterly fuel tax return ready and wants state miles and fuel receipts " +
+    "worked into taxable gallons and tax at the rates they give. Not a return or an agency form; it computes " +
+    "no surcharges and does not say what is owed. The dated table that comes with it is third-quarter 2026 " +
+    "diesel only, so another quarter needs that quarter's rates given.",
+  question: "Can you work my fuel tax by state for October to December from my ELD miles export and my fuel card statement? Here are the rates for the quarter.",
+  inputs: [
+    {
+      name: "milesFile",
+      kind: "file",
+      label: "Miles by jurisdiction",
+      description: "A .csv or .xlsx file (a path, or the CSV text) of the quarter's miles: a jurisdiction column (state or province, written the way the rate table writes it, such as TX) and a miles column, one row per trip, day or jurisdiction; rows of one jurisdiction are added together. The file's own total line is left out and listed. A workbook with a sheet named Miles is read from that sheet.",
+      required: true
+    },
+    {
+      name: "fuelFile",
+      kind: "file",
+      label: "Fuel purchases",
+      description: `A .csv or .xlsx file (a path, or the CSV text) of the same quarter's fuel purchases, such as a fuel-card export: a gallons column and a jurisdiction column, or a location ending in a two-letter code such as "Amarillo, TX"; a date column is used when present. A purchase with no jurisdiction counts as unreadable. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.`,
+      required: true
+    },
+    {
+      name: "rates",
+      kind: "text",
+      label: "Rate table",
+      description: `The rates being worked from: one jurisdiction per line with its rate per gallon in dollars, up to 4 decimals, such as "TX 0.2000" or "NM,0.2275", using the same codes as the files. A first line with no figure is a header. Needed unless "useDatedTable" is true.`,
+      required: false
+    },
+    {
+      name: "useDatedTable",
+      kind: "boolean",
+      label: "Use the dated rate table",
+      description: `Optional. true: the rates are the dated table that comes with the page, ${DATED.label} (${DATED.firstDay} to ${DATED.lastDay}), ${TRK_FUEL_KIND_LABELS[DATED_FUEL]} base rates for ${DATED_COUNT} jurisdictions, no surcharges. With "rates" also given, those rates are used and any that differ from the table are listed in a warning. With the dated table, a fuel purchase dated outside its quarter fails a check; a purchase with no date is not judged by that check, and miles are never checked by date, so the flag does not prove the files are for that quarter.`,
+      required: false
+    },
+    { name: "wholeGallons", kind: "boolean", label: "Round to whole gallons", description: "Optional. true (the default): gallons per jurisdiction are rounded to whole gallons; false: kept to 3 decimals.", required: false },
+    { name: "totalMiles", kind: "number", label: "Total miles", description: "Optional. Total miles from the person's own summary, up to 3 decimal places, compared with the miles file.", required: false },
+    { name: "totalGallons", kind: "number", label: "Total gallons", description: "Optional. Total gallons purchased from the person's own summary, up to 3 decimal places, compared with the fuel file.", required: false },
+    { name: "mpgLow", kind: "number", label: "Lowest miles per gallon", description: 'Optional. With "mpgHigh", a band set by the person: fleet miles per gallon outside it is a warning. Up to 2 decimals.', required: false },
+    { name: "mpgHigh", kind: "number", label: "Highest miles per gallon", description: "Optional. The top of the band, up to 2 decimals.", required: false },
+    columnsInput("Miles file", MILES_COLUMNS, "milesColumns"),
+    columnsInput("Fuel file", FUEL_COLUMNS, "fuelColumns")
+  ],
+  limits: "site",
+  // The totals the person typed from their own summary: when only these fail, the page still shows its worksheet beside them.
+  comparisonChecks: ["trk-ft-miles-typed", "trk-ft-gallons-typed"],
+  notAdvice: "Mathproven works your own miles and gallons at the rates given. It does not compute surcharges, and the worksheet is not a return and is not in any agency's form layout.",
+  run({ files, values }) {
+    const milesFile = preferSheet(oneFile(files, "milesFile"), MILES_SHEET);
+    const fuelFile = preferSheet(oneFile(files, "fuelFile"), FUEL_SHEET);
+    const dated = values.useDatedTable === true;
+    const given = typeof values.rates === "string" ? values.rates : "";
+    const ratesText = given.trim() !== "" ? given : dated ? trkFuelRateFeed(DATED, DATED_FUEL).text : "";
+    const m = trkExtractMiles(milesFile.rows, mapColumns(milesFile, MILES_COLUMNS, values.milesColumns, "Miles file"));
+    const fuelMap = mapColumns(fuelFile, FUEL_COLUMNS, values.fuelColumns, "Fuel file");
+    const f = trkExtractFuelCard(fuelFile.rows, fuelMap);
+    const rates = trkParseRateText(ratesText);
+    if (rates.rates.length === 0) throw new AgentInputError('Give the rate table in "rates", one jurisdiction and its rate per gallon on each line, or set "useDatedTable" to true.');
+    const located = f.rows.filter((row2) => row2.jurisdiction !== "");
+    if (f.rows.length > 0 && located.length === 0) {
+      const header = fuelFile.rows[fuelMap.headerRow] ?? [];
+      const read = (role) => fuelMap.columns[role] >= 0 ? `"${header[fuelMap.columns[role]] ?? ""}"` : "none found";
+      throw new AgentInputError(
+        `None of the ${f.rows.length} fuel purchase row(s) in the fuel file (${fuelFile.name}) names a jurisdiction, so no gallons can be placed in a state or province. Column read for ${TRK_FUEL_LABELS.jurisdiction}: ${read("jurisdiction")}; for ${TRK_FUEL_LABELS.location} (one ending in a two-letter code, such as "Amarillo, TX"): ${read("location")}. The file's headers are: ${header.filter((h) => h.trim() !== "").join(", ") || "(none found)"}. Name the column with "fuelColumns", for example "${TRK_FUEL_LABELS.jurisdiction} = <header>".`
+      );
+    }
+    const problems = [
+      ...tagged(m.problems, "miles file"),
+      ...tagged(f.problems, "fuel file"),
+      ...f.rows.filter((row2) => row2.jurisdiction === "").map((row2) => ({ rowNumber: row2.rowNumber, reason: "fuel file: gallons with no jurisdiction" })),
+      ...tagged(rates.problems, "rate table line")
+    ];
+    const skipped = [...tagged(m.skipped, "miles file"), ...tagged(f.skipped, "fuel file")];
+    const wholeGallons = values.wholeGallons !== false;
+    const r = trkQuarterlyFuelTax({
+      miles: m.rows,
+      fuel: located,
+      rates: rates.rates,
+      wholeGallons,
+      typedTotalMilesK: scaled(values.totalMiles, 3, "total miles"),
+      typedTotalGallonsK: scaled(values.totalGallons, 3, "total gallons"),
+      mpgMinHundredths: scaled(values.mpgLow, 2, "lowest miles per gallon"),
+      mpgMaxHundredths: scaled(values.mpgHigh, 2, "highest miles per gallon")
+    });
+    const notes = [`${rates.rates.length} rate(s) read${given.trim() !== "" ? " from the rate table given" : ""}.`];
+    const datedChecks = [];
+    if (dated) {
+      datedChecks.push(trkCompareRatesToTable(rates.rates, DATED, DATED_FUEL), trkFuelSurchargeCheck(r.rows.map((row2) => row2.jurisdiction), DATED, DATED_FUEL));
+      datedChecks.push(trkFuelDatesInTableQuarter(f.rows, DATED));
+      notes.push(
+        given.trim() !== "" ? `The rates given are compared with the ${TRK_FUEL_KIND_LABELS[DATED_FUEL]} base rates of the dated table for ${DATED.label}, checked ${DATED.checkedOn}. The worksheet does not compute surcharges.` : `The rates are the ${TRK_FUEL_KIND_LABELS[DATED_FUEL]} base rates of the dated table for ${DATED.label}, checked ${DATED.checkedOn}. The worksheet does not compute surcharges.`
+      );
+    }
+    notes.push(wholeGallons ? "Gallons are rounded to whole gallons, half away from zero." : "Gallons are kept to 3 decimals.", "Miles per gallon is rounded to 2 decimals and tax to the cent, half away from zero.");
+    return {
+      summary: `${r.rows.length} jurisdiction(s): ${qty(r.totalMilesK, 3, true)} total miles and ${qty(r.totalPurchasedGallonsK, 3)} gallons purchased, so fleet miles per gallon is ${scaledFormat(r.mpgHundredths, 2)}. Net taxable gallons ${qty(r.totalNetGallonsK, 3, true)}; total tax at the rates given ${formatUSD(r.totalTaxCents)}. ${notes.join(" ")}`,
+      tables: [{ name: "Worksheet", rows: trkFuelTaxTable(r) }],
+      checks: [...r.checks, ...datedChecks, ...sheetRowChecks(problems, skipped)]
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: 10,000.0 miles and 1,600.000 gallons, made-up rates for TX, OK and NM",
+      args: { milesFile: "fixture:trucking/miles-by-jurisdiction.csv", fuelFile: "fixture:trucking/fuel-card.csv", rates: "Jurisdiction	Rate\nTX	0.2500\nOK	0.1850\nNM	0.2275", totalMiles: "10,000.0", totalGallons: "1,600.000" },
+      verified: true,
+      contains: [
+        "| NM | 1650 | 300 | 264 | -36 | 0.2275 | -8.19 |",
+        "| OK | 2150 | 401 | 344 | -57 | 0.1850 | -10.55 |",
+        "| TX | 6200 | 900 | 992 | 92 | 0.2500 | 23.00 |",
+        "| Total | 10000 | 1601 | 1600 | -1 |  | 4.26 |",
+        "fleet miles per gallon is 6.25",
+        "total tax at the rates given $4.26"
+      ]
+    },
+    {
+      label: "Total miles typed from a summary that the miles file does not reach are not verified",
+      args: { milesFile: "fixture:trucking/miles-by-jurisdiction.csv", fuelFile: "fixture:trucking/fuel-card.csv", rates: "TX 0.2500\nOK 0.1850\nNM 0.2275", totalMiles: "10,200.0", totalGallons: "1,600.000" },
+      verified: false,
+      failedCheck: "trk-ft-miles-typed"
+    },
+    {
+      label: "The same quarter at the dated third-quarter 2026 diesel table: every purchase is dated in that quarter",
+      args: { milesFile: "fixture:trucking/miles-by-jurisdiction.csv", fuelFile: "fixture:trucking/fuel-card.csv", useDatedTable: true },
+      verified: true,
+      contains: ["| NM | 1650 | 300 | 264 | -36 | 0.2100 | -7.56 |", "| OK | 2150 | 401 | 344 | -57 | 0.1900 | -10.83 |", "| TX | 6200 | 900 | 992 | 92 | 0.2000 | 18.40 |", "fleet miles per gallon is 6.25", "base rates of the dated table for the third quarter of 2026"]
+    },
+    {
+      label: "A jurisdiction with miles and fuel but no rate in the table given is not verified",
+      args: { milesFile: "fixture:trucking/miles-by-jurisdiction.csv", fuelFile: "fixture:trucking/fuel-card.csv", rates: "TX 0.2500\nOK 0.1850" },
+      verified: false,
+      failedCheck: "trk-ft-rates"
+    },
+    {
+      label: "Fourth-quarter purchases worked at the third-quarter dated table are not verified",
+      args: {
+        milesFile: "fixture:trucking/miles-by-jurisdiction.csv",
+        fuelFile: "Date,State,Gallons\n2026-10-03,TX,450.000\n2026-10-09,OK,200.250\n2026-11-15,TX,450.000\n2026-11-21,OK,200.250\n2026-12-02,NM,299.500\n",
+        useDatedTable: true
+      },
+      verified: false,
+      failedCheck: "trk-fr-dates-in-quarter"
+    },
+    {
+      label: "A fuel purchase that names no jurisdiction is not verified",
+      args: {
+        milesFile: "fixture:trucking/miles-by-jurisdiction.csv",
+        fuelFile: 'Date,Location,Gallons\n2026-07-03,"Amarillo, TX",900.000\n2026-07-09,"Tulsa, OK",400.500\n2026-08-02,"Gallup, NM",299.500\n2026-08-05,Yard tank fill,80.000\n',
+        rates: "TX 0.2500\nOK 0.1850\nNM 0.2275"
+      },
+      verified: false,
+      failedCheck: "rows-read"
+    }
+  ]
+};
+var TRUCKING = [fuelTaxWorksheet, fuelCardLedger, unitMpg, costPerMile, logTemplate];
+var TRUCKING_NOT_FOR_AGENTS = [];
 
 // packages/agents/src/registry/index.ts
 var TOOL_ENTRIES = [
@@ -2526,4 +3232,4 @@ var NOT_FOR_AGENTS = [
 // mp-entry:mp-entry:main
 var all = [...ENTRIES];
 var entries = all.filter((e) => e.kind !== "lookup");
-runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.5", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });
+runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.6", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });

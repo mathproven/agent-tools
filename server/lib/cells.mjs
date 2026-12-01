@@ -1,12 +1,14 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
-  isIsoDate,
   pmCellToCents,
   pmCellToIsoDate,
   pmNormalizeHeader
+} from "./sheetCells.mjs";
+import {
+  isIsoDate
 } from "./reconcile.mjs";
 
 // packages/core/src/bookkeeping/cells.ts
@@ -85,6 +87,7 @@ function bkGuessStatementColumns(rows, atHeaderRow) {
   return { headerRow, columns, dateOrder: "mdy", flipSigns: false };
 }
 function bkHeaderList(rows, headerRow) {
+  if (headerRow < 0) return "the file has no header row";
   const names = (rows[headerRow] ?? []).map((c) => c.trim()).filter(Boolean);
   if (names.length === 0) return "the header row is empty";
   return `headers found: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ", …" : ""}`;

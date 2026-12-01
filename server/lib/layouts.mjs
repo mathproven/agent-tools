@@ -1,0 +1,312 @@
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
+// packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
+// It makes no network request and sends nothing anywhere.
+import {
+  bkCellToIsoDate,
+  bkMoneyCell
+} from "./cells.mjs";
+import {
+  CheckList
+} from "./money.mjs";
+
+// packages/core/src/bookkeeping/layouts.ts
+var L = (id, name, issuer, kind, signRule, either = false) => ({ id, name, issuer, kind, kinds: either ? [kind, kind === "bank" ? "card" : "bank"] : [kind], signRule });
+var BK_LAYOUTS = [
+  L("chase-checking", "Chase checking export", "Chase", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written."),
+  L("chase-card", "Chase credit card export", "Chase", "card", "Charges are written as negative numbers, so the signs are flipped."),
+  L("bofa-checking", "Bank of America checking export", "Bank of America", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written; its beginning and ending balance lines are checked against the rows."),
+  // The id keeps its name (other modules build on it); the same headerless file comes from checking, savings and card accounts.
+  L("wells-fargo-checking", "Wells Fargo export with no header row", "Wells Fargo", "bank", "The file has no header row, so its first line is read as a transaction. Read as a bank account: deposits are positive and withdrawals negative, as written.", true),
+  L("capital-one-card", "Capital One credit card export", "Capital One", "card", "Charges are in the Debit column and payments and credits in the Credit column."),
+  L("amex-card", "American Express card export", "American Express", "card", "Charges are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
+  L("discover-card", "Discover card export", "Discover", "card", "Charges are written as positive numbers and payments and credits as negative ones, so the signs are read as written."),
+  // The same header may come from a Citi checking download, so the account chosen decides (kinds: card and bank).
+  L("citi-card", "Citi export", "Citi", "card", "Read as a card account: the Debit column is charges and the Credit column payments and credits; a credit written as a negative number is taken by its size.", true),
+  L("apple-card", "Apple Card export", "Apple Card", "card", "Purchases are written as positive numbers and payments and credits as negative ones, so the signs are read as written.")
+];
+var layoutOf = (id) => BK_LAYOUTS.find((l) => l.id === id);
+var norm = (cell) => (cell ?? "").replace(/^\uFEFF/, "").trim().replace(/\s+/g, " ").toLowerCase();
+function normRow(row) {
+  const out = (row ?? []).map(norm);
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out;
+}
+var blank = (row) => (row ?? []).every((c) => c.trim() === "");
+var AMEX_LONG = ["extended details", "appears on your statement as", "address", "city/state", "zip code", "country", "reference", "category"];
+var SPECS = [
+  {
+    id: "chase-checking",
+    variants: [["details", "posting date", "description", "amount", "type", "balance", "check or slip #"]],
+    roles: { date: "posting date", description: "description", amount: "amount", balance: "balance" },
+    extra: { details: "details", type: "type", checkNumber: "check or slip #" }
+  },
+  {
+    id: "chase-card",
+    variants: [["transaction date", "post date", "description", "category", "type", "amount", "memo"]],
+    roles: { date: "post date", description: "description", amount: "amount" },
+    extra: { otherDate: "transaction date", category: "category", type: "type", memo: "memo" }
+  },
+  {
+    id: "bofa-checking",
+    variants: [["date", "description", "amount", "running bal."]],
+    roles: { date: "date", description: "description", amount: "amount", balance: "running bal." },
+    extra: {},
+    summary: true
+  },
+  {
+    id: "capital-one-card",
+    variants: [["transaction date", "posted date", "card no.", "description", "category", "debit", "credit"]],
+    roles: { date: "posted date", description: "description", debit: "debit", credit: "credit" },
+    extra: { otherDate: "transaction date", account: "card no.", category: "category" }
+  },
+  {
+    id: "amex-card",
+    variants: [
+      // (Not ['date', 'description', 'amount']: any plain file's header; review of 30 Nov 2026.)
+      ["date", "description", "card member", "account #", "amount"],
+      ["date", "description", "amount", ...AMEX_LONG],
+      ["date", "description", "card member", "account #", "amount", ...AMEX_LONG]
+    ],
+    roles: { date: "date", description: "description", amount: "amount" },
+    extra: { member: "card member", account: "account #", memo: "extended details", merchant: "appears on your statement as", reference: "reference", category: "category" }
+  },
+  {
+    id: "discover-card",
+    variants: [["trans. date", "post date", "description", "amount", "category"]],
+    roles: { date: "post date", description: "description", amount: "amount" },
+    extra: { otherDate: "trans. date", category: "category" }
+  },
+  {
+    id: "citi-card",
+    variants: [
+      ["status", "date", "description", "debit", "credit"],
+      ["status", "date", "description", "debit", "credit", "member name"]
+    ],
+    roles: { date: "date", description: "description", debit: "debit", credit: "credit" },
+    extra: { status: "status", member: "member name" }
+  },
+  {
+    id: "apple-card",
+    variants: [["transaction date", "clearing date", "description", "merchant", "category", "type", "amount (usd)", "purchased by"]],
+    roles: { date: "transaction date", description: "description", amount: "amount (usd)" },
+    extra: { otherDate: "clearing date", merchant: "merchant", category: "category", type: "type", member: "purchased by" }
+  }
+];
+var ROLES = ["date", "description", "amount", "debit", "credit", "balance"];
+function matchFor(spec, header, headerRow) {
+  const columns = Object.fromEntries(ROLES.map((role) => [role, spec.roles[role] === void 0 ? -1 : header.indexOf(spec.roles[role])]));
+  const extra = {};
+  for (const [key, name] of Object.entries(spec.extra)) {
+    const at = header.indexOf(name);
+    if (at >= 0) extra[key] = at;
+  }
+  return { layout: layoutOf(spec.id), mapping: { headerRow, columns, dateOrder: "mdy", flipSigns: spec.id === "chase-card" }, extra };
+}
+var SUMMARY_HEAD = ["description", "", "summary amt."];
+var SUMMARY_LINE = /^(beginning balance|total credits|total debits|ending balance)\b/;
+function underSummary(rows, first) {
+  if (normRow(rows[first]).join("") !== SUMMARY_HEAD.join("")) return -1;
+  for (let i = first + 1; i < Math.min(rows.length, first + 25); i++) {
+    if (blank(rows[i])) continue;
+    if (SUMMARY_LINE.test(norm(rows[i][0]))) continue;
+    return i;
+  }
+  return -1;
+}
+var WF_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
+var WF_AMOUNT = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/;
+function wellsFargoRow(row) {
+  if (row.length < 5 || row.slice(5).some((c) => c.trim() !== "")) return false;
+  const [date, amount, star, check] = row.map((c) => c.trim());
+  if (!WF_DATE.test(date) || !WF_AMOUNT.test(amount) || star !== "*" || !/^\d*$/.test(check)) return false;
+  try {
+    bkCellToIsoDate(date, "mdy");
+    return bkMoneyCell(amount) !== void 0;
+  } catch {
+    return false;
+  }
+}
+function bkRecognizeLayout(rows) {
+  const first = rows.findIndex((r) => !blank(r));
+  if (first < 0) return null;
+  const at = (index) => {
+    const header = normRow(rows[index]);
+    const key = header.join("");
+    for (const spec of SPECS) {
+      if (index !== first && !spec.summary) continue;
+      if (!spec.variants.some((v) => v.join("") === key)) continue;
+      return matchFor(spec, header, index);
+    }
+    return null;
+  };
+  const byHeader = at(first);
+  if (byHeader) return byHeader;
+  const below = underSummary(rows, first);
+  if (below >= 0) {
+    const bofa = at(below);
+    if (bofa) return bofa;
+  }
+  const filled = rows.filter((r) => !blank(r)).slice(0, 5);
+  if (filled.every(wellsFargoRow)) {
+    return {
+      layout: layoutOf("wells-fargo-checking"),
+      mapping: { headerRow: -1, columns: { date: 0, description: 4, amount: 1, debit: -1, credit: -1, balance: -1 }, dateOrder: "mdy", flipSigns: false },
+      extra: { checkNumber: 3 }
+    };
+  }
+  return null;
+}
+function bkLayoutMappingFor(match, kind) {
+  const m = match.mapping;
+  const turn = kind !== match.layout.kind && m.columns.amount >= 0;
+  return { ...m, columns: { ...m.columns }, flipSigns: turn ? !m.flipSigns : m.flipSigns };
+}
+function amountsRead(kind, flip) {
+  if (kind === "card") return flip ? "a negative amount is read as a charge and a positive one as a payment or credit" : "a positive amount is read as a charge and a negative one as a payment or credit";
+  return flip ? "a positive amount is read as money out and a negative one as money in" : "a positive amount is read as money in and a negative one as money out";
+}
+function bkLayoutSignRule(match, kind = match.layout.kind, flipSigns) {
+  const single = match.mapping.columns.amount >= 0;
+  if (single && flipSigns !== void 0 && flipSigns !== bkLayoutMappingFor(match, kind).flipSigns) {
+    return `The sign choice below differs from this layout's own: ${amountsRead(kind, flipSigns)}.`;
+  }
+  if (kind === match.layout.kind) return match.layout.signRule;
+  if (match.layout.id === "citi-card") return "Read as a bank account: the Debit column is money out and the Credit column money in.";
+  if (match.layout.id === "wells-fargo-checking") return "The file has no header row, so its first line is read as a transaction. Read as a card account, the signs are turned round: money out as written is a charge.";
+  if (match.layout.kind === "card") {
+    if (!single) return "On this page the Debit column (charges) is read as money out and the Credit column (payments and credits) as money in.";
+    return match.mapping.flipSigns ? "Charges are written as negative numbers, so on this page a charge is read as money out as written." : "Charges are written as positive numbers, so on this page the signs are flipped and a charge is read as money out.";
+  }
+  return single ? "Read here as a card account, so the signs are flipped: money out is read as more owed." : "Read here as a card account: the money out column is read as more owed.";
+}
+function direction(amount, kind) {
+  const a = BigInt(amount);
+  if (a === 0n) return null;
+  if (kind === "bank") return a > 0n ? "in" : "out";
+  return a > 0n ? "out" : "in";
+}
+var DETAILS = { debit: "out", check: "out", credit: "in", dslip: "in" };
+var CARD_TYPES = { sale: "out", purchase: "out", fee: "out", interest: "out", debit: "out", installment: "out", payment: "in", return: "in", refund: "in", credit: "in" };
+var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
+var AUTOPAY = /\bauto[ -]?pay\b/i;
+var PAYMENT_WORD = /\b(payments?|pymt|pmt)\b/i;
+var cardPayment = (text) => CARD_PAYMENT.test(text) || AUTOPAY.test(text) && PAYMENT_WORD.test(text);
+var NOT_A_PAYMENT = /\b(fees?|charges?|interest|late|returned|reversal|reversed|reverse|protection|insurance|plan)\b/i;
+var TURNED_ROUND = /\b(reversal|reversed|reverse|returned|waived?)\b/i;
+function signCheck(checks, id, label, what, rows, extract, kind, word, warning) {
+  let judged = 0;
+  const wrong = [];
+  for (const t of extract.transactions) {
+    const row = rows[t.rowNumber - 1];
+    if (!row) continue;
+    const w = word(row);
+    const dir = direction(t.amount, kind);
+    if (!w || !dir) continue;
+    judged++;
+    if (w.expect !== dir) wrong.push(`row ${t.rowNumber} (${w.text})`);
+  }
+  const say = (d) => kind === "card" ? d === "out" ? "more owed" : "less owed" : d === "out" ? "money out" : "money in";
+  const counted = `${label} (${judged} row${judged === 1 ? "" : "s"} judged)`;
+  if (warning) {
+    checks.that(id, counted, wrong.length === 0, warning(wrong, judged), "warning");
+    return;
+  }
+  checks.that(
+    id,
+    counted,
+    wrong.length === 0,
+    `${wrong.length} of ${judged} ${what} disagree with the sign as read; first: ${wrong[0] ?? ""}. Rows read the other way round may mean the amount column or the sign choice is wrong (on this reading ${say("out")} is ${kind === "card" ? "positive" : "negative"}).`
+  );
+}
+function summaryBlock(rows, headerRow) {
+  const out = /* @__PURE__ */ new Map();
+  const first = rows.findIndex((r) => !blank(r));
+  if (first < 0 || first >= headerRow || normRow(rows[first]).join("") !== SUMMARY_HEAD.join("")) return out;
+  const amountAt = normRow(rows[first]).indexOf("summary amt.");
+  for (let i = first + 1; i < headerRow; i++) {
+    const m = SUMMARY_LINE.exec(norm(rows[i]?.[0]));
+    if (!m) continue;
+    try {
+      const v = bkMoneyCell(rows[i][amountAt]);
+      if (v !== void 0) out.set(m[1], BigInt(v));
+    } catch {
+    }
+  }
+  return out;
+}
+function bkLayoutChecks(match, rows, extract, kind = match.layout.kind) {
+  const checks = new CheckList();
+  const id = match.layout.id;
+  const extra = match.extra ?? {};
+  const cellAt = (row, col) => col === void 0 || col < 0 ? "" : (row[col] ?? "").trim();
+  const descCol = match.mapping.columns.description;
+  if (id === "chase-checking" && extra.details !== void 0) {
+    signCheck(checks, "layout-details-sign", "Each row's Details (DEBIT or CHECK: money out; CREDIT or DSLIP: money in) agrees with its sign as read", "Details", rows, extract, kind, (row) => {
+      const text = cellAt(row, extra.details);
+      const expect = DETAILS[text.toLowerCase()];
+      return expect ? { expect, text } : null;
+    });
+  }
+  if ((id === "chase-card" || id === "apple-card") && extra.type !== void 0) {
+    signCheck(checks, "layout-type-sign", "Each row's Type agrees with its sign as read (Sale, Purchase, Fee, Interest: more owed; Payment, Return, Credit: less owed)", "Types", rows, extract, kind, (row) => {
+      const text = cellAt(row, extra.type);
+      const expect = CARD_TYPES[text.toLowerCase()];
+      return expect && !TURNED_ROUND.test(cellAt(row, descCol)) ? { expect, text } : null;
+    });
+  }
+  const card = match.layout.kinds.includes("card") && (match.layout.kinds.length === 1 || kind === "card");
+  if (card && extra.type === void 0) {
+    signCheck(
+      checks,
+      "layout-payment-sign",
+      "Rows whose description reads as a card payment (thank you, autopay, payment received) read as less owed",
+      "payment rows",
+      rows,
+      extract,
+      kind,
+      (row) => {
+        const text = cellAt(row, descCol);
+        return cardPayment(text) && !NOT_A_PAYMENT.test(text) ? { expect: "in", text: "a payment" } : null;
+      },
+      (wrong, judged) => {
+        const list = wrong.slice(0, 5).map((w) => w.replace(/ \(a payment\)$/, "")).join(", ");
+        return `${wrong.length} of ${judged} rows whose description reads as a card payment are read as charges (more owed): ${list}${wrong.length > 5 ? ", ..." : ""}. A card payment lowers what is owed; those rows are worth a look.`;
+      }
+    );
+  }
+  if (id === "bofa-checking") {
+    const s = summaryBlock(rows, match.mapping.headerRow);
+    if (s.size > 0) {
+      let moneyIn = 0n;
+      let moneyOut = 0n;
+      for (const t of extract.transactions) {
+        const a = BigInt(t.amount);
+        const d = direction(t.amount, kind);
+        if (d === "in") moneyIn += a < 0n ? -a : a;
+        else if (d === "out") moneyOut += a < 0n ? -a : a;
+      }
+      const abs = (v) => v === void 0 ? void 0 : v < 0n ? -v : v;
+      const credits = abs(s.get("total credits"));
+      const debits = abs(s.get("total debits"));
+      const cents = (v) => v === void 0 ? "missing" : v.toString();
+      checks.that("layout-summary-credits", "The file's own Total credits line equals the money in read", credits === moneyIn, `Total credits ${cents(credits)} cents; money in read ${moneyIn.toString()} cents`);
+      checks.that("layout-summary-debits", "The file's own Total debits line equals the money out read", debits === moneyOut, `Total debits ${cents(debits)} cents; money out read ${moneyOut.toString()} cents`);
+      const b = s.get("beginning balance");
+      const e = s.get("ending balance");
+      const c = s.get("total credits");
+      const dbt = s.get("total debits");
+      const rolls = b !== void 0 && e !== void 0 && c !== void 0 && dbt !== void 0 && b + (c < 0n ? -c : c) - (dbt < 0n ? -dbt : dbt) === e;
+      checks.that("layout-summary-roll", "The file's own summary rolls: Beginning balance + Total credits - Total debits = Ending balance", rolls, b === void 0 || e === void 0 ? "the summary has no Beginning or Ending balance line" : `the summary is off by ${(e - (b + (abs(c) ?? 0n) - (abs(dbt) ?? 0n))).toString()} cents`);
+    }
+  }
+  return checks.all;
+}
+
+export {
+  BK_LAYOUTS,
+  bkRecognizeLayout,
+  bkLayoutMappingFor,
+  bkLayoutSignRule,
+  bkLayoutChecks
+};

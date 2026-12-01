@@ -1,12 +1,12 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
+  sheetDataRows
+} from "./sheetInput.mjs";
+import {
   isIsoDate,
-  pmCellToCents,
-  pmCellToIsoDate,
-  pmNormalizeHeader,
   verifyStatementSequence
 } from "./reconcile.mjs";
 import {
@@ -15,182 +15,6 @@ import {
   sum,
   toDecimal
 } from "./money.mjs";
-
-// packages/core/src/sheetInput.ts
-function sheetIsTotalWord(cell) {
-  return /^(?:grand|statement|report|page|sub)?[\s-]*totals?\b/i.test(cell.trim());
-}
-function sheetRowList(rows) {
-  const MAX_REASONS = 8;
-  const MAX_ROWS = 20;
-  const byReason = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const list = byReason.get(r.reason);
-    if (list) list.push(r.rowNumber);
-    else byReason.set(r.reason, [r.rowNumber]);
-  }
-  const parts = [];
-  let shown = 0;
-  for (const [reason, numbers] of byReason) {
-    if (parts.length === MAX_REASONS) break;
-    const first = numbers.slice(0, MAX_ROWS);
-    parts.push(`${reason}: row(s) ${first.join(", ")}${numbers.length > first.length ? ` and ${numbers.length - first.length} more` : ""}`);
-    shown += numbers.length;
-  }
-  if (shown < rows.length) parts.push(`and ${rows.length - shown} more row(s) for other reasons`);
-  return parts.join("; ");
-}
-function sheetRowChecks(problems, leftOut) {
-  return [
-    {
-      id: "rows-read",
-      label: "Every row with data could be read",
-      passed: problems.length === 0,
-      severity: "error",
-      ...problems.length ? { detail: `${problems.length} row(s) could not be read and are not in the result. ${sheetRowList(problems)}` } : {}
-    },
-    {
-      id: "rows-left-out",
-      label: "No row with data was left out of the result",
-      passed: leftOut.length === 0,
-      severity: "warning",
-      ...leftOut.length ? { detail: `${leftOut.length} row(s) with data are not used. ${sheetRowList(leftOut)}` } : {}
-    }
-  ];
-}
-function sheetNormalizeHeader(text) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-function matchRow(header, roles, synonyms) {
-  const names = header.map(sheetNormalizeHeader);
-  const used = /* @__PURE__ */ new Set();
-  const columns = {};
-  let hits = 0;
-  for (const role of roles) columns[role] = -1;
-  for (const exact of [true, false]) {
-    for (const role of roles) {
-      if (columns[role] >= 0) continue;
-      for (const word of synonyms[role]) {
-        const col = names.findIndex((n, i) => !used.has(i) && n !== "" && (exact ? n === word : ` ${n} `.includes(` ${word} `)));
-        if (col >= 0) {
-          columns[role] = col;
-          used.add(col);
-          hits++;
-          break;
-        }
-      }
-    }
-  }
-  return { columns, hits };
-}
-function sheetGuessColumns(rows, roles, synonyms, atHeaderRow) {
-  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchRow(rows[atHeaderRow] ?? [], roles, synonyms).columns };
-  let best = { headerRow: 0, ...matchRow(rows[0] ?? [], roles, synonyms) };
-  for (let i = 1; i < Math.min(rows.length, 20); i++) {
-    const m = matchRow(rows[i] ?? [], roles, synonyms);
-    if (m.hits > best.hits) best = { headerRow: i, ...m };
-  }
-  return { headerRow: best.headerRow, columns: best.columns };
-}
-function sheetDataRows(rows, headerRow) {
-  const out = [];
-  for (let i = headerRow + 1; i < rows.length; i++) {
-    const cells = rows[i] ?? [];
-    if (cells.some((c) => c.trim() !== "")) out.push({ rowNumber: i + 1, cells });
-  }
-  return out;
-}
-function sheetCell(cells, col) {
-  return col >= 0 ? (cells[col] ?? "").trim() : "";
-}
-function scaledFormat(value, places, trim = false) {
-  const v = BigInt(value);
-  const abs = (v < 0n ? -v : v).toString().padStart(places + 1, "0");
-  let out = places === 0 ? abs : `${abs.slice(0, abs.length - places)}.${abs.slice(abs.length - places)}`;
-  if (trim && places > 0) out = out.replace(/\.?0+$/, "");
-  return (v < 0n ? "-" : "") + out;
-}
-
-// packages/core/src/bookkeeping/cells.ts
-function bkCellToIsoDate(raw, order = "mdy") {
-  const s = raw.trim();
-  const m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(\s.*)?$/.exec(s);
-  if (m) return pmCellToIsoDate(order === "dmy" ? `${m[2]}/${m[1]}/${m[3]}` : `${m[1]}/${m[2]}/${m[3]}`);
-  return pmCellToIsoDate(s);
-}
-function bkFormatDate(iso, format) {
-  if (!isIsoDate(iso)) throw new Error(`"${iso}" is not a valid date.`);
-  const [y, m, d] = iso.split("-");
-  return format === "iso" ? iso : format === "mdy" ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
-}
-function bkMoneyCell(raw, kind = "bank") {
-  const s = (raw ?? "").trim();
-  if (s === "" || /^[-–—]+$/.test(s)) return void 0;
-  return pmCellToCents(s, { crIsNegative: kind === "card" });
-}
-var BK_STATEMENT_ROLES = ["date", "description", "amount", "debit", "credit", "balance"];
-var BK_ROLE_LABELS = {
-  date: "Date",
-  description: "Description",
-  amount: "Amount (one signed column)",
-  debit: "Money out (debit or withdrawal column)",
-  credit: "Money in (credit or deposit column)",
-  balance: "Running balance"
-};
-var SYNONYMS = {
-  date: ["date", "posting date", "posted date", "post date", "transaction date", "trans date", "effective date", "value date"],
-  // 'running bal': Bank of America's checking export heads its balance column "Running Bal." (14 Nov 2026)
-  balance: ["balance", "running balance", "running bal", "ledger balance", "closing balance", "available balance"],
-  debit: ["debit", "debits", "debit amount", "withdrawal", "withdrawals", "withdrawal amount", "money out", "paid out", "charges"],
-  credit: ["credit", "credits", "credit amount", "deposit", "deposits", "deposit amount", "money in", "paid in"],
-  amount: ["amount", "transaction amount", "amt", "value"],
-  description: ["description", "transaction description", "memo", "details", "narrative", "payee", "name", "particulars", "reference"]
-};
-var ORDER = ["date", "balance", "debit", "credit", "amount", "description"];
-function matchHeaders(header) {
-  const names = header.map(pmNormalizeHeader);
-  const found = Object.fromEntries(ORDER.map((r) => [r, -1]));
-  const taken = /* @__PURE__ */ new Set();
-  for (const exact of [true, false]) {
-    for (const role of ORDER) {
-      if (found[role] >= 0) continue;
-      search: for (const syn of SYNONYMS[role]) {
-        for (let i = 0; i < names.length; i++) {
-          const name = names[i];
-          if (taken.has(i) || name === "") continue;
-          if (exact ? name === syn : ` ${name} `.includes(` ${syn} `)) {
-            found[role] = i;
-            taken.add(i);
-            break search;
-          }
-        }
-      }
-    }
-  }
-  if (found.debit >= 0 && found.credit >= 0) found.amount = -1;
-  else if (found.amount >= 0) found.debit = found.credit = -1;
-  return found;
-}
-var score = (columns) => Object.values(columns).filter((c) => c >= 0).length;
-function bkGuessStatementColumns(rows, atHeaderRow) {
-  let headerRow = atHeaderRow ?? Math.max(0, rows.findIndex((r) => r.some((c) => c.trim() !== "")));
-  let columns = matchHeaders(rows[headerRow] ?? []);
-  if (atHeaderRow === void 0) {
-    rows.slice(0, 25).forEach((row, i) => {
-      const candidate = matchHeaders(row);
-      if (score(candidate) > score(columns)) {
-        columns = candidate;
-        headerRow = i;
-      }
-    });
-  }
-  return { headerRow, columns, dateOrder: "mdy", flipSigns: false };
-}
-function bkHeaderList(rows, headerRow) {
-  const names = (rows[headerRow] ?? []).map((c) => c.trim()).filter(Boolean);
-  if (names.length === 0) return "the header row is empty";
-  return `headers found: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ", …" : ""}`;
-}
 
 // packages/core/src/bookkeeping/merge.ts
 function bkDateSpan(s) {
@@ -536,20 +360,6 @@ function bkLeftOutRows(rows, headerRow, extract) {
 }
 
 export {
-  sheetIsTotalWord,
-  sheetRowChecks,
-  sheetNormalizeHeader,
-  sheetGuessColumns,
-  sheetDataRows,
-  sheetCell,
-  scaledFormat,
-  bkCellToIsoDate,
-  bkFormatDate,
-  bkMoneyCell,
-  BK_STATEMENT_ROLES,
-  BK_ROLE_LABELS,
-  bkGuessStatementColumns,
-  bkHeaderList,
   bkMergeStatements,
   BK_DUP_MAX_DAYS,
   bkDayNumber,

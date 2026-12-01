@@ -1,42 +1,40 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
-  parseCivilDate
-} from "./calendarDays.mjs";
-import {
-  NP_GIFT_REQUIRED,
-  NP_GIFT_ROLES,
-  NP_GIFT_ROLE_LABELS,
-  npBigTotal,
   npBuildYearGroups,
   npDonorUpgrades,
   npDonorsByYear,
-  npExtractGifts,
-  npGuessGiftColumns,
   npLatestGiftYear,
-  npNormalizeEmail,
-  npNormalizeText,
   npUpLatestYear,
   npUpYearName,
   npUpYearSpan,
   npUpgradeTables,
-  npYearGroupTables,
-  sheetNormalizeHeader,
-  sheetRowChecks
+  npYearGroupTables
 } from "./upgrades.mjs";
 import {
   CheckList,
+  NP_GIFT_ROLES,
+  NP_GIFT_ROLE_LABELS,
   assertCents,
   failures,
   formatUSD,
+  npAdjustGiftColumns,
+  npBigTotal,
+  npExtractGifts,
+  npGuessGiftColumns,
+  npIsFirstNameHeader,
+  npNormalizeEmail,
+  npNormalizeText,
   parseAmount,
   passedAll,
+  sheetNormalizeHeader,
+  sheetRowChecks,
   sum,
   toDecimal,
   warnings
-} from "./money.mjs";
+} from "./gifts.mjs";
 
 // packages/core/src/nonprofit/acknowledgments.ts
 function npCheckAcknowledgments(input) {
@@ -1706,6 +1704,7 @@ var NP_TEMPLATE_MAX_FUNDS = 50;
 var NP_TEMPLATE_SHEETS = ["Gifts", "Funds", "Log", "Instructions"];
 var NP_TEMPLATE_GIFT_HEADERS = ["Donor ID", "Donor name", "Email", "Mailing address", "Gift date", "Gift amount", "Fund", "Received in return", "Value received", "Notes"];
 var NP_TEMPLATE_FUND_HEADERS = ["Line", "Fund", "Notes"];
+var TEMPLATE_GIFT_ROLES = ["donorId", "donorName", "email", "address", "date", "amount", "fund", "receivedDescription", "receivedValue"];
 function cleanOrganization(value) {
   const s = value.replace(/[\u0000-\u001f￾￿]/g, " ").replace(/\s+/g, " ").trim();
   if (s.length > 120) throw new Error("The organization name is longer than 120 characters.");
@@ -1796,8 +1795,7 @@ function npVerifyGiftLogTemplate(o, bytes) {
   checks.equal("gifts-first", "The Gifts sheet is the first sheet in the file, the one the tools open", NP_TEMPLATE_SHEETS[0], first?.name ?? "");
   const gifts = rowsOf(NP_TEMPLATE_SHEETS[0]);
   const mapping = npGuessGiftColumns(gifts);
-  const expected = NP_GIFT_ROLES.map((_, i) => i);
-  const found = mapping.headerRow === 0 && NP_GIFT_ROLES.every((role, i) => mapping.columns[role] === expected[i]);
+  const found = mapping.headerRow === 0 && NP_GIFT_ROLES.every((role) => mapping.columns[role] === TEMPLATE_GIFT_ROLES.indexOf(role));
   checks.that("gifts-readable", "Every part the giving tools read is found in the Gifts header row, each in the column written for it", found);
   let empty2 = false;
   if (found) {
@@ -2626,7 +2624,65 @@ function npVerifyStatements(gifts, set, depositsByFund2) {
   checks.that("np-stmt-nonpositive", "No gift is zero or negative", nonPositive.length === 0, rowList3(nonPositive), "warning");
   const years = [...new Set(gifts.map((g) => g.date.slice(0, 4)))].sort();
   checks.that("np-stmt-one-year", "All gifts are dated in one calendar year", years.length <= 1, years.join(", "), "warning");
+  const split = splitDonors(gifts);
+  checks.that("np-stmt-donor-split", "No donor is on two statements under the same name and email", split.length === 0, splitDetail(split), "warning");
+  const merged = mergedDonors(gifts);
+  checks.that("np-stmt-donor-merge", "No statement holds gifts under two names or two emails", merged.length === 0, mergeDetail(merged), "warning");
   return checks.all;
+}
+function mergedDonors(gifts) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const g of gifts) {
+    let d = byKey.get(g.donorKey);
+    if (!d) {
+      d = { first: g, names: /* @__PURE__ */ new Map(), emails: /* @__PURE__ */ new Map(), rows: [] };
+      byKey.set(g.donorKey, d);
+    }
+    if (g.rowNumber < d.first.rowNumber) d.first = g;
+    const name = npNormalizeText(g.donorName);
+    if (name !== "" && !d.names.has(name)) d.names.set(name, g.donorName);
+    const email = npNormalizeEmail(g.email);
+    if (email !== "" && !d.emails.has(email)) d.emails.set(email, g.email);
+    d.rows.push(g.rowNumber);
+  }
+  return [...byKey.values()].filter((d) => d.names.size > 1 || d.emails.size > 1).map((d) => ({
+    who: d.first.donorKey.startsWith("id:") ? `donor id ${d.first.donorId}` : d.first.donorName,
+    names: d.names.size > 1 ? [...d.names.values()] : [],
+    emails: d.emails.size > 1 ? [...d.emails.values()] : [],
+    rows: [...new Set(d.rows)].sort((a, b) => a - b)
+  })).sort((a, b) => a.rows[0] - b.rows[0]);
+}
+function mergeDetail(merged) {
+  const MAX = 8;
+  const shown = merged.slice(0, MAX).map((d) => {
+    const parts = [d.names.length ? `names ${d.names.join(" / ")}` : "", d.emails.length ? `emails ${d.emails.join(" / ")}` : ""].filter(Boolean);
+    return `${d.who}: ${parts.join(" and ")}, ${rowList3(d.rows)}`;
+  });
+  const more = merged.length > MAX ? `; and ${merged.length - MAX} more` : "";
+  return `${merged.length} statement(s) hold gifts under more than one name or email. ${shown.join("; ")}${more}`;
+}
+function splitDonors(gifts) {
+  const people = /* @__PURE__ */ new Map();
+  for (const g of gifts) {
+    const name = npNormalizeText(g.donorName);
+    const email = npNormalizeEmail(g.email);
+    if (name === "" || email === "") continue;
+    const key = `${name}\0${email}`;
+    const p = people.get(key);
+    if (!p) people.set(key, { first: g, keys: /* @__PURE__ */ new Set([g.donorKey]), rows: [g.rowNumber] });
+    else {
+      if (g.rowNumber < p.first.rowNumber) p.first = g;
+      p.keys.add(g.donorKey);
+      p.rows.push(g.rowNumber);
+    }
+  }
+  return [...people.values()].filter((p) => p.keys.size > 1).map((p) => ({ name: p.first.donorName, email: p.first.email, statements: p.keys.size, rows: [...new Set(p.rows)].sort((a, b) => a - b) })).sort((a, b) => a.rows[0] - b.rows[0]);
+}
+function splitDetail(split) {
+  const MAX = 8;
+  const shown = split.slice(0, MAX).map((d) => `${d.name} (${d.email}): ${d.statements} statements, ${rowList3(d.rows)}`);
+  const more = split.length > MAX ? `; and ${split.length - MAX} more` : "";
+  return `${split.length} donor(s) look split: the same name and email are on more than one statement. ${shown.join("; ")}${more}`;
 }
 
 // packages/core/src/nonprofit/statements.ts
@@ -2772,6 +2828,28 @@ function present(entry, result, ref, certificate, savedTo, columnsRead = []) {
   if (columnsRead.length > 0) parts.push(['Columns read (name a column with "columns" if one is wrong):', ...columnsRead.map((l) => `- ${l}`)].join("\n"));
   parts.push(footer);
   return { verified, text: parts.join("\n\n"), structured };
+}
+
+// packages/core/src/property/calendarDays.ts
+var ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
+function isLeapYear(year) {
+  return year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
+}
+function daysInMonth(year, month) {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+function parseCivilDate(iso, label = "date") {
+  const m = ISO.exec(typeof iso === "string" ? iso.trim() : "");
+  if (!m) throw new Error(`The ${label} must be a date written as YYYY-MM-DD.`);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1900 || year > 2200) throw new Error(`The ${label} has a year outside 1900 to 2200.`);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    throw new Error(`The ${label} "${iso}" is not a real calendar date.`);
+  }
+  return { year, month, day };
 }
 
 // packages/agents/src/values.ts
@@ -2972,7 +3050,51 @@ function preferSheet(file, prefer) {
 }
 
 // packages/agents/src/registry/nonprofits.ts
-var GIFT_COLUMNS = { roles: NP_GIFT_ROLES, labels: NP_GIFT_ROLE_LABELS, required: NP_GIFT_REQUIRED, guess: (rows, atHeaderRow) => npGuessGiftColumns(rows, atHeaderRow) };
+var GIFT_COLUMNS = {
+  roles: NP_GIFT_ROLES,
+  labels: NP_GIFT_ROLE_LABELS,
+  required: ["amount", "date", "donorName"],
+  guess: (rows, atHeaderRow) => npGuessGiftColumns(rows, atHeaderRow)
+};
+function namedColumn(header, text) {
+  const want = sheetNormalizeHeader(text);
+  const exact = header.findIndex((h) => sheetNormalizeHeader(h) === want);
+  if (exact >= 0 || !/^[A-Za-z]{1,2}$/.test(text.trim())) return exact;
+  let n = 0;
+  for (const ch of text.trim().toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1 < header.length ? n - 1 : -1;
+}
+function columnLetter(index) {
+  let out = "";
+  for (let n = index; n >= 0; n = Math.floor(n / 26) - 1) out = String.fromCharCode(65 + n % 26) + out;
+  return out;
+}
+function giftListColumns(file, override) {
+  if (override === void 0 || override.trim() === "") return override;
+  let donorName = null;
+  let lastNamed = false;
+  for (const part of override.split(/[,;\n]/)) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = sheetNormalizeHeader(part.slice(0, eq).replace(/\([^)]*\)/g, " "));
+    if (key === "donor name" || key === "donorname") donorName = part.slice(eq + 1).trim();
+    if (key === "last name" || key === "lastname" || key === "last") lastNamed = true;
+  }
+  if (donorName === null || lastNamed) return override;
+  const guess = npGuessGiftColumns(file.rows);
+  const header = file.rows[guess.headerRow] ?? [];
+  const col = namedColumn(header, donorName);
+  if (col < 0) return npIsFirstNameHeader(donorName) ? override : `${override}, Last name = none`;
+  if (col === guess.columns.donorName) return override;
+  const last = npAdjustGiftColumns(header, { ...guess, columns: { ...guess.columns, donorName: col } }, "donorName").columns.lastName;
+  if (last === guess.columns.lastName) return override;
+  if (last < 0) return `${override}, Last name = none`;
+  const text = (header[last] ?? "").trim();
+  return `${override}, Last name = ${/[,;=\n]/.test(text) || text === "" ? columnLetter(last) : text}`;
+}
+function mapGiftColumns(file, override) {
+  return mapColumns(file, GIFT_COLUMNS, giftListColumns(file, override), "Gift list");
+}
 var GIFTS_SHEET = /^gifts$/i;
 var YEAR_MIN = 1901;
 var YEAR_MAX = 2100;
@@ -3011,7 +3133,7 @@ var donorRetention = {
   notAdvice: "Mathproven counts donors by the dates of the gifts in the list and adds up what each gave; it does not compare a rate with any outside figure or say what to do about any donor.",
   run({ files, values }) {
     const file = preferSheet(oneFile(files, "giftList"), GIFTS_SHEET);
-    const x = npExtractGifts(file.rows, mapColumns(file, GIFT_COLUMNS, values.columns, "Gift list"));
+    const x = npExtractGifts(file.rows, mapGiftColumns(file, values.columns));
     const year = reportYear(values.year, x, () => npLatestGiftYear(x.gifts), "to work out");
     const r = npDonorRetention(x.gifts, year);
     const t = npRetentionTables(r);
@@ -3043,7 +3165,7 @@ var donorRetention = {
 function readGiftList(args, preferGifts) {
   const opened = oneFile(args.files, "giftList");
   const file = preferGifts ? preferSheet(opened, GIFTS_SHEET) : opened;
-  return npExtractGifts(file.rows, mapColumns(file, GIFT_COLUMNS, args.values.columns, "Gift list"));
+  return npExtractGifts(file.rows, mapGiftColumns(file, args.values.columns));
 }
 function giftListInput(description) {
   return { name: "giftList", kind: "file", label: "Gift list", description, required: true };
@@ -3358,7 +3480,7 @@ var givingByFund = {
   notAdvice: "Mathproven arranges and adds up the gifts in the list by the fund and the gift date written on each row; it does not decide which fund a gift belongs to.",
   run(args) {
     const opened = oneFile(args.files, "giftList");
-    const mapping = mapColumns(opened, GIFT_COLUMNS, args.values.columns, "Gift list");
+    const mapping = mapGiftColumns(opened, args.values.columns);
     const x = npExtractGifts(opened.rows, mapping);
     const r = npGivingByFund(x.gifts);
     const t = npFundMonthTables(r, x.gifts);
@@ -3614,6 +3736,8 @@ var NONPROFITS_NOT_FOR_AGENTS = [];
 export {
   writeXlsx,
   readXlsx,
+  daysInMonth,
+  parseCivilDate,
   AgentInputError,
   checkValue,
   isVerified,
@@ -3621,6 +3745,7 @@ export {
   beginColumnLog,
   takeColumnLog,
   GIFT_COLUMNS,
+  giftListColumns,
   reportYear,
   checklistColumns,
   confirmedMerges,

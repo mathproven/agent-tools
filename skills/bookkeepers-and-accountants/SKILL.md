@@ -1,11 +1,11 @@
 ---
 name: bookkeepers-and-accountants
-description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 7 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
+description: "Checked math for bookkeepers and accountants, run where the assistant runs. Lookup tables, each answer with its citation and official source: uncashed vendor and payroll check dormancy periods by state; unclaimed property owner notice windows by state. Tools for the person's own records and figures: bank reconciliation statement: adjusted bank and book balances; blank bank reconciliation workbook (Excel) to fill in; find the rows that make a bank reconciliation not balance; and 11 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"Can you do our bank reconciliation for March 31? The statement shows $12,480.35 and our books show $12,201.15; here are the outstanding checks and deposits.\" or \"Can you make me a blank bank reconciliation template in Excel for Example Supply Co., March 31?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.5"
+  version: "0.1.6"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -44,5 +44,9 @@ Each tool's inputs and what it checks are in [references/tools.md](references/to
 - `bank_statement_merge`: Merge monthly bank statement exports into one ledger. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs bank_statement_merge --statements '<path to a .csv or .xlsx file>'`
 - `petty_cash_reconciliation`: Petty cash reconciliation: count, receipts, over or short. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs petty_cash_reconciliation --fund '<amount, such as 1,234.56>'`
 - `uncashed_check_escheat_list`: Uncashed checks by state and dormancy end date. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs uncashed_check_escheat_list --checkList '<path to a .csv or .xlsx file>'`
+- `checking_and_card_export_signs_to_ofx`: Checking or credit card export, each sign checked against its own words, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_and_card_export_signs_to_ofx --exportRows '<path to a .csv or .xlsx file>'`
+- `headerless_checking_export_to_ofx`: Checking export with no header row: columns named, check numbers kept, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs headerless_checking_export_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'`
+- `checking_export_summary_lines_to_ofx`: Checking export with a summary block: summary and running balance checked, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_export_summary_lines_to_ofx --exportRows '<path to a .csv or .xlsx file>'`
+- `card_export_member_totals_to_ofx`: Card export with charges written positive: signs proved, totals per card member, to Excel and OFX. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs card_export_member_totals_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'`
 - `uncashed_check_dormancy_periods`: Uncashed check dormancy periods by state (vendor and payroll checks). `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs uncashed_check_dormancy_periods --member '<text>'`
 - `unclaimed_property_notice_windows`: Unclaimed property owner notice windows before the annual report, by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs unclaimed_property_notice_windows --member '<text>'`

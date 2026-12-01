@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -8,11 +8,25 @@ import {
   beginColumnLog,
   checkValue,
   isVerified,
-  parseCsv,
   present,
-  takeColumnLog,
-  toCsv
+  takeColumnLog
 } from "./lib/bookkeeping.mjs";
+import "./lib/duplicatesCheck.mjs";
+import "./lib/pettyCash.mjs";
+import {
+  parseCsv,
+  toCsv
+} from "./lib/bankExport.mjs";
+import "./lib/recDifference.mjs";
+import "./lib/cardRec.mjs";
+import "./lib/duplicates.mjs";
+import "./lib/bankRecWorkbook.mjs";
+import {
+  readXlsx,
+  writeXlsx
+} from "./lib/fflate.mjs";
+import "./lib/bankRec.mjs";
+import "./lib/escheatList.mjs";
 import {
   DORMANCY_TABLE,
   REF_US_STATES_DC,
@@ -26,14 +40,10 @@ import {
   refCheckTable,
   refIsDay
 } from "./lib/dormancyPeriods.mjs";
-import "./lib/recDifference.mjs";
-import "./lib/cardRec.mjs";
-import "./lib/duplicates.mjs";
-import {
-  readXlsx,
-  writeXlsx
-} from "./lib/fflate.mjs";
-import "./lib/bankRec.mjs";
+import "./lib/sheetInput.mjs";
+import "./lib/layouts.mjs";
+import "./lib/cells.mjs";
+import "./lib/sheetCells.mjs";
 import "./lib/reconcile.mjs";
 import {
   CheckList,
@@ -1409,6 +1419,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...BOOKKEEPING, ...lookupEntries()];
-var names = ["bank_reconciliation_statement", "bank_reconciliation_template", "reconciliation_difference_finder", "credit_card_reconciliation", "duplicate_transactions_finder", "bank_statement_to_excel", "bank_statement_to_ofx", "bank_statement_merge", "petty_cash_reconciliation", "uncashed_check_escheat_list", "uncashed_check_dormancy_periods", "unclaimed_property_notice_windows"];
+var names = ["bank_reconciliation_statement", "bank_reconciliation_template", "reconciliation_difference_finder", "credit_card_reconciliation", "duplicate_transactions_finder", "bank_statement_to_excel", "bank_statement_to_ofx", "bank_statement_merge", "petty_cash_reconciliation", "uncashed_check_escheat_list", "checking_and_card_export_signs_to_ofx", "headerless_checking_export_to_ofx", "checking_export_summary_lines_to_ofx", "card_export_member_totals_to_ofx", "uncashed_check_dormancy_periods", "unclaimed_property_notice_windows"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.5", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.6", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

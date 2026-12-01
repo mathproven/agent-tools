@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -87,8 +87,10 @@ import {
   scaledParse
 } from "./sheetInput.mjs";
 import {
-  isIsoDate,
   pmDaysBetween
+} from "./sheetCells.mjs";
+import {
+  isIsoDate
 } from "./reconcile.mjs";
 import {
   anniversary,

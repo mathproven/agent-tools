@@ -1,7 +1,57 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  bkAccountView,
+  bkBalancesSheet,
+  bkBuildStatement,
+  bkExportBase,
+  bkExportFiles,
+  bkExportLayoutStatus,
+  bkExportSheet,
+  bkExportStatement,
+  bkFitIds,
+  bkPlainColumns,
+  bkReadStatementRows,
+  bkWorkbookReadBack
+} from "./bankExport.mjs";
+import {
+  BK_ESCHEAT_LABELS,
+  BK_ESCHEAT_REQUIRED,
+  BK_ESCHEAT_ROLES,
+  bkEscheatGroupsTable,
+  bkEscheatGuessColumns,
+  bkEscheatLinesTable,
+  bkEscheatList,
+  bkReadOutstandingChecks
+} from "./escheatList.mjs";
+import {
+  BK_LAYOUTS,
+  bkLayoutChecks,
+  bkLayoutMappingFor,
+  bkRecognizeLayout
+} from "./layouts.mjs";
+import {
+  bkVerifyDuplicates
+} from "./duplicatesCheck.mjs";
+import {
+  BK_PETTY_CASH_DENOMINATIONS,
+  bkOverShortLabel,
+  bkPettyCash,
+  bkPettyCashTables
+} from "./pettyCash.mjs";
+import {
+  DORMANCY_TABLE
+} from "./dormancyPeriods.mjs";
+import {
+  BK_REC_DIFF_BOOK_LABELS,
+  BK_REC_DIFF_OLD_DAYS,
+  bkFindRecDifference,
+  bkRecDiffFileChecks,
+  bkRecDiffGuessColumns,
+  bkRecDiffTables
+} from "./recDifference.mjs";
 import {
   BK_CARD_REC_DEFAULT_WINDOW,
   BK_CARD_REC_LEDGER_LABELS,
@@ -13,24 +63,6 @@ import {
   bkCardRecTables
 } from "./cardRec.mjs";
 import {
-  DORMANCY_TABLE,
-  dormancyPeriodEnd,
-  findDormancyRow,
-  verifyDormancyPeriodEnd
-} from "./dormancyPeriods.mjs";
-import {
-  BK_BANK_REC_LINE_KEYS,
-  BK_BANK_REC_LINE_LABELS,
-  BK_REC_DIFF_BOOK_LABELS,
-  BK_REC_DIFF_OLD_DAYS,
-  bkBankRec,
-  bkBankRecTables,
-  bkFindRecDifference,
-  bkRecDiffFileChecks,
-  bkRecDiffGuessColumns,
-  bkRecDiffTables
-} from "./recDifference.mjs";
-import {
   BK_DUP_MAX_DAYS,
   bkDuplicateGroupsTable,
   bkDuplicateRowsTable,
@@ -40,31 +72,26 @@ import {
   bkMergeStatements
 } from "./duplicates.mjs";
 import {
+  bkBankRecTemplateSheets,
+  bkBankRecWorkbookChecks,
+  bkReadBankRecWorkbook,
+  bkVerifyBankRecTemplate
+} from "./bankRecWorkbook.mjs";
+import {
+  bkBankRec,
+  bkBankRecTables
+} from "./bankRec.mjs";
+import {
   BK_ROLE_LABELS,
   BK_STATEMENT_ROLES,
   bkCellToIsoDate,
-  bkFormatDate,
   bkGuessStatementColumns,
-  bkHeaderList,
   bkMoneyCell
 } from "./cells.mjs";
-import {
-  parseCsv,
-  sumCsvColumn,
-  toCsv
-} from "./csv.mjs";
-import {
-  REF_US_STATES_DC,
-  refMemberName
-} from "./sourced.mjs";
-import {
-  verifyTemplateWorkbook
-} from "./templates.mjs";
 import {
   SITE_URL
 } from "./present.mjs";
 import {
-  readXlsx,
   writeXlsx
 } from "./fflate.mjs";
 import {
@@ -74,1644 +101,555 @@ import {
   oneFile
 } from "./sheets.mjs";
 import {
-  scaledFormat,
   sheetCell,
   sheetDataRows,
   sheetGuessColumns,
-  sheetIsTotalWord,
   sheetNormalizeHeader,
   sheetRowChecks
 } from "./sheetInput.mjs";
 import {
-  isIsoDate,
-  pmCellToCents,
-  pmCellToIsoDate,
-  pmNormalizeHeader,
-  statementRows,
-  verifyBankStatement,
-  verifyCardStatement
-} from "./reconcile.mjs";
-import {
   CheckList,
-  assertCents,
   formatUSD,
   parseAmount,
   sum,
   toDecimal
 } from "./money.mjs";
 
-// packages/core/src/bookkeeping/bankRecWorkbook.ts
-var BK_BANK_REC_SHEETS = ["Reconciliation", "Outstanding checks", "Deposits in transit", "Adjustments", "Instructions"];
-var BK_BANK_REC_CHECK_HEADERS = ["Line", "Check number", "Date", "Payee", "Amount"];
-var BK_BANK_REC_DEPOSIT_HEADERS = ["Line", "Date", "Description", "Amount"];
-var BK_BANK_REC_ADJUSTMENT_HEADERS = ["Line", "Side", "Add or subtract", "Description", "Amount"];
-var LINE_NOTES = {
-  depositsTotal: "total of the Deposits in transit sheet",
-  checksTotal: "total of the Outstanding checks sheet",
-  bankAdded: "Adjustments sheet: Bank rows marked Add",
-  bankSubtracted: "Adjustments sheet: Bank rows marked Subtract",
-  bookBalance: "the cash account in the ledger",
-  bookAdded: "Adjustments sheet: Book rows marked Add",
-  bookSubtracted: "Adjustments sheet: Book rows marked Subtract"
-};
-var BK_BANK_REC_SUMMARY_LINES = [
-  ["account", "Account or business name"],
-  ["statementDate", "Statement date"],
-  ...BK_BANK_REC_LINE_KEYS.map((key) => [key, LINE_NOTES[key] ? `${BK_BANK_REC_LINE_LABELS[key]} (${LINE_NOTES[key]})` : BK_BANK_REC_LINE_LABELS[key]])
-];
-var WRITTEN_LABELS = {
-  depositsTotal: "deposits in transit total",
-  checksTotal: "outstanding checks total",
-  bankAdded: "total of bank corrections added",
-  bankSubtracted: "total of bank corrections subtracted",
-  adjustedBank: "adjusted bank balance",
-  bookAdded: "total of book adjustments added",
-  bookSubtracted: "total of book adjustments subtracted",
-  adjustedBook: "adjusted book balance",
-  difference: "difference between the adjusted bank and adjusted book balances"
-};
-var WRITTEN_KEYS = BK_BANK_REC_LINE_KEYS.filter((key) => key !== "statementBalance" && key !== "bookBalance");
-var LESS_KEYS = /* @__PURE__ */ new Set(["checksTotal", "bankSubtracted", "bookSubtracted"]);
-var MAX_ROWS = 200;
-var tidy = (text) => text.trim().replace(/\s+/g, " ");
-function count(value, label) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_ROWS) throw new Error(`${label} must be a whole number from 1 to ${MAX_ROWS}.`);
-  return value;
+// packages/core/src/bookkeeping/checkNumbers.ts
+var BK_CHECKNUM = /^[A-Za-z0-9]{1,12}$/;
+function bkCheckNumberInDescription(description) {
+  const m = /\b(?:check|chk|ck)\b\s*(?:#|no\.?|number|num)?\s*:?\s*(\d{1,12})\b/i.exec(description);
+  return m ? m[1] : "";
 }
-function bkBankRecTemplateRowCounts(o) {
-  return {
-    checkRows: count(o.checkRows, "The number of outstanding check rows"),
-    depositRows: count(o.depositRows, "The number of deposit in transit rows"),
-    bankCorrectionRows: count(o.bankCorrectionRows, "The number of bank correction rows"),
-    bookAdjustmentRows: count(o.bookAdjustmentRows, "The number of book adjustment rows")
-  };
-}
-function bkBankRecTemplateSheets(o) {
-  if (o.statementDate !== "" && !isIsoDate(o.statementDate)) throw new Error("The statement date is not a valid date.");
-  const rows = bkBankRecTemplateRowCounts(o);
-  const filled = { account: tidy(o.account), statementDate: o.statementDate };
-  return [
-    { name: BK_BANK_REC_SHEETS[0], rows: [["Item", "Value"], ...BK_BANK_REC_SUMMARY_LINES.map(([key, label]) => [label, filled[key] ?? ""])], money: [], widths: [78, 24] },
-    { name: BK_BANK_REC_SHEETS[1], rows: [[...BK_BANK_REC_CHECK_HEADERS], ...Array.from({ length: rows.checkRows }, (_, i) => [i + 1, "", "", "", ""])], money: [], widths: [8, 16, 14, 36, 16] },
-    { name: BK_BANK_REC_SHEETS[2], rows: [[...BK_BANK_REC_DEPOSIT_HEADERS], ...Array.from({ length: rows.depositRows }, (_, i) => [i + 1, "", "", ""])], money: [], widths: [8, 14, 40, 16] },
-    {
-      name: BK_BANK_REC_SHEETS[3],
-      rows: [
-        [...BK_BANK_REC_ADJUSTMENT_HEADERS],
-        ...Array.from({ length: rows.bankCorrectionRows }, (_, i) => [i + 1, "Bank", "", "", ""]),
-        ...Array.from({ length: rows.bookAdjustmentRows }, (_, i) => [rows.bankCorrectionRows + i + 1, "Book", "", "", ""])
-      ],
-      money: [],
-      widths: [8, 10, 18, 44, 16]
-    },
-    {
-      name: BK_BANK_REC_SHEETS[4],
-      rows: [
-        ["How this workbook is laid out"],
-        ["Reconciliation: the account or business name, the statement date, the statement ending balance, and the book balance. The lines for totals, the two adjusted balances, and the difference are there to be written in by hand."],
-        ["Outstanding checks: one row per check recorded in the books that is not on the bank statement yet. Amounts are positive numbers."],
-        ["Deposits in transit: one row per deposit recorded in the books that is not on the bank statement yet. Amounts are positive numbers."],
-        ["Adjustments: one row per item that changes one of the two balances. Side says which one: Bank for a correction to the statement balance; Book for an item not yet in the books (interest, a bank fee, a returned item) or a correction to the books."],
-        ["Add or subtract says which way a row on the Adjustments sheet moves its balance: type Add or Subtract. Amounts are positive numbers; a reversal is a row of its own with the other word."],
-        ["Adjusted bank balance = statement ending balance + deposits in transit − outstanding checks + bank corrections added − bank corrections subtracted."],
-        ["Adjusted book balance = book balance + book adjustments added − book adjustments subtracted."],
-        ["Amounts are plain numbers. This workbook holds values only and contains no formulas, so nothing in it calculates."],
-        [`The bank reconciliation tool ${o.toolUrl ? `at ${o.toolUrl}` : "on the same site"} opens this workbook, works out both adjusted balances and the difference to the cent, and shows the checks it ran.`],
-        ["A numbered row with nothing typed in it is skipped. Add more rows under the last one on any list sheet."]
-      ],
-      money: [],
-      widths: [120]
-    }
-  ];
-}
-function sideRuns(sides) {
-  const runs = [];
-  for (const side of sides) {
-    const last = runs[runs.length - 1];
-    if (last && last.side === side) last.count++;
-    else runs.push({ side, count: 1 });
-  }
-  return runs.map((r) => `${r.count} ${r.side === "" ? "blank" : r.side}`).join(", ");
-}
-function bkVerifyBankRecTemplate(o, bytes) {
-  const want = bkBankRecTemplateRowCounts(o);
+var sameNumber = (a, b) => a.replace(/^0+(?=.)/, "") === b.replace(/^0+(?=.)/, "");
+function bkCheckNumbers(rows) {
+  const numbers = rows.map((r) => r.checkNumber.trim());
   const checks = new CheckList();
-  checks.addAll(verifyTemplateWorkbook(bkBankRecTemplateSheets(o), bytes));
-  const read = readXlsx(bytes);
-  const [summary, outstanding, deposits, adjustments, instructions] = [read[0], read[1], read[2], read[3], read[4]];
-  const cell = (sheet, row, col) => sheet?.rows[row]?.[col] ?? "";
-  checks.equal("summary-lines", "The Reconciliation sheet has every line, in order", BK_BANK_REC_SUMMARY_LINES.map(([, label]) => label).join(" | "), (summary?.rows ?? []).slice(1).map((r) => r[0] ?? "").join(" | "));
-  checks.equal("account", "The account or business name reads back as typed", tidy(o.account), cell(summary, 1, 1));
-  checks.equal("statement-date", "The statement date reads back as typed", o.statementDate, cell(summary, 2, 1));
-  const amountsBlank = (summary?.rows ?? []).slice(3).every((r) => (r[1] ?? "") === "");
-  checks.that("summary-blank", "Every amount on the Reconciliation sheet is left blank to fill in", amountsBlank);
-  const lists = [
-    ["checks", outstanding, BK_BANK_REC_SHEETS[1]],
-    ["deposits", deposits, BK_BANK_REC_SHEETS[2]],
-    ["adjustments", adjustments, BK_BANK_REC_SHEETS[3]]
-  ];
-  for (const [id, sheet, title] of lists) {
-    const body = (sheet?.rows ?? []).slice(1);
-    checks.that(`${id}-numbered`, `${title}: the rows are numbered from 1`, body.length > 0 && body.every((r, i) => r[0] === String(i + 1)));
-  }
-  checks.equal(
-    "adjustments-sides",
-    "Adjustments: the rows arrive marked Bank, then Book, as many of each as asked for",
-    `${want.bankCorrectionRows} Bank, ${want.bookAdjustmentRows} Book`,
-    sideRuns((adjustments?.rows ?? []).slice(1).map((r) => r[1] ?? ""))
-  );
-  let typed = 0;
-  for (const [id, sheet] of lists) {
-    const skip = id === "adjustments" ? 2 : 1;
-    for (const row of (sheet?.rows ?? []).slice(1)) typed += row.slice(skip).filter((c) => c !== "").length;
-  }
-  checks.that("lists-blank", "Every list row is blank apart from its number and, on the Adjustments sheet, its side", typed === 0, `${typed} cell(s) on the list sheets are already filled in`);
-  checks.that("instructions", "The Instructions sheet is there", (instructions?.rows.length ?? 0) >= 6);
-  let formulas = 0;
-  for (const s of read) for (const row of s.rows) for (const c of row) if (/^=/.test(c)) formulas++;
-  checks.that("read-back-values-only", "Read back from the file, no cell holds a formula", formulas === 0, `${formulas} cell(s) start with an equals sign`);
-  return checks.all;
-}
-function stem(label) {
-  return pmNormalizeHeader(label.replace(/\([^)]*\)/g, " "));
-}
-function findSheet(sheets, name) {
-  const want = pmNormalizeHeader(name);
-  const found = sheets.filter((s) => pmNormalizeHeader(s.name) === want);
-  if (found.length === 0) throw new Error(`This workbook has no sheet named "${name}". It needs these four: ${BK_BANK_REC_SHEETS.slice(0, 4).join(", ")}.`);
-  if (found.length > 1) throw new Error(`This workbook has more than one sheet named "${name}".`);
-  return found[0];
-}
-var TOTAL_WORD = /^(grand |sub ?)?totals?:?$/i;
-var CHECK_COLUMNS = {
-  amount: ["amount", "check amount"],
-  date: ["date", "check date"],
-  number: ["check number", "check no", "check num", "check", "number", "reference", "ref"],
-  payee: ["payee", "paid to", "pay to", "description", "memo", "name", "note"]
-};
-var DEPOSIT_COLUMNS = {
-  amount: ["amount", "deposit amount"],
-  date: ["date", "deposit date"],
-  description: ["description", "memo", "note", "details", "reference", "source"]
-};
-var ADJUSTMENT_COLUMNS = {
-  amount: ["amount"],
-  side: ["side", "bank or book"],
-  direction: ["add or subtract", "add subtract", "direction", "plus or minus"],
-  description: ["description", "memo", "note", "details", "reason"]
-};
-var SIDES = /* @__PURE__ */ new Map([["bank", "bank"], ["book", "book"], ["books", "book"]]);
-var DIRECTIONS = /* @__PURE__ */ new Map([["add", "add"], ["plus", "add"], ["+", "add"], ["subtract", "subtract"], ["less", "subtract"], ["minus", "subtract"], ["-", "subtract"], ["−", "subtract"]]);
-function matchColumns(header, synonyms) {
-  const roles = Object.keys(synonyms);
-  const names = header.map((c) => pmNormalizeHeader(c));
-  const found = Object.fromEntries(roles.map((r) => [r, -1]));
-  const taken = /* @__PURE__ */ new Set();
-  for (const exact of [true, false]) {
-    for (const role of roles) {
-      if (found[role] >= 0) continue;
-      search: for (const syn of synonyms[role]) {
-        for (let i = 0; i < names.length; i++) {
-          const name = names[i];
-          if (taken.has(i) || name === "") continue;
-          if (exact ? name === syn : ` ${name} `.includes(` ${syn} `)) {
-            found[role] = i;
-            taken.add(i);
-            break search;
-          }
-        }
-      }
-    }
-  }
-  return found;
-}
-var matched = (columns) => Object.values(columns).filter((c) => c >= 0).length;
-function readList(sheet, spec, outcome, item) {
-  const rows = sheet.rows.map((row) => row.map((c) => String(c ?? "").trim()));
-  let headerRow = Math.max(0, rows.findIndex((r) => r.some((c) => c !== "")));
-  let columns = matchColumns(rows[headerRow] ?? [], spec.synonyms);
-  rows.slice(0, 25).forEach((row, i) => {
-    const candidate = matchColumns(row, spec.synonyms);
-    if (matched(candidate) > matched(columns)) {
-      columns = candidate;
-      headerRow = i;
-    }
-  });
-  const header = rows[headerRow] ?? [];
-  const quiet = /* @__PURE__ */ new Set([header.findIndex((c) => pmNormalizeHeader(c) === "line"), spec.prefilled ? columns[spec.prefilled] : -1]);
-  const body = rows.map((row, i) => ({ row, rowNumber: i + 1 })).filter(({ row }, i) => i > headerRow && row.some((c, j) => c !== "" && !quiet.has(j)));
-  if (body.length === 0) return [];
-  for (const role of spec.required) {
-    if (columns[role] >= 0) continue;
-    const names = header.filter(Boolean);
-    const foundText = names.length ? `headers found: ${names.slice(0, 12).join(", ")}` : "the header row is empty";
-    const wanted = role === "direction" ? "Add or subtract" : `${role.charAt(0).toUpperCase()}${role.slice(1)}`;
-    throw new Error(`Sheet "${sheet.name}": no "${wanted}" column could be identified (${foundText}). Its header row needs these columns: ${spec.headers.filter((h) => h !== "Line").join(", ")}.`);
-  }
-  const dateCol = columns.date ?? -1;
-  const items = [];
-  for (const { row, rowNumber } of body) {
-    const cell = (role) => columns[role] >= 0 ? row[columns[role]] ?? "" : "";
-    const hasDate = dateCol >= 0 && (row[dateCol] ?? "") !== "";
-    if (!hasDate && row.some((c) => TOTAL_WORD.test(c))) {
-      outcome.totalRows++;
-      continue;
-    }
-    const reasons = [];
-    const made = item(cell, (reason) => void reasons.push(reason));
-    if (reasons.length) outcome.problems.push({ sheet: sheet.name, rowNumber, reason: reasons.join("; ") });
-    else items.push(made);
-  }
-  return items;
-}
-function amountCell(raw, fail) {
-  if (raw === "") {
-    fail("no amount");
-    return 0;
-  }
-  try {
-    return pmCellToCents(raw);
-  } catch {
-    fail(`the amount "${raw}" could not be read`);
-    return 0;
-  }
-}
-function dateCell(raw, fail) {
-  if (raw === "") return "";
-  try {
-    return pmCellToIsoDate(raw);
-  } catch {
-    fail(`the date "${raw}" could not be read`);
-    return "";
-  }
-}
-function bkReadBankRecWorkbook(sheets) {
-  const summary = findSheet(sheets, BK_BANK_REC_SHEETS[0]);
-  const outstanding = findSheet(sheets, BK_BANK_REC_SHEETS[1]);
-  const deposits = findSheet(sheets, BK_BANK_REC_SHEETS[2]);
-  const adjustments = findSheet(sheets, BK_BANK_REC_SHEETS[3]);
-  const byStem = new Map(BK_BANK_REC_SUMMARY_LINES.map(([key, label]) => [stem(label), key]));
-  const raw = /* @__PURE__ */ new Map();
-  summary.rows.forEach((row, i) => {
-    const key = byStem.get(stem(String(row[0] ?? "")));
-    if (!key) return;
-    if (raw.has(key)) throw new Error(`The ${BK_BANK_REC_SHEETS[0]} sheet has two rows labelled "${String(row[0]).trim()}" (the second is row ${i + 1}).`);
-    raw.set(key, String(row[1] ?? "").trim());
-  });
-  const amount = (key) => {
-    const text = raw.get(key) ?? "";
-    if (text === "") return void 0;
-    try {
-      return pmCellToCents(text);
-    } catch {
-      throw new Error(`"${BK_BANK_REC_LINE_LABELS[key]}" on the ${BK_BANK_REC_SHEETS[0]} sheet is not an amount: "${text}".`);
-    }
-  };
-  const statementBalance = amount("statementBalance");
-  if (statementBalance === void 0) throw new Error(`Type the statement ending balance on the ${BK_BANK_REC_SHEETS[0]} sheet.`);
-  const bookBalance = amount("bookBalance");
-  if (bookBalance === void 0) throw new Error(`Type the book balance on the ${BK_BANK_REC_SHEETS[0]} sheet.`);
-  let statementDate = "";
-  const rawDate = raw.get("statementDate") ?? "";
-  if (rawDate !== "") {
-    try {
-      statementDate = pmCellToIsoDate(rawDate);
-    } catch {
-      throw new Error(`The statement date on the ${BK_BANK_REC_SHEETS[0]} sheet could not be read: "${rawDate}".`);
-    }
-  }
-  const written = {};
-  for (const key of WRITTEN_KEYS) {
-    const value = amount(key);
-    if (value !== void 0) written[key] = value;
-  }
-  const outcome = { problems: [], totalRows: 0 };
-  const outstandingChecks = readList(outstanding, { synonyms: CHECK_COLUMNS, required: ["amount"], headers: BK_BANK_REC_CHECK_HEADERS }, outcome, (cell, fail) => {
-    const value = amountCell(cell("amount"), fail);
-    return { number: cell("number"), date: dateCell(cell("date"), fail), payee: cell("payee"), amount: value };
-  });
-  const depositsInTransit = readList(deposits, { synonyms: DEPOSIT_COLUMNS, required: ["amount"], headers: BK_BANK_REC_DEPOSIT_HEADERS }, outcome, (cell, fail) => {
-    const value = amountCell(cell("amount"), fail);
-    return { date: dateCell(cell("date"), fail), description: cell("description"), amount: value };
-  });
-  const sided = readList(
-    adjustments,
-    { synonyms: ADJUSTMENT_COLUMNS, required: ["amount", "side", "direction"], headers: BK_BANK_REC_ADJUSTMENT_HEADERS, prefilled: "side" },
-    outcome,
-    (cell, fail) => {
-      const rawSide = cell("side");
-      const side = SIDES.get(rawSide.toLowerCase());
-      if (rawSide === "") fail("no side (Bank or Book)");
-      else if (!side) fail(`the side "${rawSide}" is not Bank or Book`);
-      const rawDirection = cell("direction");
-      const direction = DIRECTIONS.get(rawDirection.toLowerCase());
-      if (rawDirection === "") fail("no Add or Subtract");
-      else if (!direction) fail(`"${rawDirection}" is not Add or Subtract`);
-      const value = amountCell(cell("amount"), fail);
-      return { side: side ?? "bank", adjustment: { description: cell("description"), direction: direction ?? "add", amount: value } };
-    }
-  );
-  const input = {
-    statementDate,
-    statementBalance,
-    bookBalance,
-    outstandingChecks,
-    depositsInTransit,
-    bankCorrections: sided.filter((s) => s.side === "bank").map((s) => s.adjustment),
-    bookAdjustments: sided.filter((s) => s.side === "book").map((s) => s.adjustment)
-  };
-  return { account: tidy(raw.get("account") ?? ""), input, written, problems: outcome.problems, totalRows: outcome.totalRows };
-}
-function bkBankRecWorkbookChecks(read, r) {
-  const checks = new CheckList();
-  const first = read.problems[0];
-  checks.that("workbook-rows-read", "Every filled row on the list sheets was read", read.problems.length === 0, first ? `${read.problems.length} row(s) could not be read and are left out; first: sheet "${first.sheet}" row ${first.rowNumber} (${first.reason})` : void 0);
-  const calculated = {
-    depositsTotal: r.depositsInTransitTotal,
-    checksTotal: r.outstandingChecksTotal,
-    bankAdded: r.bankCorrectionsAdded,
-    bankSubtracted: r.bankCorrectionsSubtracted,
-    adjustedBank: r.adjustedBankBalance,
-    bookAdded: r.bookAdjustmentsAdded,
-    bookSubtracted: r.bookAdjustmentsSubtracted,
-    adjustedBook: r.adjustedBookBalance,
-    difference: r.difference
-  };
-  for (const key of WRITTEN_KEYS) {
-    const value = read.written[key];
-    if (value === void 0) continue;
-    checks.cents(`written-${key}`, `The ${WRITTEN_LABELS[key]} written on the Reconciliation sheet = the calculated figure`, calculated[key], LESS_KEYS.has(key) ? Math.abs(value) : value);
-  }
-  return checks.all;
-}
-
-// packages/core/src/bookkeeping/duplicatesCheck.ts
-function sameWords(description) {
-  if (typeof description !== "string") return "";
-  return description.split(/\s+/).filter((word) => word !== "").join(" ").toLowerCase();
-}
-function dayCount(date) {
-  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const year = BigInt(date.slice(0, 4));
-  const month = Number(date.slice(5, 7));
-  const day = Number(date.slice(8, 10));
-  const leap = year % 400n === 0n || year % 4n === 0n && year % 100n !== 0n;
-  const lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  const length = lengths[month - 1];
-  if (year < 1n || length === void 0 || day < 1 || day > length) return null;
-  let days = BigInt(day);
-  for (let i = 0; i < month - 1; i++) days += BigInt(lengths[i] ?? 0);
-  const past = year - 1n;
-  return past * 365n + past / 4n - past / 100n + past / 400n + days;
-}
-function whole(n) {
-  return typeof n === "number" && Number.isSafeInteger(n) ? BigInt(n) : null;
-}
-var usd = (cents) => `${cents < 0n ? "-" : ""}$${scaledFormat(cents < 0n ? -cents : cents, 2)}`;
-function rowList(numbers) {
-  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
-  const shown2 = sorted.slice(0, 20).join(", ");
-  return sorted.length > 20 ? `${shown2} and ${sorted.length - 20} more` : shown2;
-}
-function addTo(lists, key, item) {
-  const list = lists.get(key);
-  if (list) list.push(item);
-  else lists.set(key, [item]);
-}
-function bkVerifyDuplicates(input, report) {
-  const checks = new CheckList();
-  const typedDays = whole(input.nearDays);
-  const days = typedDays !== null && typedDays > 0n ? typedDays : 0n;
-  const facts = [];
-  const byNumber = /* @__PURE__ */ new Map();
-  const unreadable = [];
-  for (const row of input.rows) {
-    const fact = { rowNumber: row.rowNumber, date: row.date, day: dayCount(row.date), words: sameWords(row.description), cents: whole(row.amount) };
-    const own = Number.isSafeInteger(row.rowNumber) && row.rowNumber >= 1 && !byNumber.has(row.rowNumber);
-    if (own) byNumber.set(row.rowNumber, fact);
-    if (!own || fact.day === null || fact.cents === null) unreadable.push(row.rowNumber);
-    facts.push(fact);
-  }
-  checks.that("bk-dup-readable", "Every row has a real calendar date, an amount in whole cents, and a row number of its own", unreadable.length === 0, `not so for row(s) ${rowList(unreadable)}`);
-  const kinds = [
-    ["exact", report.exactGroups],
-    ["near", report.nearGroups]
-  ];
-  const groupOf = /* @__PURE__ */ new Map();
-  const twice = [];
-  const strangers = [];
-  const labels = /* @__PURE__ */ new Set();
-  let labelClash = false;
-  for (const [kind, list] of kinds) {
-    for (const group of list) {
-      if (group.label === "" || labels.has(group.label)) labelClash = true;
-      labels.add(group.label);
-      for (const n of group.rowNumbers) {
-        if (!byNumber.has(n)) strangers.push(n);
-        if (groupOf.has(n)) twice.push(n);
-        else groupOf.set(n, { kind, group });
-      }
-    }
-  }
-  const groupAt = (f) => byNumber.get(f.rowNumber) === f ? groupOf.get(f.rowNumber)?.group : void 0;
-  const timesShown = /* @__PURE__ */ new Map();
-  for (const shown2 of report.rows) timesShown.set(shown2.rowNumber, (timesShown.get(shown2.rowNumber) ?? 0) + 1);
-  const shownAt = /* @__PURE__ */ new Map();
-  for (const shown2 of report.rows) shownAt.set(shown2.rowNumber, shown2);
-  const missing = [];
-  const repeated = [];
-  const changed = [];
-  const mislabelled = [];
-  for (const row of input.rows) {
-    const shown2 = shownAt.get(row.rowNumber);
-    if (!shown2) {
-      missing.push(row.rowNumber);
-      continue;
-    }
-    if (timesShown.get(row.rowNumber) !== 1) repeated.push(row.rowNumber);
-    if (shown2.date !== row.date || shown2.description !== row.description || shown2.amount !== row.amount) changed.push(row.rowNumber);
-    const at = groupOf.get(row.rowNumber);
-    if (shown2.list !== (at ? at.kind : "none") || shown2.group !== (at ? at.group.label : "")) mislabelled.push(row.rowNumber);
-  }
-  const added = report.rows.filter((shown2) => !byNumber.has(shown2.rowNumber)).map((shown2) => shown2.rowNumber);
-  const sameOrder = report.rows.length === input.rows.length && input.rows.every((row, i) => report.rows[i]?.rowNumber === row.rowNumber);
-  const everyRow = [
-    missing.length ? `row(s) ${rowList(missing)} are missing from the result` : "",
-    repeated.length ? `row(s) ${rowList(repeated)} are in the result more than once` : "",
-    added.length ? `the result has row(s) ${rowList(added)}, which are not rows of the file` : "",
-    changed.length ? `row(s) ${rowList(changed)} are not shown as they were read` : "",
-    mislabelled.length ? `row(s) ${rowList(mislabelled)} carry a list or group other than the one they are in` : "",
-    twice.length ? `row(s) ${rowList(twice)} are in more than one group` : "",
-    strangers.length ? `the groups name row(s) ${rowList(strangers)}, which are not rows of the file` : "",
-    labelClash ? "two groups have the same label, or a group has none" : "",
-    missing.length + repeated.length + added.length === 0 && !sameOrder ? "the rows are not in the order of the file" : ""
-  ].filter(Boolean);
-  checks.that("bk-dup-every-row", "Every row of the file is in exactly one of the three lists, shown as it was read", everyRow.length === 0, everyRow.join("; "));
-  checks.add({
-    id: "bk-dup-days",
-    label: "The number of days used for near repeats is the number you typed (blank is 0)",
-    passed: typedDays !== null && typedDays >= 0n && report.nearDays === input.nearDays,
-    severity: "error",
-    expected: String(input.nearDays),
-    actual: String(report.nearDays)
-  });
-  const members = (g) => {
-    const out = [];
-    for (const n of g.rowNumbers) {
-      const f = byNumber.get(n);
-      if (!f) return null;
-      out.push(f);
-    }
-    return out;
-  };
-  const badExact = [];
-  for (const g of report.exactGroups) {
-    const rows = members(g);
-    const first = rows?.[0];
-    const sound = g.kind === "exact" && rows !== null && first !== void 0 && rows.length >= 2 && first.day !== null && first.cents !== null && rows.every((f, i) => f.date === first.date && f.cents === first.cents && f.words === first.words && (i === 0 || f.rowNumber > (rows[i - 1]?.rowNumber ?? f.rowNumber))) && whole(g.amount) === first.cents && g.firstDate === first.date && g.lastDate === first.date && sameWords(g.description) === first.words;
-    if (!sound) badExact.push(g.label);
-  }
-  checks.that("bk-dup-exact-agree", "Every exact group has two or more rows with the same date, the same amount, and the same description", badExact.length === 0, `not so for ${badExact.join(", ")}`);
-  const sameDate = /* @__PURE__ */ new Map();
-  for (const f of facts) addTo(sameDate, JSON.stringify([f.date, String(f.cents), f.words]), f);
-  const apart = [];
-  for (const list of sameDate.values()) {
-    const at = list[0] ? groupAt(list[0]) : void 0;
-    if (list.length < 2) continue;
-    if (!at || list.some((f) => groupAt(f) !== at)) for (const f of list) apart.push(f.rowNumber);
-  }
-  checks.that("bk-dup-exact-complete", "No two rows outside the same group have the same date, amount, and description", apart.length === 0, `row(s) ${rowList(apart)} agree on all three and are not in one group together`);
-  if (days > 0n) {
-    const badNear = [];
-    for (const g of report.nearGroups) {
-      const rows = members(g);
-      const first = rows?.[0];
-      const last = rows?.[rows.length - 1];
-      let sound = g.kind === "near" && rows !== null && first !== void 0 && last !== void 0 && rows.length >= 2 && first.cents !== null && first.day !== null && last.day !== null && last.day > first.day;
-      if (sound && rows && first && last) {
-        let before;
-        for (const f of rows) {
-          if (f.day === null || f.cents !== first.cents || f.words !== first.words) sound = false;
-          if (before && f.day !== null && before.day !== null) {
-            const gap = f.day - before.day;
-            if (gap < 0n || gap > days || gap === 0n && f.rowNumber <= before.rowNumber) sound = false;
-          }
-          before = f;
-        }
-        if (whole(g.amount) !== first.cents || g.firstDate !== first.date || g.lastDate !== last.date || sameWords(g.description) !== first.words) sound = false;
-      }
-      if (!sound) badNear.push(g.label);
-    }
-    checks.that(
-      "bk-dup-near-agree",
-      "Every near group has two or more rows with the same amount and description, on more than one date, each within the typed number of days of the row before it",
-      badNear.length === 0,
-      `not so for ${badNear.join(", ")}`
-    );
-    const dated = (f) => f.day !== null;
-    const alike = /* @__PURE__ */ new Map();
-    for (const f of facts) {
-      if (dated(f)) addTo(alike, JSON.stringify([String(f.cents), f.words]), f);
-    }
-    const apartNear = [];
-    for (const list of alike.values()) {
-      if (list.length < 2) continue;
-      list.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0);
-      const dates = [];
-      for (const f of list) {
-        const current = dates[dates.length - 1];
-        if (current && current[0] && current[0].day === f.day) current.push(f);
-        else dates.push([f]);
-      }
-      for (let i = 1; i < dates.length; i++) {
-        const earlier = dates[i - 1] ?? [];
-        const later = dates[i] ?? [];
-        const a = earlier[0];
-        const b = later[0];
-        if (!a || !b || b.day - a.day > days) continue;
-        const both = [...earlier, ...later];
-        const at = groupAt(a);
-        if (!at || both.some((f) => groupAt(f) !== at)) for (const f of both) apartNear.push(f.rowNumber);
-      }
-    }
-    checks.that(
-      "bk-dup-near-complete",
-      "No two rows outside the same group have the same amount and description on different dates within the typed number of days of each other",
-      apartNear.length === 0,
-      `row(s) ${rowList(apartNear)} are that close and are not in one group together`
-    );
-  } else {
-    checks.that("bk-dup-near-off", "No number of days was typed, so no near group is listed", report.nearGroups.length === 0, `${report.nearGroups.length} near group(s) are listed`);
-  }
-  const badLater = [];
-  const laterOf = (list) => {
-    const total = { rows: 0n, cents: 0n };
-    for (const g of list) {
-      let first;
-      let count2 = 0n;
-      let sum3 = 0n;
-      for (const n of g.rowNumbers) {
-        const f = byNumber.get(n);
-        if (!f) continue;
-        count2 += 1n;
-        sum3 += f.cents ?? 0n;
-        const day = f.day ?? 0n;
-        const firstDay = first?.day ?? 0n;
-        if (!first || day < firstDay || day === firstDay && f.rowNumber < first.rowNumber) first = f;
-      }
-      const rows = count2 > 0n ? count2 - 1n : 0n;
-      const cents = first ? sum3 - (first.cents ?? 0n) : 0n;
-      if (whole(g.laterRows) !== rows || whole(g.laterAmount) !== cents) badLater.push(g.label);
-      total.rows += rows;
-      total.cents += cents;
-    }
-    return total;
-  };
-  const same = (shown2, tally) => whole(shown2.rows) === tally.rows && whole(shown2.amount) === tally.cents;
-  const said = (shown2) => {
-    const cents = whole(shown2.amount);
-    return `${shown2.rows} row(s), ${cents === null ? String(shown2.amount) : usd(cents)}`;
-  };
-  const readded = (tally) => `${tally.rows} row(s), ${usd(tally.cents)}`;
-  const exactLater = laterOf(report.exactGroups);
-  const nearLater = laterOf(report.nearGroups);
-  const t = report.totals;
-  const laterDetail = [
-    badLater.length ? `the figures on ${badLater.join(", ")} are not its rows re-added` : "",
-    same(t.exactLater, exactLater) ? "" : `exact groups re-add to ${readded(exactLater)}, shown ${said(t.exactLater)}`,
-    same(t.nearLater, nearLater) ? "" : `near groups re-add to ${readded(nearLater)}, shown ${said(t.nearLater)}`
-  ].filter(Boolean);
-  checks.that("bk-dup-later-totals", "The rows and dollars in the second and later rows of each group, re-added from the rows, equal the totals shown", laterDetail.length === 0, laterDetail.join("; "));
-  const lists = { exact: { rows: 0n, cents: 0n }, near: { rows: 0n, cents: 0n }, none: { rows: 0n, cents: 0n }, file: { rows: 0n, cents: 0n } };
-  for (const f of facts) {
-    const at = byNumber.get(f.rowNumber) === f ? groupOf.get(f.rowNumber) : void 0;
-    for (const tally of [lists[at ? at.kind : "none"], lists.file]) {
-      tally.rows += 1n;
-      tally.cents += f.cents ?? 0n;
-    }
-  }
-  const shownRows = [t.exact.rows, t.near.rows, t.none.rows].map(whole);
-  const shownCents = [t.exact.amount, t.near.amount, t.none.amount].map(whole);
-  const sumOf = (values) => values.reduce((n, v) => n === null || v === null ? null : n + v, 0n);
-  const listDetail = [
-    same(t.exact, lists.exact) ? "" : `exact repeats re-add to ${readded(lists.exact)}, shown ${said(t.exact)}`,
-    same(t.near, lists.near) ? "" : `near repeats re-add to ${readded(lists.near)}, shown ${said(t.near)}`,
-    same(t.none, lists.none) ? "" : `rows with no repeat found re-add to ${readded(lists.none)}, shown ${said(t.none)}`,
-    same(t.file, lists.file) ? "" : `the file re-adds to ${readded(lists.file)}, shown ${said(t.file)}`,
-    sumOf(shownRows) === lists.file.rows && sumOf(shownCents) === lists.file.cents ? "" : `the three lists shown do not add up to the file's ${readded(lists.file)}`
-  ].filter(Boolean);
-  checks.that("bk-dup-list-totals", "The three lists, re-added from the rows, equal the totals shown and add up to the file: rows and dollars", listDetail.length === 0, listDetail.join("; "));
-  const blank = facts.filter((f) => f.words === "").map((f) => f.rowNumber);
-  checks.that("bk-dup-blank-descriptions", "Every row has a description", blank.length === 0, `${blank.length} row(s) have no description and are compared on date and amount only: row(s) ${rowList(blank)}`, "warning");
-  return checks.all;
-}
-
-// packages/core/src/bookkeeping/escheatList.ts
-var BK_ESCHEAT_ROLES = ["number", "payee", "state", "date", "kind", "amount"];
-var BK_ESCHEAT_LABELS = {
-  number: "Check number",
-  payee: "Payee",
-  state: "Payee state",
-  date: "Issue date",
-  kind: "Type (vendor or payroll)",
-  amount: "Amount"
-};
-var BK_ESCHEAT_REQUIRED = ["state", "date", "amount"];
-var SYNONYMS = {
-  state: ["payee state", "state", "st", "payee home state", "home state", "state of payee", "last known state", "address state", "province state"],
-  date: ["issue date", "check date", "date issued", "date written", "date"],
-  kind: ["type", "check type", "kind", "payment type", "category"],
-  amount: ["amount", "check amount", "amt", "value", "payment"],
-  number: ["check number", "check no", "check", "number", "no", "num", "reference", "ref"],
-  payee: ["payee", "pay to", "name", "vendor", "employee", "description", "memo"]
-};
-function bkEscheatGuessColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, BK_ESCHEAT_ROLES, SYNONYMS, atHeaderRow);
-}
-function bkEscheatKind(text) {
-  const t = text.trim().toLowerCase().replace(/[^a-z]+/g, " ").trim();
-  if (/^(payroll|wages?|salary|salaries|pay ?check|payroll check|wage check|pr|employee)( check)?$/.test(t)) return "payroll";
-  if (/^(vendor|vendors|supplier|accounts payable|ap|a p|payable|vendor payment|vendor check|ap check)( check)?$/.test(t)) return "vendor";
-  return null;
-}
-function bkReadOutstandingChecks(rows, mapping, options) {
-  if (rows.length <= mapping.headerRow + 1) throw new Error("The file has no rows under its header row.");
-  const col = mapping.columns;
-  const headers = bkHeaderList(rows, mapping.headerRow);
-  for (const role of BK_ESCHEAT_REQUIRED) {
-    if (col[role] < 0) throw new Error(`No "${BK_ESCHEAT_LABELS[role]}" column could be identified (${headers}). Choose it in the column mapping.`);
-  }
-  if (col.kind < 0 && options.kindWhenBlank === null) throw new Error("The list has no type column. Choose it in the column mapping, or pick the type for every check in the list.");
-  const used = BK_ESCHEAT_ROLES.map((role) => col[role]).filter((i) => i >= 0);
-  if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
-  const out = { checks: [], problems: [], leftOut: [] };
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const cell = (role) => sheetCell(cells, col[role]);
-    const dateText = cell("date");
-    const amountText = cell("amount");
-    const words = [cell("number"), cell("payee"), cell("state"), (cells[0] ?? "").trim()];
-    if (dateText === "" && words.some(sheetIsTotalWord)) {
-      out.leftOut.push({ rowNumber, reason: "the file’s own total line" });
-      if (out.fileTotal === void 0) {
-        try {
-          const v = bkMoneyCell(amountText);
-          if (v !== void 0) out.fileTotal = options.signs === "negative" ? -v : v;
-        } catch {
-        }
-      }
-      continue;
-    }
-    if (dateText === "" && amountText === "") {
-      out.leftOut.push({ rowNumber, reason: "no issue date and no amount" });
-      continue;
-    }
-    const reasons = [];
-    let date = "";
-    if (dateText === "") reasons.push("no issue date");
-    else {
-      try {
-        date = bkCellToIsoDate(dateText, options.dateOrder);
-      } catch {
-        reasons.push(`the issue date "${dateText}" could not be read`);
-      }
-    }
-    let amount = 0;
-    if (amountText === "") reasons.push("no amount");
-    else {
-      try {
-        const v = bkMoneyCell(amountText);
-        if (v === void 0) reasons.push("no amount");
-        else {
-          amount = options.signs === "negative" ? -v : v;
-          if (amount === 0) reasons.push("an amount of zero");
-          else if (amount < 0) reasons.push(options.signs === "negative" ? `the amount "${amountText}" is positive, and this list writes checks as negative amounts` : `the amount "${amountText}" is negative, and this list writes checks as positive amounts`);
-        }
-      } catch {
-        reasons.push(`the amount "${amountText}" could not be read`);
-      }
-    }
-    const kindText = cell("kind");
-    let kind = kindText === "" ? options.kindWhenBlank : bkEscheatKind(kindText);
-    if (kind === null) reasons.push(kindText === "" ? "no type (vendor or payroll)" : `the type "${kindText}" is neither vendor nor payroll`);
-    if (reasons.length > 0) {
-      out.problems.push({ rowNumber, reason: reasons.join("; ") });
-      continue;
-    }
-    out.checks.push({ rowNumber, number: cell("number"), payee: cell("payee"), state: cell("state"), date, kind, amount: amount === 0 ? 0 : amount });
-  }
-  return out;
-}
-var squeeze = (s) => s.toUpperCase().replace(/[^A-Z]/g, "");
-function bkEscheatState(text, table = DORMANCY_TABLE) {
-  const raw = text.trim();
-  if (raw === "") return { key: "-", code: "", status: "blank", name: "No payee state" };
-  const s = squeeze(raw);
-  const member = table.members.find((m) => m.code === s || squeeze(m.name) === s);
-  if (!member) return { key: `?${raw.toUpperCase()}`, code: "", status: "not-in-table", name: raw };
-  return { key: member.code, code: member.code, status: findDormancyRow(member.code, table) ? "dated" : "not-read", name: member.name };
-}
-var STATUS_ORDER = { dated: 0, "not-read": 1, "not-in-table": 2, blank: 3 };
-function bkEscheatList(input, table = DORMANCY_TABLE) {
-  const groups = /* @__PURE__ */ new Map();
-  const lines = input.checks.map((c, index) => {
-    const st = bkEscheatState(c.state, table);
-    let years = null;
-    let periodEnds = null;
-    let daysFromAsOf = null;
-    let ended = null;
-    if (st.status === "dated") {
-      const r = dormancyPeriodEnd({ state: st.code, kind: c.kind, checkDate: c.date, asOf: input.asOf }, table);
-      years = r.years;
-      periodEnds = r.periodEnds;
-      daysFromAsOf = r.daysFromAsOf;
-      ended = r.daysFromAsOf <= 0;
-    }
-    let g = groups.get(st.key);
-    if (!g) {
-      const row = st.status === "dated" ? findDormancyRow(st.code, table) : void 0;
-      g = { ...st, lines: [], count: 0, total: 0, endedCount: 0, endedTotal: 0, aheadCount: 0, aheadTotal: 0, firstEnds: null, lastEnds: null, report: row?.report?.text ?? null, citation: row?.citation ?? "", checkedOn: row?.checkedOn ?? "" };
-      groups.set(st.key, g);
-    }
-    g.lines.push(index);
-    g.count += 1;
-    g.total += c.amount;
-    if (ended === true) {
-      g.endedCount += 1;
-      g.endedTotal += c.amount;
-    } else if (ended === false) {
-      g.aheadCount += 1;
-      g.aheadTotal += c.amount;
-    }
-    if (periodEnds !== null) {
-      if (g.firstEnds === null || periodEnds < g.firstEnds) g.firstEnds = periodEnds;
-      if (g.lastEnds === null || periodEnds > g.lastEnds) g.lastEnds = periodEnds;
-    }
-    return { ...c, index, group: st.key, years, periodEnds, daysFromAsOf, ended };
-  });
-  const ordered = [...groups.values()].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name));
-  const total = lines.reduce((s, l) => s + l.amount, 0);
-  const result = { asOf: input.asOf, lines, groups: ordered, count: lines.length, total };
-  return { ...result, checks: bkVerifyEscheatList(input, result, table) };
-}
-var big = (values) => values.reduce((s, v) => s + BigInt(v), 0n);
-var rowList2 = (rows) => rows.length > 12 ? `${rows.slice(0, 12).join(", ")} and ${rows.length - 12} more` : rows.join(", ");
-function bkVerifyEscheatList(input, r, table = DORMANCY_TABLE) {
-  const checks = new CheckList();
-  const given = input.checks;
-  const lines = Array.isArray(r.lines) ? r.lines : [];
-  const groups = Array.isArray(r.groups) ? r.groups : [];
-  const changed = given.map((c, i) => {
-    const l = lines[i];
-    const same = l !== void 0 && l.index === i && l.rowNumber === c.rowNumber && l.state === c.state && l.date === c.date && l.kind === c.kind && l.amount === c.amount && l.number === c.number && l.payee === c.payee;
-    return same ? -1 : c.rowNumber;
-  }).filter((n) => n >= 0);
+  const filled = rows.map((r, i) => ({ r, n: numbers[i] })).filter((x) => x.n !== "");
+  const bad = filled.filter((x) => !BK_CHECKNUM.test(x.n));
   checks.that(
-    "lines-as-given",
-    "Every check in the list is shown once, with the state, date, type and amount it was given",
-    changed.length === 0 && lines.length === given.length,
-    `${lines.length} line(s) for ${given.length} check(s)${changed.length ? `; changed or missing: row(s) ${rowList2(changed)}` : ""}`
+    "check-number-cells",
+    `Every check number in the file can be carried into the OFX file as written (${filled.length} check number${filled.length === 1 ? "" : "s"})`,
+    bad.length === 0,
+    bad.length ? `${bad.length} cell(s) are not 1 to 12 letters or digits, so the OFX file is written without them; first: row ${bad[0].r.rowNumber} ("${bad[0].n}")` : void 0
   );
-  const totalBig = big(given.map((c) => c.amount));
-  checks.equal("list-count", "Checks counted again from the list", given.length, r.count);
-  checks.that("list-total-second-way", "The list total, added again in whole cents a second way", totalBig === BigInt(r.total), `added again: ${toDecimal(Number(totalBig))}; shown: ${toDecimal(r.total)}`);
-  checks.that("amounts-positive", "Every check amount is a whole number of cents above zero", given.every((c) => Number.isSafeInteger(c.amount) && c.amount > 0), "a check amount is zero, negative or not whole cents");
+  const carried = numbers.map((n) => n === "" || BK_CHECKNUM.test(n) ? n : "");
+  const notCarried = bad.map((x) => x.r.rowNumber);
   const seen = /* @__PURE__ */ new Map();
-  for (const g of groups) for (const i of g.lines) seen.set(i, (seen.get(i) ?? 0) + 1);
-  const misplaced = given.map((c, i) => {
-    const key = bkEscheatState(c.state, table).key;
-    const holder = groups.filter((g) => g.lines.includes(i));
-    return seen.get(i) === 1 && holder[0]?.key === key && lines[i]?.group === key ? -1 : c.rowNumber;
-  }).filter((n) => n >= 0);
-  const strays = [...seen.keys()].filter((i) => i < 0 || i >= given.length || !Number.isInteger(i));
-  const keys = groups.map((g) => g.key);
-  checks.that(
-    "one-group-each",
-    "Every check is in exactly one group, the one its payee state names, states with no row included",
-    misplaced.length === 0 && strays.length === 0 && new Set(keys).size === keys.length,
-    [misplaced.length ? `in no group, two groups or the wrong one: row(s) ${rowList2(misplaced)}` : "", strays.length ? `a group lists a check that is not in the list` : "", new Set(keys).size !== keys.length ? "two groups share a state" : ""].filter(Boolean).join("; ")
-  );
-  checks.equal("groups-tie-count", "The group counts add up to the number of checks in the list", given.length, groups.reduce((s, g) => s + g.count, 0));
-  const groupBig = big(groups.map((g) => g.total));
-  checks.that("groups-tie-total", "The group totals add up to the list total, to the cent", groupBig === totalBig, `groups: ${toDecimal(Number(groupBig))}; list: ${toDecimal(Number(totalBig))}`);
-  const badGroups = groups.filter((g) => {
-    const own = g.lines.map((i) => given[i]).filter((c) => c !== void 0);
-    const ended = g.lines.filter((i) => lines[i]?.ended === true);
-    const ahead = g.lines.filter((i) => lines[i]?.ended === false);
-    const sumOf = (idx) => big(idx.map((i) => given[i]?.amount ?? 0));
-    return own.length !== g.count || big(own.map((c) => c.amount)) !== BigInt(g.total) || ended.length !== g.endedCount || ahead.length !== g.aheadCount || sumOf(ended) !== BigInt(g.endedTotal) || sumOf(ahead) !== BigInt(g.aheadTotal) || (g.status === "dated" ? g.endedCount + g.aheadCount !== g.count || BigInt(g.endedTotal) + BigInt(g.aheadTotal) !== BigInt(g.total) : g.endedCount + g.aheadCount !== 0);
-  }).map((g) => g.name);
-  checks.that("group-totals", "Each group’s count and total are its own checks, split into ended and still ahead with nothing over or missing", badGroups.length === 0, `does not add up: ${badGroups.join(", ")}`);
-  const wrongDate = [];
-  const undated = [];
-  given.forEach((c, i) => {
-    const l = lines[i];
-    if (!l) return;
-    const st = bkEscheatState(c.state, table);
-    if (st.status !== "dated") {
-      if (l.years !== null || l.periodEnds !== null || l.daysFromAsOf !== null || l.ended !== null) undated.push(c.rowNumber);
-      return;
-    }
-    let ok = false;
-    try {
-      const calc = dormancyPeriodEnd({ state: st.code, kind: c.kind, checkDate: c.date, asOf: input.asOf }, table);
-      ok = calc.years === l.years && calc.periodEnds === l.periodEnds && calc.daysFromAsOf === l.daysFromAsOf && l.ended === calc.daysFromAsOf <= 0;
-      if (ok && l.periodEnds !== null && l.years !== null && l.daysFromAsOf !== null) {
-        const again = verifyDormancyPeriodEnd({ row: calc.row, kind: c.kind, checkDate: c.date, asOf: input.asOf, years: l.years, periodEnds: l.periodEnds, daysFromAsOf: l.daysFromAsOf }, table);
-        ok = again.every((k) => k.passed || k.severity !== "error");
-      }
-    } catch {
-      ok = false;
-    }
-    if (!ok) wrongDate.push(c.rowNumber);
+  for (const { n } of filled) seen.set(n, (seen.get(n) ?? 0) + 1);
+  const repeated = [...seen].filter(([, c]) => c > 1).map(([n]) => n);
+  checks.that("check-number-repeat", "No check number is on two rows", repeated.length === 0, `${repeated.length} check number(s) are on more than one row; first: ${repeated[0] ?? ""}`, "warning");
+  let judged = 0;
+  const wrong = [];
+  rows.forEach((r, i) => {
+    const named = bkCheckNumberInDescription(r.description);
+    if (!named) return;
+    judged++;
+    if (!sameNumber(named, numbers[i])) wrong.push(`row ${r.rowNumber} (description ${named}, column ${numbers[i] || "blank"})`);
   });
-  checks.that(
-    "dates-as-calculator",
-    "Each check’s end date is the one the dormancy table’s calculator gives for its state, type and issue date, counted again a second way",
-    wrongDate.length === 0,
-    `differs for row(s) ${rowList2(wrongDate)}`
-  );
-  checks.that("no-date-without-row", "A check whose state has no row in the table is given no date", undated.length === 0, `given a date with no row: row(s) ${rowList2(undated)}`);
-  if (input.statedTotal !== void 0) checks.cents("ties-stated-total", "The list ties to the outstanding-check total typed from the reconciliation", input.statedTotal, Number(totalBig));
-  else checks.that("ties-stated-total", "The list ties to the outstanding-check total on the reconciliation", false, "No outstanding-check total was typed, so the list is tied to its own rows only.", "warning");
-  if (input.fileTotal !== void 0) checks.cents("ties-file-total", "The list ties to the total line in the file", input.fileTotal, Number(totalBig));
-  const noRow = groups.filter((g) => g.status !== "dated");
-  checks.that(
-    "states-with-rows",
-    "Every check’s payee state has a row in the dormancy table",
-    noRow.length === 0,
-    `Listed with no date, never guessed: ${noRow.map((g) => `${g.status === "not-read" ? `${g.name} (not read for the table yet)` : g.status === "blank" ? "no payee state written" : `"${g.name}" (not a state or DC in the table)`}: ${g.count} check(s), ${formatUSD(g.total)}`).join("; ")}.`,
-    "warning"
-  );
-  const excepted = groups.filter((g) => g.status === "dated" && g.lines.some((i) => given[i]?.kind === "vendor")).map((g) => findDormancyRow(g.code, table)).filter((row) => row !== void 0 && row.vendorException !== "");
-  checks.that(
-    "vendor-exception",
-    "No vendor check is in a state whose row notes an exception for checks between businesses",
-    excepted.length === 0,
-    `The row notes an exception for checks between businesses in ${excepted.map((row) => refMemberName(REF_US_STATES_DC, row.code)).join(", ")}; the date shown is only the row’s period added to the issue date. ${excepted.map((row) => `${row.code}: ${row.vendorException}`).join(" ")}`,
-    "warning"
-  );
-  return checks.all;
-}
-var STATUS_WORDS = {
-  dated: "In the table",
-  "not-read": "Not read for the table yet",
-  "not-in-table": "Not a state or DC in the table",
-  blank: "No payee state written"
-};
-var groupName = (g) => g.code ? `${g.name} (${g.code})` : g.name;
-function bkEscheatGroupsTable(r) {
-  return [
-    ["Payee state", "Table row", "Checks", "Total", "Period ended by the as-of date", "Amount ended", "Still ahead", "Amount ahead", "First end date", "Last end date", "Annual report in the row", "Source"],
-    ...r.groups.map((g) => [
-      groupName(g),
-      STATUS_WORDS[g.status],
-      g.count,
-      toDecimal(g.total),
-      g.status === "dated" ? g.endedCount : "",
-      g.status === "dated" ? toDecimal(g.endedTotal) : "",
-      g.status === "dated" ? g.aheadCount : "",
-      g.status === "dated" ? toDecimal(g.aheadTotal) : "",
-      g.firstEnds ?? "",
-      g.lastEnds ?? "",
-      g.status === "dated" ? g.report ?? "Not read yet" : "",
-      g.citation ? `${g.citation} (read ${g.checkedOn})` : ""
-    ]),
-    ["All checks", "", r.count, toDecimal(r.total), "", "", "", "", "", "", "", ""]
-  ];
-}
-function bkEscheatLinesTable(r) {
-  const rows = [];
-  for (const g of r.groups) {
-    const own = g.lines.map((i) => r.lines[i]).filter((l) => l !== void 0);
-    own.sort((a, b) => (a.periodEnds ?? "").localeCompare(b.periodEnds ?? "") || a.rowNumber - b.rowNumber);
-    for (const l of own) {
-      rows.push([
-        l.rowNumber,
-        l.number,
-        l.payee,
-        groupName(g),
-        l.kind === "vendor" ? "Vendor" : "Payroll",
-        l.date,
-        toDecimal(l.amount),
-        l.years === null ? "" : l.years,
-        l.periodEnds ?? "No row in the table",
-        l.daysFromAsOf === null ? "" : l.daysFromAsOf,
-        l.ended === null ? "" : l.ended ? "Ended" : "Ahead"
-      ]);
-    }
-  }
-  return [["File row", "Check number", "Payee", "Payee state", "Type", "Issue date", "Amount", "Years in the row", "Period ends", "Days from the as-of date", "By the as-of date"], ...rows];
-}
-
-// packages/core/src/bookkeeping/importCsv.ts
-function bkSplitImportCsv(statement, options = {}) {
-  const maxRows = options.maxRows ?? 1e3;
-  const dateFormat = options.dateFormat ?? "mdy";
-  const columns = options.columns ?? "signed";
-  if (statement.transactions.length === 0) {
-    throw new Error("The statement has no transactions to write.");
-  }
-  if (!Number.isSafeInteger(maxRows) || maxRows < 1 || maxRows > 1e5) {
-    throw new Error("Rows per file must be a whole number from 1 to 100,000.");
-  }
-  const files = [];
-  const checks = new CheckList();
-  let totalAmount = 0;
-  for (let i = 0; i < statement.transactions.length; i += maxRows) {
-    const chunk = statement.transactions.slice(i, i + maxRows);
-    const rows = [];
-    if (columns === "signed") {
-      rows.push(["Date", "Description", "Amount"]);
-      for (const t of chunk) {
-        bkFormatDate(t.date, dateFormat);
-        rows.push([bkFormatDate(t.date, dateFormat), t.description, toDecimal(t.amount)]);
-      }
-    } else {
-      rows.push(["Date", "Description", "Debit", "Credit"]);
-      for (const t of chunk) {
-        bkFormatDate(t.date, dateFormat);
-        if (t.amount > 0) {
-          rows.push([bkFormatDate(t.date, dateFormat), t.description, "", toDecimal(t.amount)]);
-        } else if (t.amount < 0) {
-          rows.push([bkFormatDate(t.date, dateFormat), t.description, toDecimal(-t.amount), ""]);
-        } else {
-          rows.push([bkFormatDate(t.date, dateFormat), t.description, "", "0.00"]);
-        }
-      }
-    }
-    const csv = toCsv(rows);
-    const count2 = chunk.length;
-    let sum3;
-    if (columns === "signed") {
-      sum3 = sumCsvColumn(csv, "Amount");
-    } else {
-      const creditSum = sumCsvColumn(csv, "Credit");
-      const debitSum = sumCsvColumn(csv, "Debit");
-      sum3 = creditSum - debitSum;
-    }
-    files.push({
-      index: files.length + 1,
-      rows,
-      csv,
-      count: count2,
-      sum: sum3
-    });
-    totalAmount += chunk.reduce((a, t) => a + t.amount, 0);
-  }
-  checks.equal("split-files", "The number of files is what the row limit calls for", Math.ceil(statement.transactions.length / maxRows), files.length);
-  const rowsReadBack = files.map((f) => parseCsv(f.csv).length - 1);
-  checks.that("split-max", `No file has more than ${maxRows} transaction rows`, rowsReadBack.every((n) => n <= maxRows));
-  checks.equal("split-count", "Rows in the files add up to the transaction count", statement.transactions.length, rowsReadBack.reduce((a, n) => a + n, 0));
-  checks.cents("split-sum", "Amounts in the files add up to the statement total", totalAmount, files.reduce((a, f) => a + f.sum, 0));
-  return {
-    maxRows,
-    dateFormat,
-    columns,
-    files,
-    checks: checks.all
-  };
-}
-
-// packages/core/src/bookkeeping/ofxRead.ts
-function bkReadOfx(text) {
-  const at = text.search(/<OFX>/i);
-  if (at < 0) throw new Error("This is not an OFX file: it has no <OFX> section.");
-  const header = {};
-  for (const line of text.slice(0, at).split(/\r?\n/)) {
-    const colon = line.indexOf(":");
-    if (line.trim() === "" || colon < 0) continue;
-    header[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
-  }
-  const unescape = (value) => value.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  const readDate = (tag, value) => {
-    const m = /^(\d{4})(\d{2})(\d{2})/.exec(value);
-    const iso = m ? `${m[1]}-${m[2]}-${m[3]}` : "";
-    if (!isIsoDate(iso)) throw new Error(`The file has a date that cannot be read in ${tag}: "${value}".`);
-    return iso;
-  };
-  const readAmount = (tag, value) => {
-    try {
-      return parseAmount(value);
-    } catch {
-      throw new Error(`The file has an amount that cannot be read in ${tag}: "${value}".`);
-    }
-  };
-  const file = { header, currency: "", bankId: "", accountId: "", accountType: "", start: "", end: "", transactions: [], ledgerBalance: 0, ledgerDate: "" };
-  let hasLedgerBalance = false;
-  let txn = null;
-  let txnCount = 0;
-  const open = [];
-  let lastElement = "";
-  const body = text.slice(at);
-  const tags = /<(\/?)([^<>\s]+)>([^<]*)/g;
-  for (let m = tags.exec(body); m !== null; m = tags.exec(body)) {
-    const closing = m[1] === "/";
-    const tag = m[2].toUpperCase();
-    const raw = m[3].trim();
-    const inside = open[open.length - 1] ?? "";
-    if (closing) {
-      if (tag === lastElement) {
-        lastElement = "";
-        continue;
-      }
-      lastElement = "";
-      if (tag !== inside) throw new Error(`The file closes ${tag} where ${inside || "nothing"} is open.`);
-      open.pop();
-      if (tag === "STMTTRN" && txn !== null) {
-        if (txn.date === null || txn.amount === null || txn.fitId === null) throw new Error(`Transaction ${txnCount} in the file has no date, amount, or id.`);
-        file.transactions.push({ type: txn.type, date: txn.date, amount: txn.amount, fitId: txn.fitId, name: txn.name, memo: txn.memo });
-        txn = null;
-      }
-      continue;
-    }
-    if (raw === "") {
-      lastElement = "";
-      open.push(tag);
-      if (tag === "STMTTRN") {
-        txnCount += 1;
-        txn = { type: "", date: null, amount: null, fitId: null, name: "", memo: "" };
-      }
-      continue;
-    }
-    lastElement = tag;
-    const value = unescape(raw);
-    if (tag === "CURDEF" && file.currency === "") file.currency = value;
-    else if (tag === "BANKID" && file.bankId === "") file.bankId = value;
-    else if (tag === "ACCTID" && file.accountId === "") file.accountId = value;
-    else if (tag === "ACCTTYPE" && file.accountType === "") file.accountType = value;
-    else if (tag === "DTSTART" && open.includes("BANKTRANLIST")) file.start = readDate(tag, raw);
-    else if (tag === "DTEND" && open.includes("BANKTRANLIST")) file.end = readDate(tag, raw);
-    else if (inside === "STMTTRN" && txn !== null) {
-      if (tag === "TRNTYPE") txn.type = value;
-      else if (tag === "DTPOSTED") txn.date = readDate(tag, raw);
-      else if (tag === "TRNAMT") txn.amount = readAmount(tag, raw);
-      else if (tag === "FITID") txn.fitId = value;
-      else if (tag === "NAME") txn.name = value;
-      else if (tag === "MEMO") txn.memo = value;
-    } else if (inside === "LEDGERBAL") {
-      if (tag === "BALAMT") {
-        file.ledgerBalance = readAmount(tag, raw);
-        hasLedgerBalance = true;
-      } else if (tag === "DTASOF") file.ledgerDate = readDate(tag, raw);
-    }
-  }
-  const stillOpen = open[open.length - 1];
-  if (stillOpen !== void 0) throw new Error(`The file ends while ${stillOpen} is still open.`);
-  if (!hasLedgerBalance) throw new Error("The file has no ledger balance.");
-  return file;
-}
-
-// packages/core/src/bookkeeping/ofxWrite.ts
-var BK_OFX_ACCOUNT_TYPES = ["CHECKING", "SAVINGS", "MONEYMRKT", "CREDITLINE"];
-function bkOfxClean(text) {
-  return text.replace(/\s+/g, " ").trim().replace(/[^\x20-\x7e]/g, "?");
-}
-function bkOfxEscape(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-function bkOfxDate(iso) {
-  if (!isIsoDate(iso)) throw new Error(`"${iso}" is not a valid date, so it cannot be written to the file.`);
-  return iso.replace(/-/g, "");
-}
-function bkFitIds(transactions) {
-  const perDay = /* @__PURE__ */ new Map();
-  return transactions.map((t) => {
-    const day = bkOfxDate(t.date);
-    const seq = (perDay.get(day) ?? 0) + 1;
-    perDay.set(day, seq);
-    return `${day}.${String(seq).padStart(3, "0")}.${t.amount < 0 ? "N" : ""}${Math.abs(t.amount)}`;
-  });
-}
-function bkStatementPeriod(s) {
-  const dates = s.transactions.map((t) => t.date).filter(isIsoDate).sort();
-  const start = s.periodStart ?? dates[0];
-  const end = s.periodEnd ?? dates[dates.length - 1];
-  if (!start || !end) throw new Error("The statement has no dates to work out its period from.");
-  return { start, end };
-}
-function bkWriteOfx(statement, options = {}) {
-  if (statement.transactions.length === 0) throw new Error("The statement has no transactions to write.");
-  const bankId = options.bankId ?? "000000000";
-  if (!/^[A-Za-z0-9]{1,9}$/.test(bankId)) throw new Error("The bank id must be 1 to 9 letters or digits.");
-  const accountId = options.accountId ?? "0000";
-  if (!/^[A-Za-z0-9-]{1,22}$/.test(accountId)) throw new Error("The account id must be 1 to 22 letters, digits, or hyphens.");
-  const accountType = options.accountType ?? "CHECKING";
-  if (!BK_OFX_ACCOUNT_TYPES.includes(accountType)) throw new Error(`"${accountType}" is not an account type this file format has.`);
-  const currency = options.currency ?? "USD";
-  if (!/^[A-Z]{3}$/.test(currency)) throw new Error("The currency must be three capital letters, such as USD.");
-  const intuBid = options.intuBid;
-  if (intuBid !== void 0 && !/^\d{1,10}$/.test(intuBid)) throw new Error("The institution id must be 1 to 10 digits.");
-  const period = bkStatementPeriod(statement);
-  const serverDate = options.generatedOn ?? period.end;
-  const fitIds = bkFitIds(statement.transactions);
-  const lines = [];
-  lines.push("OFXHEADER:100");
-  lines.push("DATA:OFXSGML");
-  lines.push("VERSION:102");
-  lines.push("SECURITY:NONE");
-  lines.push("ENCODING:USASCII");
-  lines.push("CHARSET:1252");
-  lines.push("COMPRESSION:NONE");
-  lines.push("OLDFILEUID:NONE");
-  lines.push("NEWFILEUID:NONE");
-  lines.push("");
-  lines.push("<OFX>");
-  lines.push("<SIGNONMSGSRSV1>");
-  lines.push("<SONRS>");
-  lines.push("<STATUS>");
-  lines.push("<CODE>0");
-  lines.push("<SEVERITY>INFO");
-  lines.push("</STATUS>");
-  lines.push(`<DTSERVER>${bkOfxDate(serverDate)}120000`);
-  lines.push("<LANGUAGE>ENG");
-  if (intuBid !== void 0) {
-    lines.push(`<INTU.BID>${intuBid}`);
-  }
-  lines.push("</SONRS>");
-  lines.push("</SIGNONMSGSRSV1>");
-  lines.push("<BANKMSGSRSV1>");
-  lines.push("<STMTTRNRS>");
-  lines.push("<TRNUID>1");
-  lines.push("<STATUS>");
-  lines.push("<CODE>0");
-  lines.push("<SEVERITY>INFO");
-  lines.push("</STATUS>");
-  lines.push("<STMTRS>");
-  lines.push(`<CURDEF>${currency}`);
-  lines.push("<BANKACCTFROM>");
-  lines.push(`<BANKID>${bankId}`);
-  lines.push(`<ACCTID>${accountId}`);
-  lines.push(`<ACCTTYPE>${accountType}`);
-  lines.push("</BANKACCTFROM>");
-  lines.push("<BANKTRANLIST>");
-  lines.push(`<DTSTART>${bkOfxDate(period.start)}`);
-  lines.push(`<DTEND>${bkOfxDate(period.end)}`);
-  for (let i = 0; i < statement.transactions.length; i++) {
-    const t = statement.transactions[i];
-    const fitId = fitIds[i];
-    const cleanDesc = bkOfxClean(t.description);
-    const name = cleanDesc.substring(0, 32).trim() || "No description";
-    const memo = cleanDesc.length > 32 ? cleanDesc.substring(0, 255).trim() : void 0;
-    lines.push("<STMTTRN>");
-    lines.push(`<TRNTYPE>${t.amount > 0 ? "CREDIT" : "DEBIT"}`);
-    lines.push(`<DTPOSTED>${bkOfxDate(t.date)}`);
-    lines.push(`<TRNAMT>${toDecimal(t.amount)}`);
-    lines.push(`<FITID>${fitId}`);
-    lines.push(`<NAME>${bkOfxEscape(name)}`);
-    if (memo !== void 0) {
-      lines.push(`<MEMO>${bkOfxEscape(memo)}`);
-    }
-    lines.push("</STMTTRN>");
-  }
-  lines.push("</BANKTRANLIST>");
-  lines.push("<LEDGERBAL>");
-  lines.push(`<BALAMT>${toDecimal(statement.closingBalance)}`);
-  lines.push(`<DTASOF>${bkOfxDate(period.end)}`);
-  lines.push("</LEDGERBAL>");
-  lines.push("</STMTRS>");
-  lines.push("</STMTTRNRS>");
-  lines.push("</BANKMSGSRSV1>");
-  lines.push("</OFX>");
-  return lines.join("\r\n") + "\r\n";
-}
-
-// packages/core/src/bookkeeping/ofxExport.ts
-function bkVerifyOfx(statement, ofxText) {
-  const checks = new CheckList();
-  let file;
-  try {
-    file = bkReadOfx(ofxText);
-  } catch (err) {
-    checks.that("ofx-readable", "The OFX file can be read back", false, err instanceof Error ? err.message : "The file could not be read back.");
-    return checks.all;
-  }
-  checks.that("ofx-readable", "The OFX file can be read back", true);
-  const txns = statement.transactions;
-  checks.equal("ofx-count", "The OFX file has the same number of transactions as the statement", txns.length, file.transactions.length);
-  let different = 0;
-  let firstDifferent = "";
-  txns.forEach((t, i) => {
-    const got = file.transactions[i];
-    const text = bkOfxClean(t.description);
-    const name = text.slice(0, 32).trim() || "No description";
-    const memo = text.length > 32 ? text.slice(0, 255).trim() : "";
-    const same = got !== void 0 && got.date === t.date && got.amount === t.amount && got.name === name && got.memo === memo && got.type === (t.amount > 0 ? "CREDIT" : "DEBIT");
-    if (!same) {
-      different++;
-      if (!firstDifferent) firstDifferent = `transaction ${i + 1} (${t.date})`;
-    }
-  });
-  checks.that("ofx-transactions", "Every transaction in the OFX file has the statement’s date, amount, and description, in the same order", different === 0, `${different} differ; first: ${firstDifferent}`);
-  checks.cents("ofx-total", "Transactions in the OFX file add up to the statement total", sum(txns.map((t) => t.amount)), Number(file.transactions.reduce((a, t) => a + BigInt(t.amount), 0n)));
-  const ids = file.transactions.map((t) => t.fitId);
-  checks.that("ofx-fitid-unique", "Every transaction id (FITID) in the OFX file is different", new Set(ids).size === ids.length && ids.every((id) => id !== ""), `${ids.length - new Set(ids).size} id(s) are repeated`);
-  checks.cents("ofx-ledger-balance", "Ledger balance in the OFX file = closing balance", statement.closingBalance, file.ledgerBalance);
-  return checks.all;
-}
-function bkExportStatement(statement, ofxOptions = {}, csvOptions = {}) {
-  const ofx = bkWriteOfx(statement, ofxOptions);
-  const csv = bkSplitImportCsv(statement, csvOptions);
-  return { ofx, csv, checks: [...bkVerifyOfx(statement, ofx), ...csv.checks] };
-}
-
-// packages/core/src/bookkeeping/pettyCash.ts
-var BK_PETTY_CASH_DENOMINATIONS = [
-  { label: "$100 bills", kind: "bill", value: 1e4 },
-  { label: "$50 bills", kind: "bill", value: 5e3 },
-  { label: "$20 bills", kind: "bill", value: 2e3 },
-  { label: "$10 bills", kind: "bill", value: 1e3 },
-  { label: "$5 bills", kind: "bill", value: 500 },
-  { label: "$2 bills", kind: "bill", value: 200 },
-  { label: "$1 bills", kind: "bill", value: 100 },
-  { label: "$1 coins", kind: "coin", value: 100 },
-  { label: "Half dollars (50¢)", kind: "coin", value: 50 },
-  { label: "Quarters (25¢)", kind: "coin", value: 25 },
-  { label: "Dimes (10¢)", kind: "coin", value: 10 },
-  { label: "Nickels (5¢)", kind: "coin", value: 5 },
-  { label: "Pennies (1¢)", kind: "coin", value: 1 }
-];
-var clean = (s) => s.trim().replace(/\s+/g, " ");
-var accountKey = (s) => clean(s).toLowerCase();
-function validate(input) {
-  assertCents(input.fund, "fund");
-  if (input.fund <= 0) throw new Error(`The fund is ${formatUSD(input.fund)}. It is the amount the box is meant to hold, so it is more than zero.`);
-  if (input.countDate !== void 0 && input.countDate !== "" && !isIsoDate(input.countDate)) throw new Error(`"${input.countDate}" is not a valid date.`);
-  if (clean(input.cashAccount) === "") throw new Error("Type the name of the account the replenishment is paid from.");
-  if (clean(input.overShortAccount) === "") throw new Error("Type the name of the account for an overage or a shortage.");
-  if (input.denominations.length === 0) throw new Error("There are no bills or coins to count.");
-  input.denominations.forEach((d, i) => {
-    const name = clean(d.label) || `line ${i + 1}`;
-    if (d.kind !== "bill" && d.kind !== "coin") throw new Error(`${name} is neither a bill nor a coin.`);
-    assertCents(d.value, `value of ${name}`);
-    if (d.value <= 0) throw new Error(`${name} has a value of ${formatUSD(d.value)}; a bill or coin is worth more than zero.`);
-    if (!Number.isSafeInteger(d.count) || d.count < 0) throw new Error(`The count of ${name} is ${d.count}. A count is a whole number, zero or more.`);
-  });
-  input.receipts.forEach((r, i) => {
-    assertCents(r.amount, `receipt ${i + 1}`);
-    if (r.amount < 0) throw new Error(`Receipt ${i + 1} has a negative amount (${formatUSD(r.amount)}). Receipts are typed as positive numbers.`);
-    if (clean(r.account) === "") throw new Error(`Receipt ${i + 1} needs an expense account.`);
-    if (r.date !== "" && !isIsoDate(r.date)) throw new Error(`The date "${r.date}" on receipt ${i + 1} is not valid.`);
-  });
-}
-var SAFE = BigInt(Number.MAX_SAFE_INTEGER);
-function shown(value, label) {
-  if (value > SAFE || value < -SAFE) throw new Error(`The ${label} is too large to work out exactly.`);
-  return Number(value);
-}
-function lineAmount(d) {
-  return shown(BigInt(d.count) * BigInt(d.value), `amount of ${clean(d.label)}`);
-}
-function byAccount(receipts) {
-  const map = /* @__PURE__ */ new Map();
-  for (const r of receipts) {
-    const key = accountKey(r.account);
-    const entry = map.get(key);
-    if (entry) entry.amounts.push(r.amount);
-    else map.set(key, { account: clean(r.account), amounts: [r.amount] });
-  }
-  return [...map.values()].map((e) => ({ account: e.account, receipts: e.amounts.length, total: sum(e.amounts) }));
-}
-function journalLines(input, accounts, overShort, replenishment) {
-  const out = accounts.filter((a) => a.total !== 0).map((a) => ({ account: a.account, role: "expense", debit: a.total, credit: 0 }));
-  if (overShort < 0) out.push({ account: clean(input.overShortAccount), role: "over-short", debit: -overShort, credit: 0 });
-  if (overShort > 0) out.push({ account: clean(input.overShortAccount), role: "over-short", debit: 0, credit: overShort });
-  if (replenishment > 0) out.push({ account: clean(input.cashAccount), role: "cash", debit: 0, credit: replenishment });
-  if (replenishment < 0) out.push({ account: clean(input.cashAccount), role: "cash", debit: -replenishment, credit: 0 });
-  return out;
-}
-var FIGURE_KEYS = ["billsTotal", "coinsTotal", "cashCounted", "receiptsTotal", "accountedFor", "overShort", "replenishment", "debitsTotal", "creditsTotal"];
-function bkVerifyPettyCash(input, r) {
-  validate(input);
-  for (const key of FIGURE_KEYS) assertCents(r[key], key);
-  const checks = new CheckList();
-  const usd2 = (v, label) => formatUSD(shown(v, label));
-  let bills = 0n;
-  let coins = 0n;
-  for (let i = input.denominations.length - 1; i >= 0; i--) {
-    const d = input.denominations[i];
-    const amount = BigInt(d.value) * BigInt(d.count);
-    if (d.kind === "bill") bills += amount;
-    else coins += amount;
-  }
-  const cash = bills + coins;
-  const badLine = r.lines.findIndex((l, i) => {
-    const d = input.denominations[i];
-    return !d || l.count !== d.count || l.value !== d.value || BigInt(l.amount) !== BigInt(d.value) * BigInt(d.count);
-  });
-  const linesOk = r.lines.length === input.denominations.length && badLine === -1;
-  checks.that(
-    "denomination-lines",
-    "Each denomination line = count × value of one bill or coin",
-    linesOk,
-    linesOk ? void 0 : badLine === -1 ? `${r.lines.length} line(s) shown for ${input.denominations.length} denomination(s)` : `${clean(input.denominations[badLine]?.label ?? `line ${badLine + 1}`)}: shown ${formatUSD(r.lines[badLine].amount)}`
-  );
-  const shownLines = r.lines.reduce((t, l) => t + BigInt(l.amount), 0n);
-  checks.that(
-    "cash-count",
-    "Cash counted = the sum of the denomination lines, bills and coins added again apart",
-    BigInt(r.cashCounted) === cash && BigInt(r.cashCounted) === shownLines && BigInt(r.billsTotal) === bills && BigInt(r.coinsTotal) === coins,
-    `second pass: bills ${usd2(bills, "bills total")}, coins ${usd2(coins, "coins total")}, cash ${usd2(cash, "cash counted")}; shown ${formatUSD(r.cashCounted)}`
-  );
-  let receipts = 0n;
-  for (let i = input.receipts.length - 1; i >= 0; i--) receipts += BigInt(input.receipts[i].amount);
-  const perAccount = /* @__PURE__ */ new Map();
-  for (const rc of input.receipts) perAccount.set(accountKey(rc.account), (perAccount.get(accountKey(rc.account)) ?? 0n) + BigInt(rc.amount));
-  const accountSum = r.accounts.reduce((t, a) => t + BigInt(a.total), 0n);
-  const accountsOk = r.accounts.length === perAccount.size && r.accounts.every((a) => perAccount.get(accountKey(a.account)) === BigInt(a.total));
-  checks.cents("receipts-total", "Receipts re-add to the receipts total shown", shown(receipts, "receipts total"), r.receiptsTotal);
-  checks.that(
-    "receipts-by-account",
-    "The totals by expense account add up to the receipts total, and each equals its own receipts re-added",
-    accountsOk && accountSum === receipts && accountSum === BigInt(r.receiptsTotal),
-    `the account totals add to ${usd2(accountSum, "account totals")}; the receipts add to ${usd2(receipts, "receipts total")}; the total shown is ${formatUSD(r.receiptsTotal)}`
-  );
-  const fund = BigInt(input.fund);
-  const overShort = cash + receipts - fund;
-  checks.that(
-    "fund-proof",
-    "Cash counted + receipts − over (or + short) = the fund",
-    BigInt(r.cashCounted) + BigInt(r.receiptsTotal) - BigInt(r.overShort) === fund && BigInt(r.overShort) === overShort && BigInt(r.accountedFor) === cash + receipts,
-    `second pass: ${usd2(cash, "cash")} + ${usd2(receipts, "receipts")} = ${usd2(cash + receipts, "accounted for")}, ${overShort >= 0n ? "over" : "short"} ${usd2(overShort >= 0n ? overShort : -overShort, "over or short")} against a fund of ${formatUSD(input.fund)}`
-  );
-  checks.that(
-    "replenishment",
-    "Replenishment = fund − cash counted = receipts − over (or + short)",
-    BigInt(r.replenishment) === fund - cash && BigInt(r.replenishment) === receipts - overShort,
-    `second pass: ${usd2(fund - cash, "replenishment")}`
-  );
-  const expected = journalLines(
-    input,
-    [...perAccount.entries()].map(([key, total]) => ({ account: r.accounts.find((a) => accountKey(a.account) === key)?.account ?? key, receipts: 0, total: shown(total, "account total") })),
-    shown(overShort, "over or short"),
-    shown(fund - cash, "replenishment")
-  );
-  const debits = r.journal.reduce((t, l) => t + BigInt(l.debit), 0n);
-  const credits = r.journal.reduce((t, l) => t + BigInt(l.credit), 0n);
-  const sameLines = expected.length === r.journal.length && expected.every((e) => r.journal.some((l) => l.role === e.role && accountKey(l.account) === accountKey(e.account) && l.debit === e.debit && l.credit === e.credit));
-  checks.that(
-    "journal-balances",
-    "The journal entry balances: debits = credits",
-    debits === credits && BigInt(r.debitsTotal) === debits && BigInt(r.creditsTotal) === credits,
-    `debits ${usd2(debits, "debits")}, credits ${usd2(credits, "credits")}`
-  );
-  checks.that("journal-lines", "Each journal line equals its account total, the over or short, or the replenishment, worked out a second time", sameLines, sameLines ? void 0 : "a journal line does not match the second calculation");
-  checks.that(
-    "over-short",
-    "Cash counted + receipts = the fund exactly (no over or short)",
-    overShort === 0n,
-    overShort === 0n ? void 0 : `${overShort > 0n ? "over" : "short"} by ${usd2(overShort > 0n ? overShort : -overShort, "over or short")}`,
-    "warning"
-  );
-  checks.that("cash-within-fund", "The cash counted is not more than the fund", cash <= fund, `the cash counted is ${usd2(cash - fund, "excess")} more than the fund`, "warning");
-  const zero = input.receipts.findIndex((rc) => rc.amount === 0);
-  checks.that("zero-receipts", "No receipt has an amount of zero", zero === -1, zero === -1 ? void 0 : `receipt ${zero + 1} has an amount of zero`, "warning");
-  const named = /* @__PURE__ */ new Set([accountKey(input.cashAccount), accountKey(input.overShortAccount)]);
-  const clash = input.receipts.findIndex((rc) => named.has(accountKey(rc.account)));
-  checks.that(
-    "account-names",
-    "No receipt uses the cash account or the over-and-short account, and those two are different",
-    clash === -1 && named.size === 2,
-    named.size < 2 ? "the cash account and the over-and-short account have the same name" : `receipt ${clash + 1} uses the account "${clean(input.receipts[clash]?.account ?? "")}"`,
-    "warning"
-  );
-  return checks.all;
-}
-function bkPettyCash(input) {
-  validate(input);
-  const lines = input.denominations.map((d) => ({ label: clean(d.label), kind: d.kind, value: d.value, count: d.count, amount: lineAmount(d) }));
-  const billsTotal = sum(lines.filter((l) => l.kind === "bill").map((l) => l.amount));
-  const coinsTotal = sum(lines.filter((l) => l.kind === "coin").map((l) => l.amount));
-  const cashCounted = sum([billsTotal, coinsTotal]);
-  const accounts = byAccount(input.receipts);
-  const receiptsTotal = sum(accounts.map((a) => a.total));
-  const accountedFor = sum([cashCounted, receiptsTotal]);
-  const overShort = sum([accountedFor, 0 - input.fund]);
-  const replenishment = sum([input.fund, 0 - cashCounted]);
-  const journal = journalLines(input, accounts, overShort, replenishment);
-  const figures = {
-    lines,
-    billsTotal,
-    coinsTotal,
-    cashCounted,
-    accounts,
-    receiptsTotal,
-    accountedFor,
-    overShort,
-    replenishment,
-    journal,
-    debitsTotal: sum(journal.map((l) => l.debit)),
-    creditsTotal: sum(journal.map((l) => l.credit))
-  };
-  return { ...figures, checks: bkVerifyPettyCash(input, figures) };
-}
-function bkOverShortLabel(overShort) {
-  return overShort > 0 ? "Over" : overShort < 0 ? "Short" : "Over or short";
-}
-function bkPettyCashLines(input, r) {
-  return [
-    { key: "fund", label: "Petty cash fund", amount: input.fund },
-    { key: "cashCounted", label: "Cash counted", amount: r.cashCounted },
-    { key: "receiptsTotal", label: "Receipts", amount: r.receiptsTotal },
-    { key: "accountedFor", label: "Cash plus receipts", amount: r.accountedFor },
-    { key: "overShort", label: bkOverShortLabel(r.overShort), amount: r.overShort },
-    { key: "replenishment", label: "Replenishment: fund − cash counted", amount: r.replenishment }
-  ];
-}
-function bkPettyCashTables(input, r, name = "") {
-  const blankZero = (c) => c === 0 ? "" : toDecimal(c);
-  return {
-    summary: [["Item", "Value"], ["Fund or business name", clean(name)], ["Count date", input.countDate ?? ""], ...bkPettyCashLines(input, r).map((l) => [l.label, toDecimal(l.amount)])],
-    count: [["Denomination", "Bill or coin", "Count", "Value", "Amount"], ...r.lines.map((l) => [l.label, l.kind === "bill" ? "Bill" : "Coin", String(l.count), toDecimal(l.value), toDecimal(l.amount)]), ["Bills", "", "", "", toDecimal(r.billsTotal)], ["Coins", "", "", "", toDecimal(r.coinsTotal)], ["Cash counted", "", "", "", toDecimal(r.cashCounted)]],
-    receipts: [["Date", "Description", "Account", "Amount"], ...input.receipts.map((rc) => [rc.date, clean(rc.description), clean(rc.account), toDecimal(rc.amount)]), ["", "", "Total", toDecimal(r.receiptsTotal)]],
-    accounts: [["Account", "Receipts", "Amount"], ...r.accounts.map((a) => [a.account, String(a.receipts), toDecimal(a.total)]), ["Total", String(input.receipts.length), toDecimal(r.receiptsTotal)]],
-    journal: [["Account", "Debit", "Credit"], ...r.journal.map((l) => [l.account, blankZero(l.debit), blankZero(l.credit)]), ["Total", toDecimal(r.debitsTotal), toDecimal(r.creditsTotal)]]
-  };
-}
-
-// packages/core/src/bookkeeping/statementBuild.ts
-function bkBuildStatement(input) {
-  if (input.transactions.length === 0) throw new Error("No transactions were read. Check the header row and the column mapping.");
-  if (input.openingBalance !== void 0) assertCents(input.openingBalance, "The opening balance");
-  if (input.closingBalance !== void 0) assertCents(input.closingBalance, "The closing balance");
-  for (const t of input.transactions) assertCents(t.amount, `The amount on row ${t.rowNumber}`);
-  const kind = input.kind === "card" ? "card" : "bank";
-  const problems = input.problems === void 0 ? [] : input.problems;
-  const given = input.transactions;
-  const firstDate = given[0].date;
-  const lastDate = given[given.length - 1].date;
-  const newestFirst = isIsoDate(firstDate) && isIsoDate(lastDate) && firstDate > lastDate;
-  const reversed = input.order === "reverse" || (input.order === void 0 || input.order === "auto") && newestFirst;
-  const ordered = reversed ? [...given].reverse() : [...given];
-  const first = ordered[0];
-  const last = ordered[ordered.length - 1];
-  let openingBalance;
-  let openingSource;
-  if (input.openingBalance !== void 0) {
-    openingBalance = input.openingBalance;
-    openingSource = "typed";
-  } else {
-    if (first.balance === void 0) throw new Error("Enter the opening balance. The file has no running balance on the first transaction to work it out from.");
-    openingBalance = first.balance - first.amount;
-    openingSource = "balance-column";
-  }
-  let closingBalance;
-  let closingSource;
-  if (input.closingBalance !== void 0) {
-    closingBalance = input.closingBalance;
-    closingSource = "typed";
-  } else {
-    if (last.balance === void 0) throw new Error("Enter the closing balance. The file has no running balance on the last transaction to take it from.");
-    closingBalance = last.balance;
-    closingSource = "balance-column";
-  }
-  const statement = {
-    openingBalance,
-    closingBalance,
-    transactions: ordered.map((t) => t.balance === void 0 ? { date: t.date, description: t.description, amount: t.amount } : { date: t.date, description: t.description, amount: t.amount, balance: t.balance })
-  };
-  if (input.periodStart !== void 0) statement.periodStart = input.periodStart;
-  if (input.periodEnd !== void 0) statement.periodEnd = input.periodEnd;
-  if (kind === "bank" && input.summary !== void 0) statement.summary = input.summary;
-  const amounts = statement.transactions.map((t) => t.amount);
-  const moneyIn = sum(amounts.filter((a) => a > 0));
-  const paidOut = sum(amounts.filter((a) => a < 0));
-  const moneyOut = paidOut === 0 ? 0 : -paidOut;
-  const totals = { count: amounts.length, moneyIn, moneyOut, net: moneyIn - moneyOut };
-  const table = statementRows(statement);
-  const checks = new CheckList();
-  const firstProblem = problems[0];
-  checks.that(
-    "rows-read",
-    "Every row with data in the file was read",
-    problems.length === 0,
-    firstProblem === void 0 ? void 0 : `${problems.length} row(s) could not be read and are not in the result; first: row ${firstProblem.rowNumber}: ${firstProblem.reason}`
-  );
-  if (kind === "bank") checks.addAll(verifyBankStatement(statement));
-  else {
-    const card = { previousBalance: openingBalance, newBalance: closingBalance, transactions: statement.transactions };
-    const typed = input.cardSummary;
-    if (typed === void 0) checks.addAll(verifyCardStatement(card));
-    else {
-      const summary = {};
-      if (typed.paymentsAndCredits !== void 0) summary.payments = typed.paymentsAndCredits;
-      if (typed.charges !== void 0) summary.purchases = typed.charges;
-      checks.addAll(verifyCardStatement({ ...card, summary }));
-    }
-    checks.addAll(verifyBankStatement(statement).filter((c) => c.id !== "balance"));
-  }
-  let inBig = 0n;
-  let outBig = 0n;
-  for (const a of amounts) {
-    if (a > 0) inBig += BigInt(a);
-    else outBig += BigInt(-a);
-  }
-  checks.cents("second-pass", "Money in − money out = closing − opening balance, added a second way", closingBalance - openingBalance, Number(inBig - outBig));
-  checks.cents("export-total", "The export table, read back, has the same total as the transactions", sum(amounts), sumCsvColumn(toCsv(table), "Amount"));
-  checks.cents("export-closing", "The last balance in the export table = closing balance", closingBalance, parseAmount(String(table[table.length - 1][3])));
-  let outOfOrder = 0;
-  let before = "";
-  for (const t of statement.transactions) {
-    if (!isIsoDate(t.date)) continue;
-    if (before !== "" && t.date < before) outOfOrder += 1;
-    before = t.date;
-  }
-  checks.that("date-order", "Transactions are in date order", outOfOrder === 0, `${outOfOrder} transaction(s) are dated earlier than the one before`, "warning");
-  const stated = input.balanceLines ?? [];
-  if (stated.length > 0) {
-    const wrong = stated.filter((b) => b.balance !== (b.side === "opening" ? openingBalance : closingBalance));
-    const first2 = wrong[0];
+  if (judged > 0) {
     checks.that(
-      "balance-lines",
-      "The file's own beginning and ending balance lines agree with its transactions",
+      "check-number-description",
+      `Where the description names a check number, the check number column holds the same number (${judged} row${judged === 1 ? "" : "s"})`,
       wrong.length === 0,
-      first2 === void 0 ? void 0 : `${wrong.length} balance line(s) disagree; first: row ${first2.rowNumber} says ${formatUSD(first2.balance)}, the transactions give ${formatUSD(first2.side === "opening" ? openingBalance : closingBalance)}`
+      `${wrong.length} of ${judged} differ; first: ${wrong[0] ?? ""}`,
+      "warning"
     );
   }
-  return { kind, statement, openingSource, closingSource, reversed, totals, table, checks: checks.all };
+  return { numbers, carried, notCarried, count: filled.length, repeated, checks: checks.all };
 }
 
-// packages/core/src/bookkeeping/statementRead.ts
-var BALANCE_LINE = /^(beginning|opening|starting|ending|closing) balance\b/i;
-function bkReadStatementRows(rows, mapping, kind = "bank") {
-  if (rows.length <= mapping.headerRow + 1) throw new Error("The file has no rows under its header row.");
-  const col = mapping.columns;
-  const headers = bkHeaderList(rows, mapping.headerRow);
-  if (col.date < 0) throw new Error(`No "Date" column could be identified (${headers}). Choose it in the column mapping.`);
-  const single = col.amount >= 0;
-  const split = col.debit >= 0 || col.credit >= 0;
-  if (!single && !split) throw new Error(`No amount column could be identified (${headers}). Choose one amount column, or the money out and money in columns, in the column mapping.`);
-  if (single && split) throw new Error("Choose either one amount column or the money out and money in columns, not both.");
-  const used = BK_STATEMENT_ROLES.map((role) => col[role]).filter((index) => index >= 0);
-  if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
-  const out = { transactions: [], problems: [], ignoredRows: 0 };
-  for (let i = mapping.headerRow + 1; i < rows.length; i++) {
-    const row = rows[i];
-    if (row.every((cell2) => cell2.trim() === "")) continue;
-    const cell = (index) => index < 0 ? "" : (row[index] ?? "").trim();
-    const reasons = [];
-    const unread = [];
-    const money = (text, what) => {
-      try {
-        return bkMoneyCell(text, kind);
-      } catch {
-        unread.push(`the ${what} "${text}" could not be read`);
-        return void 0;
-      }
-    };
-    const dateText = cell(col.date);
-    const amountCell2 = money(cell(col.amount), "amount");
-    const debitCell = money(cell(col.debit), "money out amount");
-    const creditCell = money(cell(col.credit), "money in amount");
-    const noAmount = amountCell2 === void 0 && debitCell === void 0 && creditCell === void 0 && unread.length === 0;
-    if (dateText === "" && noAmount) {
-      out.ignoredRows += 1;
-      continue;
+// packages/core/src/bookkeeping/groupTotals.ts
+function bkGroupTotals(rows, by, id, blankName, statement) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const key = r.key.trim();
+    let g = byKey.get(key);
+    if (!g) {
+      g = { name: key === "" ? blankName : key, blank: key === "", count: 0, charges: 0, credits: 0, net: 0 };
+      byKey.set(key, g);
     }
-    const balanceWords = noAmount && cell(col.balance) !== "" ? BALANCE_LINE.exec(cell(col.description)) : null;
-    if (balanceWords) {
-      let stated;
-      try {
-        stated = bkMoneyCell(cell(col.balance), kind);
-      } catch {
-        stated = void 0;
-      }
-      if (stated !== void 0) {
-        out.ignoredRows += 1;
-        const side = /^(ending|closing)/i.test(balanceWords[1] ?? "") ? "closing" : "opening";
-        (out.balanceLines ??= []).push({ rowNumber: i + 1, side, balance: stated });
-        continue;
-      }
+    g.count += 1;
+    if (r.amount > 0) g.charges += r.amount;
+    else if (r.amount < 0) g.credits -= r.amount;
+    g.net = g.charges - g.credits;
+  }
+  const groups = [...byKey.values()];
+  let net = 0n;
+  let count = 0;
+  for (const g of groups) {
+    net += BigInt(g.charges) - BigInt(g.credits);
+    count += g.count;
+  }
+  const checks = new CheckList();
+  const wantNet = BigInt(statement.net);
+  checks.that(
+    id,
+    `The ${by} totals add up to the statement: ${groups.length} group${groups.length === 1 ? "" : "s"}, ${count} transaction${count === 1 ? "" : "s"}`,
+    net === wantNet && count === statement.count,
+    `the groups hold ${count} transactions and net ${toDecimal(Number(net))}; the statement has ${statement.count} and ${toDecimal(statement.net)}`
+  );
+  return { by, groups, count, net: Number(net), checks: checks.all };
+}
+function bkGroupTotalsTable(t) {
+  const charges = t.groups.reduce((s, g) => s + g.charges, 0);
+  const credits = t.groups.reduce((s, g) => s + g.credits, 0);
+  return [
+    [t.by, "Transactions", "Charges", "Payments and credits", "Net"],
+    ...t.groups.map((g) => [g.name, g.count, toDecimal(g.charges), toDecimal(g.credits), toDecimal(g.net)]),
+    ["Total", t.count, toDecimal(charges), toDecimal(credits), toDecimal(charges - credits)]
+  ];
+}
+var BK_GROUP_TOTALS_MONEY = ["Charges", "Payments and credits", "Net"];
+
+// packages/core/src/bookkeeping/chaseExport.ts
+var BK_CHASE_LAYOUTS = ["chase-checking", "chase-card"];
+var BK_CHASE_PAGE = { bank: "Chase", own: BK_CHASE_LAYOUTS, listOrder: "newest-first" };
+function bkNotCarriedNote(rows) {
+  return `${rows.length === 1 ? `The check number on row ${rows[0]} is` : `The check numbers on ${rows.length} rows (first: row ${rows[0]}) are`} not 1 to 12 letters or digits, so the OFX file is written without ${rows.length === 1 ? "it" : "them"}; the workbook keeps ${rows.length === 1 ? "it" : "them"} as the file writes ${rows.length === 1 ? "it" : "them"}, and the result is not verified.`;
+}
+function bkIsoOrAsWritten(cell) {
+  const s = (cell ?? "").trim();
+  try {
+    return s === "" ? "" : bkCellToIsoDate(s, "mdy");
+  } catch {
+    return s;
+  }
+}
+function bkChaseExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_CHASE_PAGE, options);
+  const id = base.layout?.layout.id;
+  const checks = new CheckList();
+  checks.addAll(base.checks);
+  const notes = [...base.notes];
+  const extras = [];
+  let columns;
+  let checkNumbers = null;
+  let categories = null;
+  const fileOptions = { ...options.ofx ? { ofx: options.ofx } : {} };
+  if (id === "chase-checking") {
+    checkNumbers = bkCheckNumbers(base.rows.map((r) => ({ rowNumber: r.rowNumber, description: r.description, checkNumber: r.extra.checkNumber ?? "" })));
+    checks.addAll(checkNumbers.checks);
+    fileOptions.checkNumbers = checkNumbers.carried;
+    const numberOf = new Map(base.rows.map((r, i) => [r.rowNumber, checkNumbers.numbers[i]]));
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Posting Date", cell: (r) => r.date },
+      { header: "Details", cell: (r) => (r.extra.details ?? "").trim() },
+      { header: "Type", cell: (r) => (r.extra.type ?? "").trim() },
+      { header: "Check or Slip #", cell: (r) => numberOf.get(r.rowNumber) ?? "" },
+      { header: "Description", cell: (r) => r.description },
+      { header: "Amount", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Balance in the file", money: true, cell: (r) => r.fileBalance === void 0 ? "" : toDecimal(r.fileBalance) },
+      { header: "Balance", money: true, cell: (r) => toDecimal(r.balance) }
+    ];
+    const withNumber = base.rows.filter((r) => (numberOf.get(r.rowNumber) ?? "") !== "");
+    if (withNumber.length > 0) {
+      extras.push({
+        title: "Checks and slips",
+        name: "Checks and slips",
+        rows: [["Row in file", "Posting Date", "Check or Slip #", "Description", "Amount"], ...withNumber.map((r) => [r.rowNumber, r.date, numberOf.get(r.rowNumber), r.description, toDecimal(r.amount)])],
+        money: ["Amount"]
+      });
     }
-    const balanceCell = money(cell(col.balance), "balance");
-    let date = "";
-    if (dateText === "") reasons.push("no date");
-    else {
-      try {
-        date = bkCellToIsoDate(dateText, mapping.dateOrder);
-      } catch {
-        reasons.push(`the date "${dateText}" could not be read`);
-      }
+    const carriedCount = checkNumbers.count - checkNumbers.notCarried.length;
+    if (carriedCount > 0) notes.push(`${carriedCount === 1 ? "1 row has a" : `${carriedCount} rows have a`} Check or Slip # the OFX file can carry; ${carriedCount === 1 ? "it is" : "each is"} written into the OFX file as that transaction's check number.`);
+    if (checkNumbers.notCarried.length > 0) notes.push(bkNotCarriedNote(checkNumbers.notCarried));
+  } else if (id === "chase-card") {
+    categories = bkGroupTotals(
+      base.rows.map((r) => ({ amount: r.amount, key: r.extra.category ?? "" })),
+      "Category",
+      "category-totals",
+      "(no category)",
+      { count: base.result.totals.count, net: base.result.totals.net }
+    );
+    checks.addAll(categories.checks);
+    extras.push({ title: "Totals by category", name: "Category totals", rows: bkGroupTotalsTable(categories), money: [...BK_GROUP_TOTALS_MONEY] });
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Transaction Date", cell: (r) => bkIsoOrAsWritten(r.extra.otherDate) },
+      { header: "Post Date", cell: (r) => r.date },
+      { header: "Description", cell: (r) => r.description },
+      { header: "Category", cell: (r) => (r.extra.category ?? "").trim() },
+      { header: "Type", cell: (r) => (r.extra.type ?? "").trim() },
+      { header: "Memo", cell: (r) => r.extra.memo ?? "" },
+      { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) },
+      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) }
+    ];
+    notes.push("Chase writes a charge as a negative number and a payment or return as a positive one; read as a card account the signs are turned round, so a charge is more owed. The OFX file and the CSV are in the account’s view, as the export writes them: a charge is money out (negative), a payment money in (positive).");
+  } else {
+    columns = bkPlainColumns(base);
+  }
+  const files = bkExportFiles(base, rows, fileOptions);
+  checks.addAll(files.checks);
+  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
+  checks.addAll(bkWorkbookReadBack(sheets).checks);
+  return { base, files, sheets, extras, notes, checks: checks.all, checkNumbers, categories };
+}
+
+// packages/core/src/bookkeeping/wellsFargoExport.ts
+var BK_WELLS_FARGO_LAYOUTS = ["wells-fargo-checking"];
+var BK_WELLS_FARGO_PAGE = { bank: "Wells Fargo", own: BK_WELLS_FARGO_LAYOUTS, chooseKind: true };
+var BK_WELLS_FARGO_COLUMNS = [
+  { letter: "A", name: "Date", holds: "The date, written MM/DD/YYYY.", kept: true },
+  { letter: "B", name: "Amount", holds: "The amount: money in positive, money out negative.", kept: true },
+  { letter: "C", name: "*", holds: "An asterisk on every row; it carries no figure, so it is not kept.", kept: false },
+  { letter: "D", name: "Check number", holds: "The check number on a check, blank on other rows.", kept: true },
+  { letter: "E", name: "Description", holds: "What the bank wrote about the transaction.", kept: true }
+];
+var BK_WELLS_FARGO_CARD_COLUMNS = BK_WELLS_FARGO_COLUMNS.map(
+  (c) => c.letter === "B" ? { ...c, name: "Amount (charges positive)", holds: "The amount, written money in positive and money out negative; read as a card account its sign is turned round, so a charge is positive (more owed). The OFX file keeps the sign as written." } : c
+);
+function bkWellsFargoLine(row) {
+  return bkRecognizeLayout([row])?.layout.id === "wells-fargo-checking";
+}
+function bkWellsFargoExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_WELLS_FARGO_PAGE, options);
+  const checks = new CheckList();
+  checks.addAll(base.checks);
+  const notes = [...base.notes];
+  const extras = [];
+  const fileOptions = { ...options.ofx ? { ofx: options.ofx } : {} };
+  let checkNumbers = null;
+  const offShape = [];
+  let columns;
+  if (base.layout) {
+    let lines = 0;
+    rows.forEach((row, i) => {
+      if (row.every((c) => c.trim() === "")) return;
+      lines++;
+      if (!bkWellsFargoLine(row)) offShape.push(i + 1);
+    });
+    checks.that(
+      "wf-row-shape",
+      `Every line of the file has the export's five cells: a date, a signed amount, *, a check number or blank, and a description (${lines} line${lines === 1 ? "" : "s"})`,
+      offShape.length === 0,
+      `${offShape.length} line(s) have another shape and may be read from the wrong cells; first: row ${offShape[0] ?? ""}`
+    );
+    checkNumbers = bkCheckNumbers(base.rows.map((r) => ({ rowNumber: r.rowNumber, description: r.description, checkNumber: r.extra.checkNumber ?? "" })));
+    checks.addAll(checkNumbers.checks);
+    fileOptions.checkNumbers = checkNumbers.carried;
+    const numberOf = new Map(base.rows.map((r, i) => [r.rowNumber, checkNumbers.numbers[i]]));
+    const card = base.kind === "card";
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Date", cell: (r) => r.date },
+      card ? { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) } : { header: "Amount", money: true, cell: (r) => toDecimal(r.amount) },
+      ...card ? [{ header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) }] : [],
+      { header: "Check number", cell: (r) => numberOf.get(r.rowNumber) ?? "" },
+      { header: "Description", cell: (r) => r.description },
+      { header: card ? "Balance owed" : "Balance", money: true, cell: (r) => toDecimal(r.balance) }
+    ];
+    extras.push({
+      title: "The columns of the file, named",
+      name: "Columns",
+      rows: [["Column", "Name in the workbook", "What it holds", "Kept"], ...(card ? BK_WELLS_FARGO_CARD_COLUMNS : BK_WELLS_FARGO_COLUMNS).map((c) => [c.letter, c.kept ? c.name : "(not kept)", c.holds, c.kept ? "Yes" : "No"])],
+      money: []
+    });
+    const withNumber = base.rows.filter((r) => (numberOf.get(r.rowNumber) ?? "") !== "");
+    if (withNumber.length > 0) {
+      extras.push({
+        title: "Checks",
+        name: "Checks",
+        rows: [["Row in file", "Date", "Check number", "Description", "Amount"], ...withNumber.map((r) => [r.rowNumber, r.date, numberOf.get(r.rowNumber), r.description, toDecimal(r.amount)])],
+        money: ["Amount"]
+      });
     }
-    if (noAmount) reasons.push("no amount");
-    reasons.push(...unread);
-    const debit = debitCell === void 0 ? 0 : debitCell < 0 ? -debitCell : debitCell;
-    const credit = creditCell === void 0 ? 0 : creditCell < 0 ? -creditCell : creditCell;
-    if (debit !== 0 && credit !== 0) reasons.push("both a money out and a money in amount on one row");
-    if (reasons.length > 0) {
-      out.problems.push({ rowNumber: i + 1, reason: reasons.join("; ") });
-      continue;
+    notes.push(
+      `The file has no header row, so its first line is row 1 and is read as a transaction. Its third column holds only * and is not kept; the workbook names the other four: Date, ${card ? "Amount (charges positive)" : "Amount"}, Check number, Description.`
+    );
+    if (card) notes.push("Read as a credit card account: the file writes money out as a negative amount, so a charge is read as more owed, and the OFX file is a credit card statement with the amounts as the file writes them.");
+    const carriedCount = checkNumbers.count - checkNumbers.notCarried.length;
+    if (carriedCount > 0) notes.push(`${carriedCount === 1 ? "1 row has a check number the OFX file can carry; it is" : `${carriedCount} rows have a check number the OFX file can carry; each is`} written into the OFX file as that transaction's check number.`);
+    if (checkNumbers.notCarried.length > 0) notes.push(bkNotCarriedNote(checkNumbers.notCarried));
+  } else {
+    columns = bkPlainColumns(base);
+  }
+  const files = bkExportFiles(base, rows, fileOptions);
+  checks.addAll(files.checks);
+  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
+  checks.addAll(bkWorkbookReadBack(sheets).checks);
+  return { base, files, sheets, extras, notes, checks: checks.all, checkNumbers, offShape };
+}
+
+// packages/core/src/bookkeeping/bofaExport.ts
+var BK_BOFA_LAYOUTS = ["bofa-checking"];
+var BK_BOFA_PAGE = { bank: "Bank of America", own: BK_BOFA_LAYOUTS, listOrder: "oldest-first" };
+var norm = (cell) => (cell ?? "").replace(/^﻿/, "").trim().replace(/\s+/g, " ").toLowerCase();
+var LINE = /^(beginning balance|total credits|total debits|ending balance)\b/;
+function bkBofaSummary(rows, headerRow) {
+  const out = { lines: {} };
+  const first = rows.findIndex((r) => r.some((c) => c.trim() !== ""));
+  if (first < 0 || first >= headerRow) return out;
+  const head = (rows[first] ?? []).map(norm);
+  while (head.length > 0 && head[head.length - 1] === "") head.pop();
+  if (head.join("|") !== "description||summary amt.") return out;
+  const at = head.indexOf("summary amt.");
+  for (let i = first + 1; i < headerRow; i++) {
+    const m = LINE.exec(norm(rows[i]?.[0]));
+    if (!m) continue;
+    try {
+      const value = bkMoneyCell(rows[i]?.[at]);
+      if (value !== void 0) out.lines[m[1]] = { value, rowNumber: i + 1 };
+    } catch {
     }
-    let amount;
-    if (single) {
-      const written = amountCell2 === void 0 ? 0 : amountCell2;
-      const marked = /(CR|DR)$/i.test(cell(col.amount));
-      amount = mapping.flipSigns && !marked && written !== 0 ? -written : written;
-    } else amount = kind === "card" ? debit - credit : credit - debit;
-    const txn = { rowNumber: i + 1, date, description: cell(col.description), amount };
-    if (balanceCell !== void 0) txn.balance = balanceCell;
-    out.transactions.push(txn);
   }
   return out;
+}
+function bkBofaExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_BOFA_PAGE, options);
+  const checks = new CheckList();
+  checks.addAll(base.checks);
+  const notes = [...base.notes];
+  const extras = [];
+  let summary = { lines: {} };
+  let columns;
+  if (base.layout) {
+    summary = bkBofaSummary(rows, base.layout.mapping.headerRow);
+    const s = base.result.statement;
+    const t = base.result.totals;
+    const begin = summary.lines["beginning balance"];
+    const end = summary.lines["ending balance"];
+    if (begin) checks.cents("summary-opening", "The summary's Beginning balance = the opening balance the rows give", s.openingBalance, begin.value);
+    if (end) checks.cents("summary-closing", "The summary's Ending balance = the closing balance the rows give", s.closingBalance, end.value);
+    if (Object.keys(summary.lines).length > 0) {
+      const line = (name, label, fromRows) => {
+        const got = summary.lines[name];
+        const same = got === void 0 ? false : name.endsWith("balance") ? got.value === fromRows : Math.abs(got.value) === Math.abs(fromRows);
+        return [label, got === void 0 ? "" : toDecimal(got.value), toDecimal(fromRows), got === void 0 ? "Not in the file" : same ? "Yes" : "No"];
+      };
+      extras.push({
+        title: "The file's summary lines against its rows",
+        name: "Summary lines",
+        rows: [
+          ["Summary line", "In the file", "From the rows", "Same"],
+          line("beginning balance", "Beginning balance", s.openingBalance),
+          line("total credits", "Total credits", t.moneyIn),
+          line("total debits", "Total debits", t.moneyOut === 0 ? 0 : -t.moneyOut),
+          line("ending balance", "Ending balance", s.closingBalance)
+        ],
+        money: ["In the file", "From the rows"]
+      });
+      notes.push("The summary block at the top of the file was read and checked against the rows: Total credits and Total debits against the money in and out, and the Beginning and Ending balances against the running balance.");
+    }
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Date", cell: (r) => r.date },
+      { header: "Description", cell: (r) => r.description },
+      { header: "Amount", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Running Bal. in the file", money: true, cell: (r) => r.fileBalance === void 0 ? "" : toDecimal(r.fileBalance) },
+      { header: "Balance", money: true, cell: (r) => toDecimal(r.balance) }
+    ];
+  } else {
+    columns = bkPlainColumns(base);
+  }
+  const files = bkExportFiles(base, rows, options.ofx ? { ofx: options.ofx } : {});
+  checks.addAll(files.checks);
+  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
+  checks.addAll(bkWorkbookReadBack(sheets).checks);
+  return { base, files, sheets, extras, notes, checks: checks.all, summary };
+}
+
+// packages/core/src/bookkeeping/referenceIds.ts
+var ID_OK = /^[A-Za-z0-9._-]{1,255}$/;
+function bkCleanReference(cell) {
+  const s = cell.trim();
+  const quoted = /^'(.*)'$/.exec(s) ?? /^'(.*)$/.exec(s);
+  return (quoted ? quoted[1] : s).trim();
+}
+function bkReferenceIds(references, built) {
+  if (references.length !== built.length) throw new Error("One reference is needed for each transaction.");
+  const cleaned = references.map(bkCleanReference);
+  const counts = /* @__PURE__ */ new Map();
+  for (const r of cleaned) if (r !== "") counts.set(r, (counts.get(r) ?? 0) + 1);
+  const repeated = [...counts].filter(([, n]) => n > 1).map(([r]) => r);
+  let blank = 0;
+  let unusable = 0;
+  const fromReference = [];
+  const ids = cleaned.map((r, i) => {
+    const ok = r !== "" && ID_OK.test(r) && counts.get(r) === 1;
+    if (r === "") blank++;
+    else if (!ID_OK.test(r)) unusable++;
+    fromReference.push(ok);
+    return ok ? r : built[i];
+  });
+  const checks = new CheckList();
+  if (counts.size > 0) {
+    checks.that(
+      "reference-unique",
+      `No Reference in the file is on two rows (${references.length - blank} with a Reference)`,
+      repeated.length === 0,
+      `${repeated.length} Reference(s) are on more than one row, which can mean a transaction is in the file twice; those rows keep the built id. First: ${repeated[0] ?? ""}`,
+      "warning"
+    );
+  }
+  const distinct = new Set(ids).size;
+  checks.that("ids-unique", `Every transaction id is different (${fromReference.filter(Boolean).length} from the file's Reference, ${ids.length - fromReference.filter(Boolean).length} built)`, distinct === ids.length, `${ids.length - distinct} id(s) repeat`);
+  return { ids, fromReference, blank, unusable, repeated, checks: checks.all };
+}
+
+// packages/core/src/bookkeeping/amexExport.ts
+var BK_AMEX_LAYOUTS = ["amex-card"];
+var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
+var AUTOPAY = /\bauto[ -]?pay\b/i;
+var PAYMENT_WORD = /\b(payments?|pymt|pmt)\b/i;
+var NOT_PAYMENT = /\b(fees?|charges?|interest|late|returned|reversal|reversed|reverse|protection|insurance|plan)\b/i;
+function bkCardPaymentWording(description) {
+  const d = description;
+  if (d.trim() === "" || NOT_PAYMENT.test(d)) return false;
+  return CARD_PAYMENT.test(d) || AUTOPAY.test(d) && PAYMENT_WORD.test(d);
+}
+var WORDING = "thank you, payment received, an internet payment, autopay with payment, or a description starting with payment";
+var norm2 = (cell) => (cell ?? "").replace(/^﻿/, "").trim().replace(/\s+/g, " ").toLowerCase();
+var ISSUER_WORDS = /\bthank you\b|\bpayment received\b/i;
+function bkIssuerPaymentWording(description) {
+  return bkCardPaymentWording(description) && ISSUER_WORDS.test(description);
+}
+function bkAmexThreeColumns(rows) {
+  const first = rows.findIndex((r) => r.some((c) => c.trim() !== ""));
+  if (first < 0) return null;
+  const head = (rows[first] ?? []).map(norm2);
+  while (head.length > 0 && head[head.length - 1] === "") head.pop();
+  if (head.join("|") !== "date|description|amount") return null;
+  const layout = BK_LAYOUTS.find((l) => l.id === "amex-card");
+  const match = { layout, mapping: { headerRow: first, columns: { date: 0, description: 1, amount: 2, debit: -1, credit: -1, balance: -1 }, dateOrder: "mdy", flipSigns: false }, extra: {} };
+  const payments = rows.slice(first + 1).filter((r) => bkIssuerPaymentWording(r[1] ?? "")).length;
+  const evidence = payments > 0 ? `${payments === 1 ? "1 row is" : `${payments} rows are`} worded as the card issuer words a payment it received (thank you or payment received), and each must read as less owed.` : "No row is worded as the card issuer words a payment it received (thank you or payment received), so nothing in the file shows which way its signs run, and the result is not verified.";
+  return {
+    match,
+    line: `Read as the American Express card export with three columns (Date, Description, Amount), since this is the American Express page: other files use the same three headers, so the issuer's own payment rows are the evidence for its signs. ${evidence} Charges are read as positive.`
+  };
+}
+var BK_AMEX_PAGE = { bank: "American Express", own: BK_AMEX_LAYOUTS, kind: "card", context: bkAmexThreeColumns };
+var EXTRA_BEFORE = [
+  ["member", "Card Member"],
+  ["account", "Account #"]
+];
+var EXTRA_AFTER = [
+  ["memo", "Extended Details"],
+  ["merchant", "Appears On Your Statement As"]
+];
+var EXTRA_LAST = [
+  ["reference", "Reference"],
+  ["category", "Category"]
+];
+function bkAmexExport(rows, options = {}) {
+  const base = bkExportBase(rows, BK_AMEX_PAGE, options);
+  const checks = new CheckList();
+  checks.addAll(base.checks);
+  if (base.layout) {
+    const descCol = base.mapping.columns.description;
+    const textOf = (r) => descCol < 0 ? "" : rows[r.rowNumber - 1]?.[descCol] ?? "";
+    let judged = 0;
+    const wrong = [];
+    for (const r of base.rows) {
+      if (!bkCardPaymentWording(textOf(r)) || r.amount === 0) continue;
+      judged++;
+      if (r.amount > 0) wrong.push(r.rowNumber);
+    }
+    checks.that(
+      "amex-payment-sign",
+      `Every row worded as a card payment (${WORDING}) reads as less owed (${judged} row${judged === 1 ? "" : "s"} judged)`,
+      wrong.length === 0,
+      `${wrong.length} of ${judged} read as more owed, which means the signs may be read the wrong way round; first: row ${wrong[0] ?? ""}`,
+      base.context ? "error" : "warning"
+    );
+    if (base.context) {
+      let found = 0;
+      const against = [];
+      for (const r of base.rows) {
+        if (!bkIssuerPaymentWording(textOf(r)) || r.amount === 0) continue;
+        found++;
+        if (r.amount > 0) against.push(r.rowNumber);
+      }
+      checks.that(
+        "amex-sign-evidence",
+        `Read through the three-column rule, the file shows which way its signs run: at least one row is worded as the card issuer words a payment it received (thank you or payment received) and reads as less owed (${found} row${found === 1 ? "" : "s"})`,
+        found > 0 && against.length === 0,
+        found === 0 ? "no row is worded as the card issuer words a payment it received (thank you or payment received), so nothing in the file shows which way its signs run; the three plain headers are used by other files too" : `${against.length} of ${found} such rows read as more owed, so the signs run the other way; first: row ${against[0]}`
+      );
+    }
+  }
+  const notes = [...base.notes];
+  const extras = [];
+  const fileOptions = { ...options.ofx ? { ofx: options.ofx } : {} };
+  let members = null;
+  let categories = null;
+  let references = null;
+  let columns;
+  const statementTotals = { count: base.result.totals.count, net: base.result.totals.net };
+  if (base.layout) {
+    const extra = base.layout.extra ?? {};
+    notes.push(
+      "American Express writes a charge as a positive number and a payment or credit as a negative one, so the file is read as a card account: a positive amount is more owed. A program that takes a positive amount as money in would read each charge as a deposit; in the OFX file and the CSV written here a charge is money out (negative) and a payment or credit money in (positive)."
+    );
+    if (extra.member !== void 0) {
+      members = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: r.extra.member ?? "" })), "Card Member", "member-totals", "(no Card Member)", statementTotals);
+      checks.addAll(members.checks);
+      extras.push({ title: "Totals per Card Member", name: "Card Member totals", rows: bkGroupTotalsTable(members), money: [...BK_GROUP_TOTALS_MONEY] });
+    }
+    if (extra.category !== void 0) {
+      categories = bkGroupTotals(base.rows.map((r) => ({ amount: r.amount, key: r.extra.category ?? "" })), "Category", "category-totals", "(no category)", statementTotals);
+      checks.addAll(categories.checks);
+      extras.push({ title: "Totals by category", name: "Category totals", rows: bkGroupTotalsTable(categories), money: [...BK_GROUP_TOTALS_MONEY] });
+    }
+    if (extra.reference !== void 0) {
+      const built = bkFitIds(bkAccountView(base.result).transactions);
+      references = bkReferenceIds(base.rows.map((r) => r.extra.reference ?? ""), built);
+      checks.addAll(references.checks);
+      fileOptions.fitIds = references.ids;
+      const used2 = references.fromReference.filter(Boolean).length;
+      notes.push(`${used2} of ${base.rows.length} transaction ids in the OFX file are the row's own Reference${used2 < base.rows.length ? "; the rest are built from the date, the place within the day and the amount" : ""}.`);
+    }
+    const of = (list) => list.filter(([key]) => extra[key] !== void 0).map(([key, header2]) => ({ header: header2, cell: (r) => r.extra[key] ?? "" }));
+    const used = /* @__PURE__ */ new Set([...Object.values(base.mapping.columns).filter((c) => c >= 0), ...Object.values(extra).filter((c) => typeof c === "number")]);
+    const header = rows[base.layout.mapping.headerRow] ?? [];
+    const rest = header.map((name, at) => ({ name: name.replace(/^﻿/, "").trim(), at })).filter(({ name, at }) => name !== "" && !used.has(at)).map(({ name, at }) => ({ header: name, cell: (r) => rows[r.rowNumber - 1]?.[at] ?? "" }));
+    const idOf = new Map(base.rows.map((r, i) => [r.rowNumber, references ? references.ids[i] : ""]));
+    columns = [
+      { header: "Row in file", cell: (r) => r.rowNumber },
+      { header: "Date", cell: (r) => r.date },
+      { header: "Description", cell: (r) => r.description },
+      ...of(EXTRA_BEFORE),
+      { header: "Amount (charges positive)", money: true, cell: (r) => toDecimal(r.amount) },
+      { header: "Amount in the OFX file", money: true, cell: (r) => toDecimal(r.amount === 0 ? 0 : -r.amount) },
+      ...of(EXTRA_AFTER),
+      ...rest,
+      ...of(EXTRA_LAST),
+      { header: "Balance owed", money: true, cell: (r) => toDecimal(r.balance) },
+      ...references ? [{ header: "OFX transaction id", cell: (r) => idOf.get(r.rowNumber) ?? "" }] : []
+    ];
+  } else {
+    columns = bkPlainColumns(base);
+  }
+  const files = bkExportFiles(base, rows, fileOptions);
+  checks.addAll(files.checks);
+  const sheets = [bkExportSheet("Transactions", base, columns), ...extras.map(({ title: _title, ...sheet }) => sheet), bkBalancesSheet(base)];
+  const readBack = bkWorkbookReadBack(sheets);
+  checks.addAll(readBack.checks);
+  const detailsAt = sheets[0].rows[0].indexOf("Extended Details");
+  const fileAt = base.layout?.extra?.memo;
+  if (base.layout && detailsAt >= 0 && fileAt !== void 0) {
+    const back = readBack.sheets[0] ?? [];
+    let filled = 0;
+    let multi = 0;
+    const wrong = [];
+    base.rows.forEach((r, i) => {
+      const cell = rows[r.rowNumber - 1]?.[fileAt] ?? "";
+      if (cell === "") return;
+      filled++;
+      if (/\r?\n/.test(cell)) multi++;
+      if ((back[i + 1]?.[detailsAt] ?? "") !== cell) wrong.push(r.rowNumber);
+    });
+    checks.that(
+      "details-intact",
+      `Every Extended Details cell is in the workbook exactly as in the file (${filled} cell${filled === 1 ? "" : "s"}, ${multi} with more than one line)`,
+      wrong.length === 0,
+      `${wrong.length} cell(s) differ; first: row ${wrong[0] ?? ""}`
+    );
+  }
+  return { base, files, sheets, extras, notes, checks: checks.all, members, categories, references };
 }
 
 // packages/agents/src/registry/bookkeeping.ts
@@ -1812,7 +750,7 @@ function rowFileMapping(file, kind, override, label, inputName, dateOrder, flipS
   return { headerRow: m.headerRow, columns, dateOrder, flipSigns };
 }
 var STATEMENT_FILE_DESCRIPTION = "A .csv or .xlsx file (a path, or the CSV text itself) with a header row, then one row per transaction: a date, and either one signed amount column (money in positive) or money out and money in columns; a description and a running balance are read when present. Rows already in a file, not a PDF or a scan.";
-var TOTAL_WORD2 = /^(grand |sub ?)?totals?:?$/i;
+var TOTAL_WORD = /^(grand |sub ?)?totals?:?$/i;
 function listAmount(raw, fail) {
   try {
     return bkMoneyCell(raw) ?? 0;
@@ -1830,7 +768,7 @@ function listDate(raw, order, fail) {
     return "";
   }
 }
-function readList2(file, mapping, spec, make) {
+function readList(file, mapping, spec, make) {
   const out = { items: [], problems: [], leftOut: [], checks: [] };
   const header = file.rows[mapping.headerRow] ?? [];
   const quiet = /* @__PURE__ */ new Set([header.findIndex((h) => sheetNormalizeHeader(h) === "line"), spec.prefilled !== void 0 ? mapping.columns[spec.prefilled] : -1]);
@@ -1840,7 +778,7 @@ function readList2(file, mapping, spec, make) {
   for (const { rowNumber, cells } of sheetDataRows(file.rows, mapping.headerRow)) {
     if (cells.every((c, i) => c.trim() === "" || quiet.has(i))) continue;
     const cell = (role) => sheetCell(cells, mapping.columns[role]);
-    if ((spec.date === void 0 || cell(spec.date) === "") && cells.some((c) => TOTAL_WORD2.test(c.trim()))) {
+    if ((spec.date === void 0 || cell(spec.date) === "") && cells.some((c) => TOTAL_WORD.test(c.trim()))) {
       let stated;
       try {
         stated = bkMoneyCell(cell(spec.amount));
@@ -1886,8 +824,8 @@ var ADJUSTMENT_SYNONYMS = {
   direction: ["add or subtract", "add subtract", "direction", "plus or minus"],
   description: ["description", "memo", "note", "details", "reason"]
 };
-var SIDES2 = /* @__PURE__ */ new Map([["bank", "bank"], ["book", "book"], ["books", "book"]]);
-var DIRECTIONS2 = /* @__PURE__ */ new Map([["add", "add"], ["plus", "add"], ["+", "add"], ["subtract", "subtract"], ["less", "subtract"], ["minus", "subtract"], ["-", "subtract"], ["−", "subtract"]]);
+var SIDES = /* @__PURE__ */ new Map([["bank", "bank"], ["book", "book"], ["books", "book"]]);
+var DIRECTIONS = /* @__PURE__ */ new Map([["add", "add"], ["plus", "add"], ["+", "add"], ["subtract", "subtract"], ["less", "subtract"], ["minus", "subtract"], ["-", "subtract"], ["−", "subtract"]]);
 var WORKBOOK_INPUT = {
   name: "workbook",
   kind: "file",
@@ -1943,7 +881,7 @@ function readTypedLists(files, order) {
   };
   const checksFile = files.outstandingChecks?.[0];
   const outstandingChecks = checksFile ? take(
-    readList2(checksFile, listMapping(checksFile, "outstanding checks", ["amount", "date", "number", "payee"], CHECK_SYNONYMS, ["amount"], "Check number, Date, Payee, Amount"), { what: "outstanding checks", id: "outstanding-checks", prefix: true, amount: "amount", date: "date" }, (cell, fail) => ({
+    readList(checksFile, listMapping(checksFile, "outstanding checks", ["amount", "date", "number", "payee"], CHECK_SYNONYMS, ["amount"], "Check number, Date, Payee, Amount"), { what: "outstanding checks", id: "outstanding-checks", prefix: true, amount: "amount", date: "date" }, (cell, fail) => ({
       number: cell("number"),
       date: listDate(cell("date"), order, fail),
       payee: cell("payee"),
@@ -1952,7 +890,7 @@ function readTypedLists(files, order) {
   ) : [];
   const depositsFile = files.depositsInTransit?.[0];
   const depositsInTransit = depositsFile ? take(
-    readList2(depositsFile, listMapping(depositsFile, "deposits in transit", ["amount", "date", "description"], DEPOSIT_SYNONYMS, ["amount"], "Date, Description, Amount"), { what: "deposits in transit", id: "deposits-in-transit", prefix: true, amount: "amount", date: "date" }, (cell, fail) => ({
+    readList(depositsFile, listMapping(depositsFile, "deposits in transit", ["amount", "date", "description"], DEPOSIT_SYNONYMS, ["amount"], "Date, Description, Amount"), { what: "deposits in transit", id: "deposits-in-transit", prefix: true, amount: "amount", date: "date" }, (cell, fail) => ({
       date: listDate(cell("date"), order, fail),
       description: cell("description"),
       amount: listAmount(cell("amount"), fail)
@@ -1960,15 +898,15 @@ function readTypedLists(files, order) {
   ) : [];
   const adjustmentsFile = files.adjustments?.[0];
   const sided = adjustmentsFile ? take(
-    readList2(
+    readList(
       adjustmentsFile,
       listMapping(adjustmentsFile, "adjustments", ["amount", "side", "direction", "description"], ADJUSTMENT_SYNONYMS, ["amount", "side", "direction"], "Side, Add or subtract, Description, Amount"),
       { what: "adjustments", id: "adjustments", prefix: true, amount: "amount", prefilled: "side" },
       (cell, fail) => {
-        const side = SIDES2.get(cell("side").toLowerCase());
+        const side = SIDES.get(cell("side").toLowerCase());
         if (cell("side") === "") fail("no side (Bank or Book)");
         else if (!side) fail(`the side "${cell("side")}" is not Bank or Book`);
-        const direction = DIRECTIONS2.get(cell("direction").toLowerCase());
+        const direction = DIRECTIONS.get(cell("direction").toLowerCase());
         if (cell("direction") === "") fail("no Add or Subtract");
         else if (!direction) fail(`"${cell("direction")}" is not Add or Subtract`);
         const adjustment = { description: cell("description"), direction: direction ?? "add", amount: listAmount(cell("amount"), fail) };
@@ -2158,7 +1096,14 @@ var duplicateTransactions = {
   notAdvice: "Mathproven compares rows and counts them; it does not say which rows are mistakes, and nothing is removed from the file.",
   run({ files, values }) {
     const file = oneFile(files, "transactions");
-    const mapping = rowFileMapping(file, BANK_FILE, values.columns, "Transaction rows", "columns", dateOrderOf(values.dateOrder), values.flipSigns === true);
+    const { match, mapping, line } = layoutRead(
+      file,
+      "bank",
+      values.columns !== void 0 || values.flipSigns !== void 0,
+      () => rowFileMapping(file, BANK_FILE, values.columns, "Transaction rows", "columns", dateOrderOf(values.dateOrder), values.flipSigns === true),
+      BK_AGENT_LAYOUTS["duplicate-transactions"],
+      values.dateOrder
+    );
     const nearText = values.nearDays === void 0 ? "" : String(values.nearDays).trim();
     if (nearText !== "" && !/^\d{1,4}$/.test(nearText)) throw new AgentInputError(`"nearDays" must be a whole number of days from 0 to ${BK_DUP_MAX_DAYS}, or left out.`);
     const read = bkReadStatementRows(file.rows, mapping);
@@ -2168,14 +1113,15 @@ var duplicateTransactions = {
     const t = r.totals;
     const near = r.nearDays > 0;
     return {
-      summary: `${plural(t.file.rows, "row", "rows")} compared, ${formatUSD(t.file.amount)} in all. Exact repeats: ${plural(r.exactGroups.length, "group", "groups")}, ${plural(t.exact.rows, "row", "rows")}, ${formatUSD(t.exact.amount)}; their second and later rows are ${plural(t.exactLater.rows, "row", "rows")}, ${formatUSD(t.exactLater.amount)}. ` + (near ? `Near repeats within ${plural(r.nearDays, "day", "days")}: ${plural(r.nearGroups.length, "group", "groups")}, ${plural(t.near.rows, "row", "rows")}, ${formatUSD(t.near.amount)}; their second and later rows are ${plural(t.nearLater.rows, "row", "rows")}, ${formatUSD(t.nearLater.amount)}. ` : "No number of days was given, so near repeats were not looked for. ") + `No repeat found: ${plural(t.none.rows, "row", "rows")}, ${formatUSD(t.none.amount)}. Amounts keep their signs (money out is negative). Nothing was removed from the file.`,
+      summary: `${plural(t.file.rows, "row", "rows")} compared, ${formatUSD(t.file.amount)} in all. Exact repeats: ${plural(r.exactGroups.length, "group", "groups")}, ${plural(t.exact.rows, "row", "rows")}, ${formatUSD(t.exact.amount)}; their second and later rows are ${plural(t.exactLater.rows, "row", "rows")}, ${formatUSD(t.exactLater.amount)}. ` + (near ? `Near repeats within ${plural(r.nearDays, "day", "days")}: ${plural(r.nearGroups.length, "group", "groups")}, ${plural(t.near.rows, "row", "rows")}, ${formatUSD(t.near.amount)}; their second and later rows are ${plural(t.nearLater.rows, "row", "rows")}, ${formatUSD(t.nearLater.amount)}. ` : "No number of days was given, so near repeats were not looked for. ") + `No repeat found: ${plural(t.none.rows, "row", "rows")}, ${formatUSD(t.none.amount)}. Amounts keep their signs (money out is negative). Nothing was removed from the file.${line ? ` ${line}` : ""}`,
       tables: [
         { name: "Totals", rows: bkDuplicateTotalsTable(r) },
         { name: "Groups", rows: bkDuplicateGroupsTable(r) },
         { name: "Every row", rows: bkDuplicateRowsTable(r) }
       ],
-      // The builder's own checks, then the separate routine's, then the two lines that account for every row.
-      checks: [...r.checks, ...bkVerifyDuplicates(input, r), ...sheetRowChecks(read.problems, leftOut)]
+      // The builder's own checks, then the separate routine's, then the two lines that account for every row, then a
+      // recognised layout's own sign checks.
+      checks: [...r.checks, ...bkVerifyDuplicates(input, r), ...sheetRowChecks(read.problems, leftOut), ...match ? bkLayoutChecks(match, file.rows, read, "bank") : []]
     };
   },
   examples: [
@@ -2207,11 +1153,31 @@ var STATEMENT_BALANCE_INPUTS = [
 ];
 var ORDERS = { auto: "auto", "oldest first": "asWritten", "newest first": "reverse" };
 var STATEMENT_COMPARISONS = ["balance", "second-pass", "export-closing", "deposits-total", "deposits-count", "withdrawals-total", "withdrawals-count", "summary-formula"];
-function buildStatement(file, values, label, options) {
-  const mapping = rowFileMapping(file, BANK_FILE, values.columns, label, "columns", dateOrderOf(values.dateOrder), values.flipSigns === true);
+var CHECKING_LAYOUTS = ["chase-checking", "bofa-checking", "wells-fargo-checking"];
+var CARD_LAYOUTS = ["chase-card", "capital-one-card", "amex-card", "discover-card", "citi-card", "apple-card"];
+var BK_AGENT_LAYOUTS = {
+  "statement-to-excel": [...CHECKING_LAYOUTS, ...CARD_LAYOUTS],
+  "statement-to-ofx": CHECKING_LAYOUTS,
+  "duplicate-transactions": [...CHECKING_LAYOUTS, ...CARD_LAYOUTS],
+  "statement-batch-merge": CHECKING_LAYOUTS,
+  "credit-card-reconciliation": CARD_LAYOUTS
+};
+function layoutRead(file, kind, chosen, hand, allowed, dateOrder) {
+  const found = bkRecognizeLayout(file.rows);
+  const match = found && allowed.includes(found.layout.id) ? found : null;
+  if (!match) return { match, mapping: hand(), line: "" };
+  if (chosen) return { match, mapping: hand(), line: `Recognised: ${match.layout.name}, read with the columns given.` };
+  const own = bkLayoutMappingFor(match, kind);
+  return { match, mapping: dateOrder === void 0 ? own : { ...own, dateOrder: dateOrderOf(dateOrder) }, line: `Recognised: ${match.layout.name}, read with its own columns and sign rule.` };
+}
+function buildStatement(file, values, label, options, allowed) {
+  const kind = options.kind === "card" ? "card" : "bank";
+  const chosen = values.columns !== void 0 || values.flipSigns !== void 0;
+  const { match, mapping, line } = layoutRead(file, kind, chosen, () => rowFileMapping(file, BANK_FILE, values.columns, label, "columns", dateOrderOf(values.dateOrder), values.flipSigns === true), allowed, values.dateOrder);
   const read = bkReadStatementRows(file.rows, mapping, options.kind);
-  const result = bkBuildStatement({ ...options, transactions: read.transactions, problems: read.problems, ...read.balanceLines ? { balanceLines: read.balanceLines } : {} });
-  return { result, ignoredRows: read.ignoredRows, balanceLines: read.balanceLines?.length ?? 0 };
+  const built = bkBuildStatement({ ...options, transactions: read.transactions, problems: read.problems, ...read.balanceLines ? { balanceLines: read.balanceLines } : {} });
+  const result = match ? { ...built, checks: [...built.checks, ...bkLayoutChecks(match, file.rows, read, kind)] } : built;
+  return { result, ignoredRows: read.ignoredRows, balanceLines: read.balanceLines?.length ?? 0, recognised: line };
 }
 function balanceOptions(values) {
   const out = { order: ORDERS[values.order ?? "auto"] };
@@ -2255,9 +1221,9 @@ var statementToExcel = {
     if (values.periodEnd !== void 0) options.periodEnd = values.periodEnd;
     const sumIn = values.depositsTotal;
     const sumOut = values.withdrawalsTotal;
-    const count2 = (name, what) => values[name] === void 0 ? void 0 : wholeNumber(values[name], name, what, 0);
-    const inCount = count2("depositsCount", "Number of deposits");
-    const outCount = count2("withdrawalsCount", "Number of withdrawals");
+    const count = (name, what) => values[name] === void 0 ? void 0 : wholeNumber(values[name], name, what, 0);
+    const inCount = count("depositsCount", "Number of deposits");
+    const outCount = count("withdrawalsCount", "Number of withdrawals");
     if (kind === "card") {
       if (sumIn !== void 0 || sumOut !== void 0) options.cardSummary = { ...sumIn !== void 0 ? { paymentsAndCredits: sumIn } : {}, ...sumOut !== void 0 ? { charges: sumOut } : {} };
     } else if (sumIn !== void 0 || sumOut !== void 0 || inCount !== void 0 || outCount !== void 0) {
@@ -2268,11 +1234,12 @@ var statementToExcel = {
         ...outCount !== void 0 ? { withdrawalsCount: outCount } : {}
       };
     }
-    const { result, ignoredRows, balanceLines } = buildStatement(file, values, "Statement rows", options);
+    const { result, ignoredRows, balanceLines, recognised } = buildStatement(file, values, "Statement rows", options, BK_AGENT_LAYOUTS["statement-to-excel"]);
     const s = result.statement;
     const from = (src) => src === "typed" ? "typed" : "from the running balance column";
     const card = kind === "card";
     const notes = [
+      recognised,
       result.reversed ? "The file listed the newest transaction first; the rows were put in date order." : "",
       ignoredRows - balanceLines > 0 ? `${plural(ignoredRows - balanceLines, "row", "rows")} with no date and no amount (titles or notes) left out.` : "",
       balanceLines ? `${plural(balanceLines, "balance line (the file's own beginning or ending balance) was", "balance lines (the file's own beginning or ending balances) were")} checked against the transactions and not counted as transactions.` : ""
@@ -2292,6 +1259,18 @@ var statementToExcel = {
       args: { statementRows: "fixture:bookkeeping/bank-march.csv", openingBalance: "1,200.00", closingBalance: "3,953.33", depositsTotal: "3,750.00", depositsCount: "2", withdrawalsTotal: "996.67", withdrawalsCount: "4" },
       verified: true,
       contains: ["money in $3,750.00", "money out $996.67", "net $2,753.33", "closing balance $3,953.33", "| 2026-03-31 | MONTHLY SERVICE FEE | -12.00 | 3953.33 |", "12 checks run"]
+    },
+    {
+      label: "A Chase credit card export (charges written negative) is recognised by its header and read with its own sign rule",
+      args: { statementRows: "fixture:bookkeeping/chase-card-march.csv", kind: "card", openingBalance: "512.40", closingBalance: "152.05" },
+      verified: true,
+      contains: ["Recognised: Chase credit card export, read with its own columns and sign rule.", "charges $172.04", "payments and credits $532.39", "new balance $152.05"]
+    },
+    {
+      label: "A recognised export written day first is read with the date order given",
+      args: { statementRows: "Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,31/03/2026,MONTHLY SERVICE FEE,-15.00,FEE_TRANSACTION,985.00,,\nCREDIT,13/03/2026,PAYROLL EXAMPLE LLC,100.00,ACH_CREDIT,1000.00,,\n", dateOrder: "day first" },
+      verified: true,
+      contains: ["Recognised: Chase checking export, read with its own columns and sign rule.", "| 2026-03-13 | PAYROLL EXAMPLE LLC | 100.00 | 1000.00 |", "| 2026-03-31 | MONTHLY SERVICE FEE | -15.00 | 985.00 |"]
     },
     {
       label: "A closing balance that the rows do not reach is not verified",
@@ -2341,7 +1320,7 @@ var statementToOfx = {
   notAdvice: "Mathproven writes the file from the rows given and reads it back; whether a particular program accepts it is up to that program, and Mathproven is not affiliated with any bank or accounting software maker.",
   run({ files, values }) {
     const file = oneFile(files, "statementRows");
-    const { result } = buildStatement(file, values, "Statement rows", balanceOptions(values));
+    const { result, recognised } = buildStatement(file, values, "Statement rows", balanceOptions(values), BK_AGENT_LAYOUTS["statement-to-ofx"]);
     const text = (name) => {
       const v = values[name];
       return v === void 0 || v === "" ? void 0 : v;
@@ -2363,7 +1342,7 @@ var statementToOfx = {
     const ofxLines = out.ofx.split(/\r?\n/);
     if (ofxLines[ofxLines.length - 1] === "") ofxLines.pop();
     return {
-      summary: `${plural(s.transactions.length, "transaction", "transactions")} from ${file.name}: opening balance ${formatUSD(s.openingBalance)}, total ${formatUSD(result.totals.net)}, closing balance ${formatUSD(s.closingBalance)} (the ledger balance in the OFX file). ${ofxName} holds ${plural(s.transactions.length, "transaction", "transactions")} with ${plural(new Set(ids).size, "different id", "different ids")}. The CSV splits into ${plural(parts, "file", "files")} of at most ${out.csv.maxRows} rows: ${out.csv.files.map((f) => `${plural(f.count, "row", "rows")} totaling ${formatUSD(f.sum)}`).join("; ")}. The OFX file's text is the "OFX file" table, one line per row; a "saveTo" path ending ${ofxName.slice(ofxName.lastIndexOf("."))} saves the file itself.`,
+      summary: `${recognised ? `${recognised} ` : ""}${plural(s.transactions.length, "transaction", "transactions")} from ${file.name}: opening balance ${formatUSD(s.openingBalance)}, total ${formatUSD(result.totals.net)}, closing balance ${formatUSD(s.closingBalance)} (the ledger balance in the OFX file). ${ofxName} holds ${plural(s.transactions.length, "transaction", "transactions")} with ${plural(new Set(ids).size, "different id", "different ids")}. The CSV splits into ${plural(parts, "file", "files")} of at most ${out.csv.maxRows} rows: ${out.csv.files.map((f) => `${plural(f.count, "row", "rows")} totaling ${formatUSD(f.sum)}`).join("; ")}. The OFX file's text is the "OFX file" table, one line per row; a "saveTo" path ending ${ofxName.slice(ofxName.lastIndexOf("."))} saves the file itself.`,
       tables: [
         { name: "Files", rows: [["File", "Transactions", "Total"], [ofxName, s.transactions.length, toDecimal(result.totals.net)], ...out.csv.files.map((f) => [csvName(f.index), f.count, toDecimal(f.sum)])] },
         { name: "Transactions", rows: [["Date", "Description", "Amount", "Transaction id (FITID)", "CSV file"], ...s.transactions.map((t, i) => [t.date, t.description, toDecimal(t.amount), ids[i] ?? "", partOf[i] ?? ""])] },
@@ -2389,11 +1368,11 @@ var statementToOfx = {
     }
   ]
 };
-function balanceList(raw, name, count2) {
+function balanceList(raw, name, count) {
   if (raw === void 0) return [];
   const items = String(raw).split(/[;\n]/).map((s) => s.trim());
-  while (items.length > count2 && items[items.length - 1] === "") items.pop();
-  if (items.length > count2) throw new AgentInputError(`"${name}" has ${items.length} balances for ${plural(count2, "statement", "statements")}. Give one per statement, in the order of the files, separated by semicolons.`);
+  while (items.length > count && items[items.length - 1] === "") items.pop();
+  if (items.length > count) throw new AgentInputError(`"${name}" has ${items.length} balances for ${plural(count, "statement", "statements")}. Give one per statement, in the order of the files, separated by semicolons.`);
   return items.map((s, i) => {
     if (s === "" || /^[-–—]$/.test(s)) return void 0;
     try {
@@ -2440,11 +1419,14 @@ var statementMerge = {
       used.set(f.name, n);
       return n === 1 ? f.name : `${f.name} (${n})`;
     });
+    const recognised = [];
     const built = list.map((file, i) => {
       const opening = openings[i];
       const closing = closings[i];
       try {
-        return buildStatement(file, values, `Statement file ${names[i]}`, { ...opening !== void 0 ? { openingBalance: opening } : {}, ...closing !== void 0 ? { closingBalance: closing } : {} }).result;
+        const b = buildStatement(file, values, `Statement file ${names[i]}`, { ...opening !== void 0 ? { openingBalance: opening } : {}, ...closing !== void 0 ? { closingBalance: closing } : {} }, BK_AGENT_LAYOUTS["statement-batch-merge"]);
+        if (b.recognised) recognised.push(`${names[i]}: ${b.recognised}`);
+        return b.result;
       } catch (err) {
         throw new AgentInputError(`${names[i]}: ${err instanceof Error ? err.message : "this file could not be read."}`);
       }
@@ -2453,7 +1435,7 @@ var statementMerge = {
     const own = built.flatMap((b, i) => b.checks.filter((c) => !c.passed && c.severity === "error").map((c) => ({ ...c, id: `part-${i + 1}-${c.id}`, label: `${names[i]}: ${c.label}` })));
     const total = sum(r.merged.transactions.map((t) => t.amount));
     return {
-      summary: `${plural(r.parts.length, "statement", "statements")} from ${r.merged.periodStart ?? ""} to ${r.merged.periodEnd ?? ""}, in this order: ${r.parts.map((p) => `${p.name} (${formatUSD(p.openingBalance)} to ${formatUSD(p.closingBalance)}, ${plural(p.count, "transaction", "transactions")})`).join("; ")}. The merged ledger opens at ${formatUSD(r.merged.openingBalance)}, has ${plural(r.merged.transactions.length, "transaction", "transactions")} totaling ${formatUSD(total)}, and closes at ${formatUSD(r.merged.closingBalance)}. ${r.duplicates.length === 0 ? "No transaction appears in more than one statement." : `${plural(r.duplicates.length, "transaction appears", "transactions appear")} in more than one statement; they are listed and kept.`}`,
+      summary: `${plural(r.parts.length, "statement", "statements")} from ${r.merged.periodStart ?? ""} to ${r.merged.periodEnd ?? ""}, in this order: ${r.parts.map((p) => `${p.name} (${formatUSD(p.openingBalance)} to ${formatUSD(p.closingBalance)}, ${plural(p.count, "transaction", "transactions")})`).join("; ")}. The merged ledger opens at ${formatUSD(r.merged.openingBalance)}, has ${plural(r.merged.transactions.length, "transaction", "transactions")} totaling ${formatUSD(total)}, and closes at ${formatUSD(r.merged.closingBalance)}. ${r.duplicates.length === 0 ? "No transaction appears in more than one statement." : `${plural(r.duplicates.length, "transaction appears", "transactions appear")} in more than one statement; they are listed and kept.`}${recognised.length ? ` ${recognised.join(" ")}` : ""}`,
       tables: [
         { name: "Statements", rows: [["Statement", "From", "To", "Opening balance", "Transactions", "Total", "Closing balance"], ...r.parts.map((p) => [p.name, p.start, p.end, toDecimal(p.openingBalance), p.count, toDecimal(p.sum), toDecimal(p.closingBalance)])] },
         { name: "Duplicates", rows: [["Date", "Description", "Amount", "Appears in"], ...r.duplicates.map((d) => [d.date, d.description, toDecimal(d.amount), d.occurrences.map((o) => `${o.part} (transaction ${o.position})`).join("; ")])] },
@@ -2532,7 +1514,7 @@ function readReceipts(file, override, dateOrder) {
   if (!file) return { items: [], problems: [], leftOut: [], checks: [] };
   const mapping = mapColumns(file, RECEIPT_COLUMNS, override, "Receipts");
   assertDistinct(file, RECEIPT_COLUMNS, mapping, "Receipts", "columns");
-  return readList2(file, mapping, { what: "receipts", id: "receipts", prefix: false, amount: "amount", date: "date" }, (cell, fail) => {
+  return readList(file, mapping, { what: "receipts", id: "receipts", prefix: false, amount: "amount", date: "date" }, (cell, fail) => {
     const amount = listAmount(cell("amount"), fail);
     if (amount < 0) fail(`the amount "${cell("amount")}" is negative; receipts are positive amounts`);
     if (cell("account") === "") fail("no expense account");
@@ -2737,9 +1719,16 @@ function readCardFile(file, which, values) {
   const dateOrder = dateOrderOf(values[`${which}DateOrder`] ?? values.dateOrder);
   const flip = values[`${which}FlipSigns`] === true;
   const override = values[`${which}Columns`];
-  const mapping = rowFileMapping(file, which === "ledger" ? CARD_LEDGER_FILE : CARD_STATEMENT_FILE, override, which === "ledger" ? "Ledger rows" : "Statement rows", `${which}Columns`, dateOrder, flip);
+  const hand = () => rowFileMapping(file, which === "ledger" ? CARD_LEDGER_FILE : CARD_STATEMENT_FILE, override, which === "ledger" ? "Ledger rows" : "Statement rows", `${which}Columns`, dateOrder, flip);
+  const { match, mapping, line } = which === "statement" ? layoutRead(file, "card", override !== void 0 || values.statementFlipSigns !== void 0, hand, BK_AGENT_LAYOUTS["credit-card-reconciliation"], values.statementDateOrder ?? values.dateOrder) : { match: null, mapping: hand(), line: "" };
   const read = bkReadStatementRows(file.rows, mapping, "card");
-  return { rows: read.transactions.map((t) => ({ rowNumber: t.rowNumber, date: t.date, description: t.description, amount: t.amount })), problems: read.problems, leftOut: bkLeftOutRows(file.rows, mapping.headerRow, read) };
+  return {
+    rows: read.transactions.map((t) => ({ rowNumber: t.rowNumber, date: t.date, description: t.description, amount: t.amount })),
+    problems: read.problems,
+    leftOut: bkLeftOutRows(file.rows, mapping.headerRow, read),
+    layoutChecks: match ? bkLayoutChecks(match, file.rows, read, "card") : [],
+    recognised: line ? `Statement rows: ${line}` : ""
+  };
 }
 var CARRIED_SYNONYMS = {
   side: ["side", "where", "ledger or statement"],
@@ -2751,7 +1740,7 @@ var CARRIED_SIDES = /* @__PURE__ */ new Map([["ledger", "ledger"], ["book", "led
 function readCarried(file, order) {
   if (!file) return { items: [], problems: [], leftOut: [], checks: [] };
   const mapping = listMapping(file, "carried items", ["side", "date", "description", "amount"], CARRIED_SYNONYMS, ["side", "date", "amount"], "Side, Date, Description, Amount");
-  return readList2(file, mapping, { what: "carried items", id: "carried", prefix: true, amount: "amount", date: "date" }, (cell, fail) => {
+  return readList(file, mapping, { what: "carried items", id: "carried", prefix: true, amount: "amount", date: "date" }, (cell, fail) => {
     const side = CARRIED_SIDES.get(cell("side").toLowerCase());
     if (cell("side") === "") fail("no side (Ledger or Statement)");
     else if (!side) fail(`the side "${cell("side")}" is not Ledger or Statement`);
@@ -2822,12 +1811,12 @@ var cardReconciliation = {
     };
     const r = bkCardRec(input);
     const t = bkCardRecTables(input, r);
-    const verified = r.checks.every((c) => c.passed || c.severity !== "error") && [stmt, ledger].every((f) => f.problems.length === 0) && carried.problems.length === 0;
+    const verified = [...r.checks, ...stmt.layoutChecks].every((c) => c.passed || c.severity !== "error") && [stmt, ledger].every((f) => f.problems.length === 0) && carried.problems.length === 0;
     const state = !verified ? `not verified (an error-level check failed): adjusted statement ${formatUSD(r.adjustedStatement)}, adjusted ledger ${formatUSD(r.adjustedLedger)}` : r.difference === 0 ? `both are ${formatUSD(r.adjustedStatement)}: the card reconciles` : `adjusted statement ${formatUSD(r.adjustedStatement)}, adjusted ledger ${formatUSD(r.adjustedLedger)}: they differ by ${formatUSD(r.difference)}`;
     const first = r.nearMisses[0];
     const near = first ? ` ${plural(r.nearMisses.length, "unpaired row has", "unpaired rows have")} a partner of the same amount further apart than ${windowDays} days (first: statement ${bkCardRecItemLabel(input, "statement", first.statement)} and ledger ${bkCardRecItemLabel(input, "ledger", first.ledger)}).` : "";
     return {
-      summary: `Adjusted statement balance and adjusted ledger balance: ${state}. ${plural(r.pairs.length, "pair", "pairs")} matched within ${plural(windowDays, "day", "days")}; ${plural(r.statementOnly.length, "statement item", "statement items")} not in the ledger (${formatUSD(r.statementOnlyTotal)}) and ${plural(r.ledgerOnly.length, "ledger item", "ledger items")} not on the statement (${formatUSD(r.ledgerOnlyTotal)}).${near} Read: ${plural(stmt.rows.length, "statement row", "statement rows")}, ${plural(ledger.rows.length, "ledger row", "ledger rows")}, ${plural(carried.items.length, "carried item", "carried items")}.`,
+      summary: `Adjusted statement balance and adjusted ledger balance: ${state}. ${plural(r.pairs.length, "pair", "pairs")} matched within ${plural(windowDays, "day", "days")}; ${plural(r.statementOnly.length, "statement item", "statement items")} not in the ledger (${formatUSD(r.statementOnlyTotal)}) and ${plural(r.ledgerOnly.length, "ledger item", "ledger items")} not on the statement (${formatUSD(r.ledgerOnlyTotal)}).${near} Read: ${plural(stmt.rows.length, "statement row", "statement rows")}, ${plural(ledger.rows.length, "ledger row", "ledger rows")}, ${plural(carried.items.length, "carried item", "carried items")}.${stmt.recognised ? ` ${stmt.recognised}` : ""}`,
       tables: [
         { name: "Reconciliation", rows: t.reconciliation },
         { name: "On the statement, not in the ledger", rows: t.statementOnly },
@@ -2836,6 +1825,7 @@ var cardReconciliation = {
       ],
       checks: [
         ...r.checks,
+        ...stmt.layoutChecks,
         ...cardFileChecks("statement", stmt.problems, stmt.leftOut),
         ...cardFileChecks("ledger", ledger.problems, ledger.leftOut),
         ...files.carried?.[0] ? [...sheetRowChecks(carried.problems, carried.leftOut), ...carried.checks] : []
@@ -2857,6 +1847,47 @@ var cardReconciliation = {
       },
       verified: true,
       contains: ["both are $586.74: the card reconciles", "6 pairs matched within 5 days", "1 statement item not in the ledger ($95.00)", "2 ledger items not on the statement (-$150.00)", "| Annual card fee | 95.00 |", "| Payment to card | -500.00 |", "| Adjusted ledger balance | 586.74 |"]
+    },
+    {
+      label: "A Chase credit card export (charges written negative) is recognised, read with its own sign rule, and reconciles",
+      args: {
+        statementOpening: "500.00",
+        statementClosing: "86.40",
+        ledgerOpening: "500.00",
+        ledgerClosing: "86.40",
+        statementRows: "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n10/09/2026,10/10/2026,Payment Thank You-Mobile,,Payment,500.00,\n10/04/2026,10/05/2026,EXAMPLE OFFICE SUPPLY,Shopping,Sale,-86.40,\n",
+        ledgerRows: "Date,Description,Debit,Credit\n10/04/2026,Office supplies,,86.40\n10/09/2026,Payment to card,500.00,\n"
+      },
+      verified: true,
+      contains: ["Statement rows: Recognised: Chase credit card export, read with its own columns and sign rule.", "both are $86.40: the card reconciles", "2 pairs matched within 5 days"]
+    },
+    {
+      label: "A recognised card export written day first is read with the statement date order given",
+      args: {
+        statementOpening: "500.00",
+        statementClosing: "86.40",
+        ledgerOpening: "500.00",
+        ledgerClosing: "86.40",
+        statementDateOrder: "day first",
+        statementRows: "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n19/10/2026,20/10/2026,Payment Thank You-Mobile,,Payment,500.00,\n14/10/2026,15/10/2026,EXAMPLE OFFICE SUPPLY,Shopping,Sale,-86.40,\n",
+        ledgerRows: "Date,Description,Debit,Credit\n10/14/2026,Office supplies,,86.40\n10/19/2026,Payment to card,500.00,\n"
+      },
+      verified: true,
+      contains: ["Statement rows: Recognised: Chase credit card export", "both are $86.40: the card reconciles", "2 pairs matched within 5 days"]
+    },
+    {
+      label: "The same Chase card export with its signs turned round by the caller fails the layout’s own Type check",
+      args: {
+        statementOpening: "500.00",
+        statementClosing: "86.40",
+        ledgerOpening: "500.00",
+        ledgerClosing: "86.40",
+        statementFlipSigns: false,
+        statementRows: "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n10/09/2026,10/10/2026,Payment Thank You-Mobile,,Payment,500.00,\n10/04/2026,10/05/2026,EXAMPLE OFFICE SUPPLY,Shopping,Sale,-86.40,\n",
+        ledgerRows: "Date,Description,Debit,Credit\n10/04/2026,Office supplies,,86.40\n10/09/2026,Payment to card,500.00,\n"
+      },
+      verified: false,
+      failedCheck: "layout-type-sign"
     },
     {
       label: "A ledger row whose amount cannot be read is not verified",
@@ -2942,6 +1973,247 @@ var escheatList = {
     }
   ]
 };
+var EXPORT_ORDER_INPUT = {
+  name: "order",
+  kind: "choice",
+  label: "Row order in the file",
+  description: 'Optional. "auto" (the default) works it out from the running balance when the file has one, else from the dates; "oldest first" keeps the rows as written; "newest first" reverses them.',
+  required: false,
+  choices: ["auto", "oldest first", "newest first"]
+};
+function bankExportInputs(spec, fileDescription, balances) {
+  return [
+    { name: "exportRows", kind: "file", label: `The ${spec.page.bank} export`, description: fileDescription, required: true },
+    { name: "openingBalance", kind: "amount", label: "Opening balance", description: balances.opening, required: balances.required },
+    { name: "closingBalance", kind: "amount", label: "Closing balance", description: balances.closing, required: balances.required },
+    EXPORT_ORDER_INPUT,
+    ...spec.kind ? [{ name: "kind", kind: "choice", label: "Account", description: spec.kind, required: false, choices: ["bank", "card"] }] : [],
+    { name: "accountId", kind: "text", label: "Account id", description: "Optional. 1 to 22 letters, digits or hyphens, written in the OFX file; the last four digits are enough. Default 0000.", required: false },
+    ...spec.bankForm ? [
+      { name: "bankId", kind: "text", label: "Bank routing number", description: "Optional. 1 to 9 letters or digits, written in the OFX file of a bank account. Default 000000000.", required: false },
+      { name: "accountType", kind: "choice", label: "Account type", description: "Optional. Written in the OFX file of a bank account. Default checking.", required: false, choices: ["checking", "savings"] }
+    ] : [],
+    { name: "fileEnding", kind: "choice", label: "File name ending", description: 'Optional. ofx (the default), qfx or qbo: the ending of the OFX file’s name; the text is the same. A "saveTo" path ending the same way saves the OFX file itself.', required: false, choices: ["ofx", "qfx", "qbo"] },
+    { ...rowColumnsInput(`The ${spec.page.bank} export`, BANK_FILE), description: `Optional, for a file not in a ${spec.page.bank} layout: ${rowColumnsInput(`The ${spec.page.bank} export`, BANK_FILE).description} A ${spec.page.bank} export is read with its own columns unless these are given.` },
+    DATE_ORDER_INPUT,
+    FLIP_SIGNS_INPUT
+  ];
+}
+function runBankExport(spec, { files, values }) {
+  const file = oneFile(files, "exportRows");
+  const chosenKind = spec.kind && values.kind !== void 0 ? values.kind === "card" ? "card" : "bank" : void 0;
+  const status = bkExportLayoutStatus(file.rows, spec.page, chosenKind, values.flipSigns === void 0 ? void 0 : values.flipSigns === true);
+  const options = { order: ORDERS[values.order ?? "auto"] };
+  if (values.columns !== void 0 || values.flipSigns !== void 0 || !status.own && values.dateOrder !== void 0) {
+    options.mapping = rowFileMapping(file, BANK_FILE, values.columns, `The ${spec.page.bank} export`, "columns", dateOrderOf(values.dateOrder), values.flipSigns === true);
+  } else if (values.dateOrder !== void 0) {
+    options.dateOrder = dateOrderOf(values.dateOrder);
+  }
+  if (chosenKind) options.kind = chosenKind;
+  if (values.openingBalance !== void 0) options.openingBalance = values.openingBalance;
+  if (values.closingBalance !== void 0) options.closingBalance = values.closingBalance;
+  const ofx = {};
+  const text = (name) => {
+    const v = values[name];
+    return v === void 0 || v === "" ? void 0 : v;
+  };
+  if (text("accountId")) ofx.accountId = text("accountId");
+  if (spec.bankForm && text("bankId")) ofx.bankId = text("bankId");
+  if (spec.bankForm && values.accountType !== void 0) ofx.accountType = ACCOUNT_TYPES[values.accountType] ?? "CHECKING";
+  options.ofx = ofx;
+  const r = spec.run(file.rows, options);
+  const s = r.base.result.statement;
+  const t = r.base.result.totals;
+  const card = r.base.kind === "card";
+  const base = `${spec.prefix}-${fileBase(file.name, "export")}`;
+  const ofxName = `${base}.${values.fileEnding ?? "ofx"}`;
+  const ofxLines = r.files.ofx.split(/\r?\n/);
+  if (ofxLines[ofxLines.length - 1] === "") ofxLines.pop();
+  return {
+    summary: `${status.line} ${plural(t.count, "transaction", "transactions")} from ${file.name}. ${card ? "Previous" : "Opening"} balance ${formatUSD(s.openingBalance)}; ${card ? "charges" : "money in"} ${formatUSD(t.moneyIn)}; ${card ? "payments and credits" : "money out"} ${formatUSD(t.moneyOut)}; ${card ? "new" : "closing"} balance ${formatUSD(s.closingBalance)}. ${r.notes.join(" ")}${r.notes.length ? " " : ""}${ofxName} holds ${plural(r.files.statement.transactions.length, "transaction", "transactions")} with a ledger balance of ${formatUSD(r.files.statement.closingBalance)}${card ? " (what is owed, as a negative number)" : ""}; ${base}.csv holds Date, Description, Amount; ${base}.xlsx holds ${r.sheets.map((x) => x.name).join(", ")}. The OFX file's text is the "OFX file" table, one line per row; a "saveTo" path ending ${ofxName.slice(ofxName.lastIndexOf("."))} saves the file itself.`,
+    tables: [...r.sheets.map((x) => ({ name: x.name, rows: x.rows })), { name: "OFX file", rows: [[ofxName], ...ofxLines.map((line) => [line])] }],
+    checks: r.checks,
+    file: { suggestedName: ofxName, bytes: new TextEncoder().encode(r.files.ofx) }
+  };
+}
+var CHASE_SPEC = {
+  page: BK_CHASE_PAGE,
+  prefix: "chase",
+  run: (rows, o) => bkChaseExport(rows, o),
+  kind: 'Optional, for a file not in a Chase layout only: "bank" (the default; positive amounts are money in) or "card" (positive amounts are charges). A Chase export sets it itself.',
+  bankForm: true
+};
+var WELLS_SPEC = {
+  page: BK_WELLS_FARGO_PAGE,
+  prefix: "wells-fargo",
+  run: (rows, o) => bkWellsFargoExport(rows, o),
+  kind: 'Optional. The file does not say which account it is from: "bank" (the default, checking or savings; money in positive, as written) or "card", which reads a file in this same five-column layout as a card account (the signs are turned round, so money out is a charge, more owed, and the OFX file is a credit card statement). The files this tool was tested on are checking downloads.',
+  bankForm: true
+};
+var BOFA_SPEC = { page: BK_BOFA_PAGE, prefix: "bank-of-america", run: (rows, o) => bkBofaExport(rows, o), kind: null, bankForm: true };
+var AMEX_SPEC = { page: BK_AMEX_PAGE, prefix: "amex", run: (rows, o) => bkAmexExport(rows, o), kind: null, bankForm: false };
+var EXPORT_COMPARISONS = ["balance", "second-pass", "export-closing"];
+var EXPORT_ENDINGS = [".ofx", ".qfx", ".qbo"];
+var chaseExport = {
+  name: "checking_and_card_export_signs_to_ofx",
+  page: "bookkeeping/chase-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Checking or credit card export, each sign checked against its own words, to Excel and OFX",
+  description: "Reads a Chase checking or Chase credit card export (.csv or .xlsx, or the CSV text), recognised from its exact header row, and writes an Excel workbook, an OFX file and an import CSV. Checking: every Details word (DEBIT, CHECK, CREDIT, DSLIP) is checked against the sign of its amount, the running balance is stepped through in the file’s own order (usually newest first), and each Check or Slip # becomes the OFX check number. Credit card: Chase writes charges as negative numbers, so the signs are flipped, and each row’s Type (Sale, Return, Payment, Fee) decides its direction and is checked against its sign; categories are totalled and the OFX file is a credit card statement. The OFX file is read back and compared, the workbook read back cell for cell. Use it when someone wants a Chase CSV download turned into Excel, OFX, QFX or QBO, or checked. Not for PDF statements. Mathproven is not affiliated with Chase.",
+  question: "Can you turn my Chase checking CSV into an OFX file and check it against its running balance?",
+  inputs: bankExportInputs(CHASE_SPEC, "The CSV (or .xlsx) a Chase checking or credit card account gives for download, a path or the CSV text: its header row is Details, Posting Date, Description, Amount, Type, Balance, Check or Slip # (checking) or Transaction Date, Post Date, Description, Category, Type, Amount, Memo (card). Rows already in a file, not a PDF.", {
+    opening: "The opening balance (card: the previous balance owed). Optional for a checking export, which has a running balance; needed for a credit card export.",
+    closing: "The closing balance (card: the new balance owed). Optional for a checking export; needed for a credit card export.",
+    required: false
+  }),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks them against the export’s own words and balances, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Chase.",
+  run: (args) => runBankExport(CHASE_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March Chase checking export, newest first, with check 1187",
+      args: { exportRows: "fixture:bookkeeping/chase-checking-march.csv" },
+      verified: true,
+      contains: ["Recognised: Chase checking export.", "Opening balance $1,842.16", "money in $2,775.00", "money out $893.83", "closing balance $3,723.33", "| 5 | 2026-03-06 | CHECK | CHECK_PAID | 1187 | CHECK 1187 | -650.00 | 3505.71 | 3505.71 |", "written into the OFX file as that transaction", "ledger balance of $3,723.33", "26 checks run"]
+    },
+    {
+      label: "A Chase credit card export: the flip from its header, totals by category, the OFX file as a card statement",
+      args: { exportRows: "fixture:bookkeeping/chase-card-march.csv", openingBalance: "512.40", closingBalance: "152.05" },
+      verified: true,
+      contains: ["Recognised: Chase credit card export.", "charges $172.04", "payments and credits $532.39", "| Food & Drink | 2 | 58.85 | 0.00 | 58.85 |", "ledger balance of -$152.05 (what is owed, as a negative number)"]
+    },
+    {
+      label: "A Details word that disagrees with its sign is not verified",
+      args: { exportRows: 'Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nCREDIT,03/06/2026,"CHECK 1187",-650.00,CHECK_PAID,3505.71,1187,\nCREDIT,03/02/2026,"PAYROLL EXAMPLE LLC DIRECT DEP",2400.00,ACH_CREDIT,4155.71,,\n' },
+      verified: false,
+      failedCheck: "layout-details-sign"
+    },
+    {
+      label: "A Chase export written day first is read with the date order given",
+      args: { exportRows: "Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #\nDEBIT,31/03/2026,MONTHLY SERVICE FEE,-15.00,FEE_TRANSACTION,985.00,,\nCREDIT,13/03/2026,PAYROLL EXAMPLE LLC,100.00,ACH_CREDIT,1000.00,,\n", dateOrder: "day first" },
+      verified: true,
+      contains: ["Recognised: Chase checking export.", "| 3 | 2026-03-13 |", "| 2 | 2026-03-31 |"]
+    },
+    {
+      label: "A file in another export layout than this tool reads is not verified",
+      args: { exportRows: "Date,Description,Card Member,Account #,Amount\n03/02/2026,LAKESIDE DINER,J SAMPLE,-11001,84.60\n", kind: "card", openingBalance: "0", closingBalance: "84.60" },
+      verified: false,
+      failedCheck: "page-layout"
+    }
+  ]
+};
+var wellsFargoExport = {
+  name: "headerless_checking_export_to_ofx",
+  page: "bookkeeping/wells-fargo-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Checking export with no header row: columns named, check numbers kept, to Excel and OFX",
+  description: "Reads a Wells Fargo checking export (.csv or .xlsx, or the CSV text), which has no header row: each line is a date, a signed amount, an asterisk, a check number or nothing, and a description. The file is recognised from the shape of its lines, every line is checked for that shape, the first line is read as row 1, and the workbook names the columns the file lacks and leaves out the asterisk column. Each check number goes into the OFX file. With the opening and closing balances given, the lines must add up from one to the other. The OFX file is read back and compared, the workbook read back cell for cell, and the CSV re-added. Use it when someone has a Wells Fargo CSV download with no headers and wants it as Excel, OFX, QFX or QBO, or checked. Not for PDF statements. Mathproven is not affiliated with Wells Fargo.",
+  question: "My Wells Fargo CSV download has no header row. Can you turn it into Excel and an OFX file with the check numbers?",
+  inputs: bankExportInputs(WELLS_SPEC, "The CSV (or .xlsx) a Wells Fargo checking account gives for download, a path or the CSV text: no header row, five cells a line (date, amount, *, check number or blank, description). Rows already in a file, not a PDF.", {
+    opening: "The balance before the first transaction, from the statement or the account. The export has no running balance.",
+    closing: "The balance after the last transaction.",
+    required: true
+  }),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the lines given, checks their shape and that they add up to the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Wells Fargo.",
+  run: (args) => runBankExport(WELLS_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March Wells Fargo export, six lines with no header row, opening $2,315.62, closing $2,717.94",
+      args: { exportRows: "fixture:bookkeeping/wells-fargo-march.csv", openingBalance: "2315.62", closingBalance: "2717.94" },
+      verified: true,
+      contains: ["Recognised: Wells Fargo", "money in $2,095.50", "money out $1,693.18", "closing balance $2,717.94", "| 5 | 2026-03-05 | -420.00 | 1051 | CHECK # 1051 | 3745.62 |", "2 rows have a check number the OFX file can carry; each is written into the OFX file", "| C | (not kept) |", "24 checks run"]
+    },
+    {
+      label: "A line without the asterisk cell is not verified",
+      args: {
+        exportRows: '"03/02/2026","1850.00","*","","PAYROLL EXAMPLE LLC"\n"03/05/2026","-420.00","*","1051","CHECK # 1051"\n"03/09/2026","-63.18","*","","PURCHASE HARDWARE"\n"03/10/2026","-5.00","*","","FEE"\n"03/11/2026","-5.00","*","","FEE TWO"\n"03/12/2026","-1200.00","","1052","CHECK # 1052"\n',
+        openingBalance: "0",
+        closingBalance: "156.82"
+      },
+      verified: false,
+      failedCheck: "wf-row-shape"
+    }
+  ]
+};
+var bofaExport = {
+  name: "checking_export_summary_lines_to_ofx",
+  page: "bookkeeping/bank-of-america-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Checking export with a summary block: summary and running balance checked, to Excel and OFX",
+  description: "Reads a Bank of America checking export (.csv or .xlsx, or the CSV text): the summary block at the top (Beginning balance, Total credits, Total debits, Ending balance), then Date, Description, Amount and Running Bal., with dated beginning and ending balance rows among the transactions. Checks the summary’s credits and debits against the rows and that the summary rolls, its beginning and ending balances against the rows’ opening and closing balances, the dated balance rows against the transactions, and every Running Bal. against the one next to it; a file whose own Ending balance disagrees with its rows fails, naming the line. Then writes an Excel workbook, an OFX file (read back and compared) and an import CSV. Use it when someone wants a Bank of America CSV download checked or turned into Excel, OFX, QFX or QBO. Not for PDF statements. Mathproven is not affiliated with Bank of America.",
+  question: "Can you check my Bank of America CSV against its own summary lines and make an OFX file from it?",
+  inputs: bankExportInputs(BOFA_SPEC, "The CSV (or .xlsx) a Bank of America checking account gives for download, a path or the CSV text, summary block included or not: its transactions header is Date, Description, Amount, Running Bal. Rows already in a file, not a PDF.", {
+    opening: "Optional. The opening balance from a statement, to compare; without it, from the Running Bal. column.",
+    closing: "Optional. The closing balance from a statement, to compare; without it, from the Running Bal. column.",
+    required: false
+  }),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks them against the file’s own summary and balances, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Bank of America.",
+  run: (args) => runBankExport(BOFA_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March Bank of America export with its summary block and dated balance rows",
+      args: { exportRows: "fixture:bookkeeping/bofa-march.csv" },
+      verified: true,
+      contains: ["Recognised: Bank of America checking export.", "Opening balance $3,210.45", "money in $2,650.00", "money out $1,187.62", "closing balance $4,672.83", "| Total credits | 2650.00 | 2650.00 | Yes |", "27 checks run"]
+    },
+    {
+      label: "A summary whose Total credits disagrees with the rows is not verified",
+      args: { exportRows: 'Description,,Summary Amt.\nBeginning balance as of 03/01/2026,,"100.00"\nTotal credits,,"60.00"\nTotal debits,,"-20.00"\nEnding balance as of 03/31/2026,,"130.00"\n\nDate,Description,Amount,Running Bal.\n03/02/2026,DEPOSIT,50.00,"150.00"\n03/03/2026,FEE,-20.00,"130.00"\n' },
+      verified: false,
+      failedCheck: "layout-summary-credits"
+    }
+  ]
+};
+var amexExport = {
+  name: "card_export_member_totals_to_ofx",
+  page: "bookkeeping/amex-csv-export",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Card export with charges written positive: signs proved, totals per card member, to Excel and OFX",
+  description: "Reads an American Express card export (.csv or .xlsx, or CSV text): the 5, 11 and 13 column layouts by their headers, and a file headed only Date, Description, Amount as the 3-column one. Charges are written positive; a payment-worded row read as more owed is flagged, and a 3-column file verifies only when a row in the issuer’s words (thank you, payment received) reads as less owed. The OFX file and import CSV carry each charge as money out, checked against the file’s own cells. With a Card Member column, each member is totalled and the totals must add up to the statement; categories too. Extended Details and the other columns are kept in the workbook, line breaks included; each row’s Reference becomes its OFX id when on no other row. The rows must add up to the balances given. Use it when someone wants an Amex CSV turned into Excel, OFX, QFX or QBO, or totals per card member. Not for PDF statements. Mathproven is not affiliated with American Express.",
+  question: "Can you convert my American Express CSV to an OFX file with the charges the right way round, and total it for each card member?",
+  inputs: bankExportInputs(AMEX_SPEC, "The CSV (or .xlsx) an American Express card account gives for download, a path or the CSV text: its header starts Date, Description (Card Member and Account # in the 5 and 13 column layouts), with Amount, and Extended Details, Reference and Category in the longer layouts. Rows already in a file, not a PDF.", {
+    opening: "The previous balance owed, from the statement for the same dates. A card export has no running balance.",
+    closing: "The new balance owed.",
+    required: true
+  }),
+  limits: "site",
+  comparisonChecks: EXPORT_COMPARISONS,
+  fileExtensions: EXPORT_ENDINGS,
+  notAdvice: "Mathproven reads the rows given, checks their signs against the export’s own words and the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with American Express.",
+  run: (args) => runBankExport(AMEX_SPEC, args),
+  examples: [
+    {
+      label: "The page's worked example: a March business card export with two Card Members, previous balance $1,204.55, new balance $698.31",
+      args: { exportRows: "fixture:bookkeeping/amex-march.csv", openingBalance: "1,204.55", closingBalance: "698.31" },
+      verified: true,
+      contains: ["Recognised: American Express card export.", "charges $743.31", "payments and credits $1,249.55", "| J SAMPLE | 3 | 141.73 | 1204.55 | -1062.82 |", "| K EXAMPLE | 3 | 601.58 | 45.00 | 556.58 |", "6 of 6 transaction ids in the OFX file are the row's own Reference", "| 84.60 | -84.60 |", "| 698.31 | 320260820000000006 |", "ledger balance of -$698.31", "27 checks run"]
+    },
+    {
+      label: "A 3-column file whose payment row reads as a charge is not verified",
+      args: { exportRows: "Date,Description,Amount\n03/02/2026,LAKESIDE DINER,38.20\n03/03/2026,AUTOPAY PAYMENT - THANK YOU,500.00\n", openingBalance: "0", closingBalance: "538.20" },
+      verified: false,
+      failedCheck: "amex-payment-sign"
+    },
+    {
+      label: "A file headed only Date, Description, Amount with no payment row is not verified: nothing shows which way its signs run",
+      args: { exportRows: "Date,Description,Amount\n03/02/2026,PAYROLL EXAMPLE LLC DIRECT DEP,2400.00\n03/04/2026,MAPLE STREET HARDWARE,-86.45\n", openingBalance: "0", closingBalance: "2313.55" },
+      verified: false,
+      failedCheck: "amex-sign-evidence"
+    }
+  ]
+};
 var BOOKKEEPING = [
   bankReconciliation,
   bankReconciliationTemplate,
@@ -2952,11 +2224,16 @@ var BOOKKEEPING = [
   statementToOfx,
   statementMerge,
   pettyCash,
-  escheatList
+  escheatList,
+  chaseExport,
+  wellsFargoExport,
+  bofaExport,
+  amexExport
 ];
 var BOOKKEEPING_NOT_FOR_AGENTS = [];
 
 export {
+  BK_AGENT_LAYOUTS,
   BOOKKEEPING,
   BOOKKEEPING_NOT_FOR_AGENTS
 };

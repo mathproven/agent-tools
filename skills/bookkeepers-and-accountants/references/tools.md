@@ -227,6 +227,102 @@ Inputs:
 
 Mathproven adds a state table row's years to each issue date and adds up the amounts; it does no due diligence and makes no statement about what to report, remit or send. Rules change; this is general information, not legal advice.
 
+## Checking or credit card export, each sign checked against its own words, to Excel and OFX (`checking_and_card_export_signs_to_ofx`)
+
+Reads a Chase checking or Chase credit card export (.csv or .xlsx, or the CSV text), recognised from its exact header row, and writes an Excel workbook, an OFX file and an import CSV. Checking: every Details word (DEBIT, CHECK, CREDIT, DSLIP) is checked against the sign of its amount, the running balance is stepped through in the file’s own order (usually newest first), and each Check or Slip # becomes the OFX check number. Credit card: Chase writes charges as negative numbers, so the signs are flipped, and each row’s Type (Sale, Return, Payment, Fee) decides its direction and is checked against its sign; categories are totalled and the OFX file is a credit card statement. The OFX file is read back and compared, the workbook read back cell for cell. Use it when someone wants a Chase CSV download turned into Excel, OFX, QFX or QBO, or checked. Not for PDF statements. Mathproven is not affiliated with Chase.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_and_card_export_signs_to_ofx --exportRows '<path to a .csv or .xlsx file>'
+```
+
+Inputs:
+- `--exportRows` (needed): The Chase export. The CSV (or .xlsx) a Chase checking or credit card account gives for download, a path or the CSV text: its header row is Details, Posting Date, Description, Amount, Type, Balance, Check or Slip # (checking) or Transaction Date, Post Date, Description, Category, Type, Amount, Memo (card). Rows already in a file, not a PDF.
+- `--openingBalance` (optional): Opening balance. The opening balance (card: the previous balance owed). Optional for a checking export, which has a running balance; needed for a credit card export.
+- `--closingBalance` (optional): Closing balance. The closing balance (card: the new balance owed). Optional for a checking export; needed for a credit card export.
+- `--order` (optional): Row order in the file. Optional. "auto" (the default) works it out from the running balance when the file has one, else from the dates; "oldest first" keeps the rows as written; "newest first" reverses them.
+- `--kind` (optional): Account. Optional, for a file not in a Chase layout only: "bank" (the default; positive amounts are money in) or "card" (positive amounts are charges). A Chase export sets it itself.
+- `--accountId` (optional): Account id. Optional. 1 to 22 letters, digits or hyphens, written in the OFX file; the last four digits are enough. Default 0000.
+- `--bankId` (optional): Bank routing number. Optional. 1 to 9 letters or digits, written in the OFX file of a bank account. Default 000000000.
+- `--accountType` (optional): Account type. Optional. Written in the OFX file of a bank account. Default checking.
+- `--fileEnding` (optional): File name ending. Optional. ofx (the default), qfx or qbo: the ending of the OFX file’s name; the text is the same. A "saveTo" path ending the same way saves the OFX file itself.
+- `--columns` (optional): Columns of the the chase export. Optional, for a file not in a Chase layout: Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date = Date received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date. Used when present: Description, Amount (one signed column), Money out (debit or withdrawal column), Money in (credit or deposit column), Running balance. Use one signed Amount column or the Money out and Money in pair, not both; leave the other out with "= none". A Chase export is read with its own columns unless these are given.
+- `--dateOrder` (optional): Date order. Optional. How a date written like 03/04/2026 is read: "month first" (March 4, the default) or "day first" (3 April). A date written 2026-03-04 reads the same either way.
+- `--flipSigns` (optional): Money out written as positive. Optional. true when the single amount column shows money out as positive numbers (common on card exports): its signs are turned round. A cell ending CR or DR keeps its own meaning. Default false.
+- `--saveTo` (optional) also takes a path ending .ofx or .qfx or .qbo: that saves this tool's own .ofx or .qfx or .qbo file.
+
+Mathproven reads the rows given, checks them against the export’s own words and balances, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Chase.
+
+## Checking export with no header row: columns named, check numbers kept, to Excel and OFX (`headerless_checking_export_to_ofx`)
+
+Reads a Wells Fargo checking export (.csv or .xlsx, or the CSV text), which has no header row: each line is a date, a signed amount, an asterisk, a check number or nothing, and a description. The file is recognised from the shape of its lines, every line is checked for that shape, the first line is read as row 1, and the workbook names the columns the file lacks and leaves out the asterisk column. Each check number goes into the OFX file. With the opening and closing balances given, the lines must add up from one to the other. The OFX file is read back and compared, the workbook read back cell for cell, and the CSV re-added. Use it when someone has a Wells Fargo CSV download with no headers and wants it as Excel, OFX, QFX or QBO, or checked. Not for PDF statements. Mathproven is not affiliated with Wells Fargo.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs headerless_checking_export_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'
+```
+
+Inputs:
+- `--exportRows` (needed): The Wells Fargo export. The CSV (or .xlsx) a Wells Fargo checking account gives for download, a path or the CSV text: no header row, five cells a line (date, amount, *, check number or blank, description). Rows already in a file, not a PDF.
+- `--openingBalance` (needed): Opening balance. The balance before the first transaction, from the statement or the account. The export has no running balance.
+- `--closingBalance` (needed): Closing balance. The balance after the last transaction.
+- `--order` (optional): Row order in the file. Optional. "auto" (the default) works it out from the running balance when the file has one, else from the dates; "oldest first" keeps the rows as written; "newest first" reverses them.
+- `--kind` (optional): Account. Optional. The file does not say which account it is from: "bank" (the default, checking or savings; money in positive, as written) or "card", which reads a file in this same five-column layout as a card account (the signs are turned round, so money out is a charge, more owed, and the OFX file is a credit card statement). The files this tool was tested on are checking downloads.
+- `--accountId` (optional): Account id. Optional. 1 to 22 letters, digits or hyphens, written in the OFX file; the last four digits are enough. Default 0000.
+- `--bankId` (optional): Bank routing number. Optional. 1 to 9 letters or digits, written in the OFX file of a bank account. Default 000000000.
+- `--accountType` (optional): Account type. Optional. Written in the OFX file of a bank account. Default checking.
+- `--fileEnding` (optional): File name ending. Optional. ofx (the default), qfx or qbo: the ending of the OFX file’s name; the text is the same. A "saveTo" path ending the same way saves the OFX file itself.
+- `--columns` (optional): Columns of the the wells fargo export. Optional, for a file not in a Wells Fargo layout: Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date = Date received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date. Used when present: Description, Amount (one signed column), Money out (debit or withdrawal column), Money in (credit or deposit column), Running balance. Use one signed Amount column or the Money out and Money in pair, not both; leave the other out with "= none". A Wells Fargo export is read with its own columns unless these are given.
+- `--dateOrder` (optional): Date order. Optional. How a date written like 03/04/2026 is read: "month first" (March 4, the default) or "day first" (3 April). A date written 2026-03-04 reads the same either way.
+- `--flipSigns` (optional): Money out written as positive. Optional. true when the single amount column shows money out as positive numbers (common on card exports): its signs are turned round. A cell ending CR or DR keeps its own meaning. Default false.
+- `--saveTo` (optional) also takes a path ending .ofx or .qfx or .qbo: that saves this tool's own .ofx or .qfx or .qbo file.
+
+Mathproven reads the lines given, checks their shape and that they add up to the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Wells Fargo.
+
+## Checking export with a summary block: summary and running balance checked, to Excel and OFX (`checking_export_summary_lines_to_ofx`)
+
+Reads a Bank of America checking export (.csv or .xlsx, or the CSV text): the summary block at the top (Beginning balance, Total credits, Total debits, Ending balance), then Date, Description, Amount and Running Bal., with dated beginning and ending balance rows among the transactions. Checks the summary’s credits and debits against the rows and that the summary rolls, its beginning and ending balances against the rows’ opening and closing balances, the dated balance rows against the transactions, and every Running Bal. against the one next to it; a file whose own Ending balance disagrees with its rows fails, naming the line. Then writes an Excel workbook, an OFX file (read back and compared) and an import CSV. Use it when someone wants a Bank of America CSV download checked or turned into Excel, OFX, QFX or QBO. Not for PDF statements. Mathproven is not affiliated with Bank of America.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs checking_export_summary_lines_to_ofx --exportRows '<path to a .csv or .xlsx file>'
+```
+
+Inputs:
+- `--exportRows` (needed): The Bank of America export. The CSV (or .xlsx) a Bank of America checking account gives for download, a path or the CSV text, summary block included or not: its transactions header is Date, Description, Amount, Running Bal. Rows already in a file, not a PDF.
+- `--openingBalance` (optional): Opening balance. Optional. The opening balance from a statement, to compare; without it, from the Running Bal. column.
+- `--closingBalance` (optional): Closing balance. Optional. The closing balance from a statement, to compare; without it, from the Running Bal. column.
+- `--order` (optional): Row order in the file. Optional. "auto" (the default) works it out from the running balance when the file has one, else from the dates; "oldest first" keeps the rows as written; "newest first" reverses them.
+- `--accountId` (optional): Account id. Optional. 1 to 22 letters, digits or hyphens, written in the OFX file; the last four digits are enough. Default 0000.
+- `--bankId` (optional): Bank routing number. Optional. 1 to 9 letters or digits, written in the OFX file of a bank account. Default 000000000.
+- `--accountType` (optional): Account type. Optional. Written in the OFX file of a bank account. Default checking.
+- `--fileEnding` (optional): File name ending. Optional. ofx (the default), qfx or qbo: the ending of the OFX file’s name; the text is the same. A "saveTo" path ending the same way saves the OFX file itself.
+- `--columns` (optional): Columns of the the bank of america export. Optional, for a file not in a Bank of America layout: Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date = Date received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date. Used when present: Description, Amount (one signed column), Money out (debit or withdrawal column), Money in (credit or deposit column), Running balance. Use one signed Amount column or the Money out and Money in pair, not both; leave the other out with "= none". A Bank of America export is read with its own columns unless these are given.
+- `--dateOrder` (optional): Date order. Optional. How a date written like 03/04/2026 is read: "month first" (March 4, the default) or "day first" (3 April). A date written 2026-03-04 reads the same either way.
+- `--flipSigns` (optional): Money out written as positive. Optional. true when the single amount column shows money out as positive numbers (common on card exports): its signs are turned round. A cell ending CR or DR keeps its own meaning. Default false.
+- `--saveTo` (optional) also takes a path ending .ofx or .qfx or .qbo: that saves this tool's own .ofx or .qfx or .qbo file.
+
+Mathproven reads the rows given, checks them against the file’s own summary and balances, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with Bank of America.
+
+## Card export with charges written positive: signs proved, totals per card member, to Excel and OFX (`card_export_member_totals_to_ofx`)
+
+Reads an American Express card export (.csv or .xlsx, or CSV text): the 5, 11 and 13 column layouts by their headers, and a file headed only Date, Description, Amount as the 3-column one. Charges are written positive; a payment-worded row read as more owed is flagged, and a 3-column file verifies only when a row in the issuer’s words (thank you, payment received) reads as less owed. The OFX file and import CSV carry each charge as money out, checked against the file’s own cells. With a Card Member column, each member is totalled and the totals must add up to the statement; categories too. Extended Details and the other columns are kept in the workbook, line breaks included; each row’s Reference becomes its OFX id when on no other row. The rows must add up to the balances given. Use it when someone wants an Amex CSV turned into Excel, OFX, QFX or QBO, or totals per card member. Not for PDF statements. Mathproven is not affiliated with American Express.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs card_export_member_totals_to_ofx --exportRows '<path to a .csv or .xlsx file>' --openingBalance '<amount, such as 1,234.56>' --closingBalance '<amount, such as 1,234.56>'
+```
+
+Inputs:
+- `--exportRows` (needed): The American Express export. The CSV (or .xlsx) an American Express card account gives for download, a path or the CSV text: its header starts Date, Description (Card Member and Account # in the 5 and 13 column layouts), with Amount, and Extended Details, Reference and Category in the longer layouts. Rows already in a file, not a PDF.
+- `--openingBalance` (needed): Opening balance. The previous balance owed, from the statement for the same dates. A card export has no running balance.
+- `--closingBalance` (needed): Closing balance. The new balance owed.
+- `--order` (optional): Row order in the file. Optional. "auto" (the default) works it out from the running balance when the file has one, else from the dates; "oldest first" keeps the rows as written; "newest first" reverses them.
+- `--accountId` (optional): Account id. Optional. 1 to 22 letters, digits or hyphens, written in the OFX file; the last four digits are enough. Default 0000.
+- `--fileEnding` (optional): File name ending. Optional. ofx (the default), qfx or qbo: the ending of the OFX file’s name; the text is the same. A "saveTo" path ending the same way saves the OFX file itself.
+- `--columns` (optional): Columns of the the american express export. Optional, for a file not in a American Express layout: Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Date = Date received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Date. Used when present: Description, Amount (one signed column), Money out (debit or withdrawal column), Money in (credit or deposit column), Running balance. Use one signed Amount column or the Money out and Money in pair, not both; leave the other out with "= none". A American Express export is read with its own columns unless these are given.
+- `--dateOrder` (optional): Date order. Optional. How a date written like 03/04/2026 is read: "month first" (March 4, the default) or "day first" (3 April). A date written 2026-03-04 reads the same either way.
+- `--flipSigns` (optional): Money out written as positive. Optional. true when the single amount column shows money out as positive numbers (common on card exports): its signs are turned round. A cell ending CR or DR keeps its own meaning. Default false.
+- `--saveTo` (optional) also takes a path ending .ofx or .qfx or .qbo: that saves this tool's own .ofx or .qfx or .qbo file.
+
+Mathproven reads the rows given, checks their signs against the export’s own words and the balances given, and writes the files; whether a program accepts the OFX file is up to that program. Mathproven is not affiliated with American Express.
+
 ## Uncashed check dormancy periods by state (vendor and payroll checks) (`uncashed_check_dormancy_periods`)
 
 Each state's unclaimed property dormancy period for an uncashed vendor (accounts payable) check and an uncashed payroll check: the years after which the law presumes it abandoned, which paragraph each figure comes from, the annual report date for business holders where the source states it, and any rule for checks between businesses. Use it when someone asks how long an outstanding or stale check can sit before it is reportable as unclaimed property in a state, or when the state's holder report is due. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.

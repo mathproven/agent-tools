@@ -1,478 +1,32 @@
-// Mathproven agent tools 0.1.5. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.6. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
-// packages/core/src/money.ts
-var AmountError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "AmountError";
-  }
-};
-function assertCents(value, label = "amount") {
-  if (!Number.isSafeInteger(value)) {
-    throw new AmountError(`${label} must be a whole number of cents, got ${value}`);
-  }
-  return value;
-}
-var NUMBER_BODY = /^(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d{1,2})?$/;
-function parseAmount(raw, options = {}) {
-  const crIsNegative = options.crIsNegative ?? true;
-  let s = raw.trim();
-  if (!s) throw new AmountError("empty amount");
-  let negative = false;
-  let signs = 0;
-  s = s.replace(/^\$\s*(?=\()/, "");
-  if (s.startsWith("(") && s.endsWith(")")) {
-    negative = !negative;
-    signs++;
-    s = s.slice(1, -1).trim();
-  }
-  const suffix = /\s*(CR|DR)$/i.exec(s);
-  if (suffix) {
-    const tag = suffix[1].toUpperCase();
-    if (tag === "CR" && crIsNegative) negative = !negative;
-    if (tag === "DR" && !crIsNegative) negative = !negative;
-    signs++;
-    s = s.slice(0, suffix.index).trim();
-  }
-  if (s.endsWith("-")) {
-    negative = !negative;
-    signs++;
-    s = s.slice(0, -1).trim();
-  }
-  if (s.startsWith("-") || s.startsWith("+")) {
-    if (s.startsWith("-")) negative = !negative;
-    signs++;
-    s = s.slice(1).trim();
-  }
-  if (s.startsWith("$")) s = s.slice(1).trim();
-  if (s.startsWith("-") || s.startsWith("+")) {
-    if (s.startsWith("-")) negative = !negative;
-    signs++;
-    s = s.slice(1).trim();
-  }
-  if (signs > 1) throw new AmountError(`conflicting signs in amount "${raw}"`);
-  if (!s || s === "." || !NUMBER_BODY.test(s)) {
-    throw new AmountError(`not a valid amount: "${raw}"`);
-  }
-  const [whole = "", frac = ""] = s.replace(/,/g, "").split(".");
-  const cents = Number(whole || "0") * 100 + Number((frac + "00").slice(0, 2));
-  assertCents(cents, `amount "${raw}"`);
-  return negative && cents !== 0 ? -cents : cents;
-}
-function decimalToCents(raw) {
-  const m = /^([+-])?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw.trim());
-  if (!m || !m[2] && !m[3]) throw new AmountError(`not a valid number: "${raw}"`);
-  const negative = m[1] === "-";
-  const frac = m[3] ?? "";
-  const exponent = m[4] ? Number(m[4]) : 0;
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 30) throw new AmountError(`number out of range: "${raw}"`);
-  const digits = BigInt((m[2] ?? "") + frac || "0");
-  const scale = frac.length - exponent - 2;
-  let cents;
-  let clean = true;
-  if (scale <= 0) {
-    cents = digits * 10n ** BigInt(-scale);
-  } else {
-    const divisor = 10n ** BigInt(scale);
-    const rem = digits % divisor;
-    const roundsUp = 2n * rem >= divisor;
-    cents = digits / divisor + (roundsUp ? 1n : 0n);
-    clean = (roundsUp ? divisor - rem : rem) * 1000000n < divisor;
-  }
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new AmountError(`number out of range: "${raw}"`);
-  const n = Number(cents);
-  return { cents: negative && n !== 0 ? -n : n, clean };
-}
-function toDecimal(cents) {
-  assertCents(cents);
-  const sign = cents < 0 ? "-" : "";
-  const abs2 = Math.abs(cents);
-  const whole = Math.floor(abs2 / 100);
-  const frac = String(abs2 % 100).padStart(2, "0");
-  return `${sign}${whole}.${frac}`;
-}
-function formatUSD(cents) {
-  assertCents(cents);
-  const sign = cents < 0 ? "-" : "";
-  const abs2 = Math.abs(cents);
-  const whole = Math.floor(abs2 / 100).toLocaleString("en-US");
-  const frac = String(abs2 % 100).padStart(2, "0");
-  return `${sign}$${whole}.${frac}`;
-}
-function sum(values) {
-  let total = 0;
-  for (const v of values) {
-    assertCents(v);
-    total = assertCents(total + v, "running total");
-  }
-  return total;
-}
-
-// packages/core/src/sheetInput.ts
-function sheetIsTotalWord(cell) {
-  return /^(?:grand|statement|report|page|sub)?[\s-]*totals?\b/i.test(cell.trim());
-}
-function sheetRowList(rows) {
-  const MAX_REASONS = 8;
-  const MAX_ROWS2 = 20;
-  const byReason = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const list = byReason.get(r.reason);
-    if (list) list.push(r.rowNumber);
-    else byReason.set(r.reason, [r.rowNumber]);
-  }
-  const parts = [];
-  let shown = 0;
-  for (const [reason, numbers] of byReason) {
-    if (parts.length === MAX_REASONS) break;
-    const first = numbers.slice(0, MAX_ROWS2);
-    parts.push(`${reason}: row(s) ${first.join(", ")}${numbers.length > first.length ? ` and ${numbers.length - first.length} more` : ""}`);
-    shown += numbers.length;
-  }
-  if (shown < rows.length) parts.push(`and ${rows.length - shown} more row(s) for other reasons`);
-  return parts.join("; ");
-}
-function sheetRowChecks(problems, leftOut) {
-  return [
-    {
-      id: "rows-read",
-      label: "Every row with data could be read",
-      passed: problems.length === 0,
-      severity: "error",
-      ...problems.length ? { detail: `${problems.length} row(s) could not be read and are not in the result. ${sheetRowList(problems)}` } : {}
-    },
-    {
-      id: "rows-left-out",
-      label: "No row with data was left out of the result",
-      passed: leftOut.length === 0,
-      severity: "warning",
-      ...leftOut.length ? { detail: `${leftOut.length} row(s) with data are not used. ${sheetRowList(leftOut)}` } : {}
-    }
-  ];
-}
-function sheetNormalizeHeader(text2) {
-  return text2.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-function matchRow(header, roles, synonyms) {
-  const names = header.map(sheetNormalizeHeader);
-  const used = /* @__PURE__ */ new Set();
-  const columns = {};
-  let hits = 0;
-  for (const role of roles) columns[role] = -1;
-  for (const exact of [true, false]) {
-    for (const role of roles) {
-      if (columns[role] >= 0) continue;
-      for (const word of synonyms[role]) {
-        const col = names.findIndex((n, i) => !used.has(i) && n !== "" && (exact ? n === word : ` ${n} `.includes(` ${word} `)));
-        if (col >= 0) {
-          columns[role] = col;
-          used.add(col);
-          hits++;
-          break;
-        }
-      }
-    }
-  }
-  return { columns, hits };
-}
-function sheetGuessColumns(rows, roles, synonyms, atHeaderRow) {
-  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchRow(rows[atHeaderRow] ?? [], roles, synonyms).columns };
-  let best = { headerRow: 0, ...matchRow(rows[0] ?? [], roles, synonyms) };
-  for (let i = 1; i < Math.min(rows.length, 20); i++) {
-    const m = matchRow(rows[i] ?? [], roles, synonyms);
-    if (m.hits > best.hits) best = { headerRow: i, ...m };
-  }
-  return { headerRow: best.headerRow, columns: best.columns };
-}
-function sheetDataRows(rows, headerRow) {
-  const out = [];
-  for (let i = headerRow + 1; i < rows.length; i++) {
-    const cells = rows[i] ?? [];
-    if (cells.some((c) => c.trim() !== "")) out.push({ rowNumber: i + 1, cells });
-  }
-  return out;
-}
-function sheetCell(cells, col) {
-  return col >= 0 ? (cells[col] ?? "").trim() : "";
-}
-function scaledParse(raw, places, label = "number") {
-  let s = raw.trim().replace(/−/g, "-");
-  let negative = false;
-  if (s.startsWith("(") && s.endsWith(")")) {
-    negative = true;
-    s = s.slice(1, -1).trim();
-  }
-  const m = /^([+-])?((?:\d{1,3}(?:,\d{3})+|\d*))(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
-  if (!m || !m[2] && !m[3]) throw new Error(`The ${label} "${raw}" is not a number.`);
-  if (negative && m[1]) throw new Error(`The ${label} "${raw}" has conflicting signs.`);
-  if (m[1] === "-") negative = !negative;
-  const whole = (m[2] ?? "").replace(/,/g, "");
-  const frac = m[3] ?? "";
-  const exponent = m[4] ? Number(m[4]) : 0;
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 40) throw new Error(`The ${label} "${raw}" is out of range.`);
-  const digits = BigInt(whole + frac || "0");
-  const scale = frac.length - exponent - places;
-  let value;
-  if (scale <= 0) {
-    value = digits * 10n ** BigInt(-scale);
-  } else {
-    const divisor = 10n ** BigInt(scale);
-    const rem = digits % divisor;
-    const roundsUp = 2n * rem >= divisor;
-    const noise = (roundsUp ? divisor - rem : rem) * 1000000n < divisor;
-    if (rem !== 0n && !noise) throw new Error(`The ${label} "${raw}" has more than ${places} decimal places.`);
-    value = digits / divisor + (roundsUp ? 1n : 0n);
-  }
-  return negative ? -value : value;
-}
-function scaledFormat(value, places, trim = false) {
-  const v = BigInt(value);
-  const abs2 = (v < 0n ? -v : v).toString().padStart(places + 1, "0");
-  let out = places === 0 ? abs2 : `${abs2.slice(0, abs2.length - places)}.${abs2.slice(abs2.length - places)}`;
-  if (trim && places > 0) out = out.replace(/\.?0+$/, "");
-  return (v < 0n ? "-" : "") + out;
-}
-
-// packages/core/src/verify.ts
-var CheckList = class {
-  items = [];
-  /** Two cent amounts must match exactly. */
-  cents(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({
-      id,
-      label,
-      passed,
-      severity,
-      expected: formatUSD(expected),
-      actual: formatUSD(actual),
-      ...passed ? {} : { detail: `off by ${formatUSD(actual - expected)}` }
-    });
-    return passed;
-  }
-  /** Two plain values must match exactly. */
-  equal(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({ id, label, passed, severity, expected: String(expected), actual: String(actual) });
-    return passed;
-  }
-  /** A condition must hold. */
-  that(id, label, condition, detail, severity = "error") {
-    this.items.push({ id, label, passed: condition, severity, ...detail && !condition ? { detail } : {} });
-    return condition;
-  }
-  add(check) {
-    this.items.push(check);
-  }
-  addAll(checks) {
-    for (const c of checks) this.items.push(c);
-  }
-  get all() {
-    return [...this.items];
-  }
-  get passed() {
-    return passedAll(this.items);
-  }
-};
-function passedAll(checks) {
-  return checks.every((c) => c.passed || c.severity === "warning");
-}
-function failures(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "error");
-}
-function warnings(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "warning");
-}
-async function sha256Hex(data) {
-  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function certify(tool, toolVersion, checks, output, now = /* @__PURE__ */ new Date()) {
-  const cert = {
-    tool,
-    toolVersion,
-    generatedAt: now.toISOString(),
-    passed: passedAll(checks),
-    checksRun: checks.length,
-    checksFailed: failures(checks).length,
-    warnings: warnings(checks).length,
-    checks: [...checks]
-  };
-  if (output !== void 0) cert.outputSha256 = await sha256Hex(output);
-  return cert;
-}
-function certificateText(cert) {
-  const lines = [
-    `Reconciliation certificate: ${cert.tool} v${cert.toolVersion}`,
-    `Generated: ${cert.generatedAt}`,
-    `Result: ${cert.passed ? "PASSED" : "FAILED"} (${cert.checksRun} checks, ${cert.checksFailed} failed, ${cert.warnings} warnings)`
-  ];
-  for (const c of cert.checks) {
-    const mark = c.passed ? "PASS" : c.severity === "warning" ? "WARN" : "FAIL";
-    let line = `  [${mark}] ${c.label}`;
-    if (c.expected !== void 0 || c.actual !== void 0) line += ` (expected ${c.expected}, got ${c.actual})`;
-    if (c.detail) line += ` — ${c.detail}`;
-    lines.push(line);
-  }
-  if (cert.outputSha256) lines.push(`Output SHA-256: ${cert.outputSha256}`);
-  return lines.join("\n");
-}
-
-// packages/core/src/statements/reconcile.ts
-var ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-function isIsoDate(value) {
-  if (!ISO_DATE.test(value)) return false;
-  const d = /* @__PURE__ */ new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
-}
-
-// packages/core/src/property/sheetCells.ts
-function pmCellToCents(raw, options = {}) {
-  const s = raw.trim().replace(/−/g, "-").replace(/^USD\s*/i, "").replace(/\s*USD$/i, "");
-  try {
-    return parseAmount(s, { crIsNegative: options.crIsNegative ?? true });
-  } catch {
-  }
-  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
-    const { cents, clean } = decimalToCents(s);
-    if (clean) return cents;
-  }
-  throw new AmountError(`not a valid amount: "${raw}"`);
-}
-var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-var DAY_MS = 864e5;
-function iso(year, month, day, raw) {
-  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  if (!isIsoDate(value)) throw new Error(`not a real date: "${raw}"`);
-  return value;
-}
-function pmCellToIsoDate(raw, order = "mdy") {
-  const s = raw.trim();
-  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
-  if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]), raw);
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:\s.*)?$/.exec(s);
-  if (m) {
-    const yy = Number(m[3]);
-    const year = m[3].length === 2 ? yy < 30 ? 2e3 + yy : 1900 + yy : yy;
-    return order === "dmy" ? iso(year, Number(m[2]), Number(m[1]), raw) : iso(year, Number(m[1]), Number(m[2]), raw);
-  }
-  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[2]), raw);
-  }
-  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[1]), raw);
-  }
-  m = /^(\d{5})(?:\.\d+)?$/.exec(s);
-  if (m) {
-    const serial = Number(m[1]);
-    if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
-  }
-  throw new Error(`not a recognizable date: "${raw}"`);
-}
-
-// packages/core/src/crypto/input.ts
-var CX_QUANTITY_PLACES = 8;
-var CX_TRADE_ROLES = ["date", "type", "asset", "quantity", "amount", "fee", "basis", "account"];
-var CX_TRADE_LABELS = {
-  date: "Date (and time)",
-  type: "Type (buy or sell)",
-  asset: "Asset",
-  quantity: "Quantity",
-  amount: "Total cost or proceeds",
-  fee: "Fee",
-  basis: "Cost basis listed for a sale",
-  account: "Account or wallet"
-};
-var SYNONYMS = {
-  date: ["timestamp", "date", "date time", "time", "date sold", "transaction date", "trade date", "datetime", "date utc", "timestamp utc"],
-  type: ["transaction type", "type", "side", "action", "operation", "trade type"],
-  asset: ["asset", "currency", "coin", "symbol", "ticker", "base asset", "base currency", "token"],
-  quantity: ["quantity transacted", "quantity", "amount of asset", "units", "qty", "size", "volume", "quantity sold"],
-  amount: ["proceeds", "total", "subtotal", "total usd", "usd amount", "gross proceeds", "value usd", "cost", "amount usd", "amount"],
-  fee: ["fee", "fees", "fee usd", "fees usd", "commission", "fees and or spread"],
-  basis: ["cost basis", "basis", "cost basis usd"],
-  account: ["account", "wallet", "exchange", "portfolio", "source", "account name"]
-};
-function cxGuessTradeColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, CX_TRADE_ROLES, SYNONYMS, atHeaderRow);
-}
-function cxTimestamp(raw) {
-  const s = raw.trim();
-  const iso2 = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
-  if (iso2) return `${pmCellToIsoDate(iso2[1])}T${iso2[2]}:${iso2[3]}:${iso2[4] ?? "00"}`;
-  const time = /\s(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*(?:UTC|Z)?$/.exec(s);
-  if (!time) return `${pmCellToIsoDate(s)}T00:00:00`;
-  let hour = Number(time[1]);
-  const half = time[4]?.toLowerCase();
-  if (half === "pm" && hour < 12) hour += 12;
-  if (half === "am" && hour === 12) hour = 0;
-  if (hour > 23 || Number(time[2]) > 59 || Number(time[3] ?? "0") > 59) throw new Error(`not a recognizable time: "${raw}"`);
-  return `${pmCellToIsoDate(s.slice(0, time.index))}T${String(hour).padStart(2, "0")}:${time[2]}:${time[3] ?? "00"}`;
-}
-function cxSide(text2) {
-  const t = text2.toLowerCase();
-  if (/\b(sell|sold|sale|dispos\w*)\b/.test(t)) return "sell";
-  if (/\b(buy|bought|purchase\w*)\b/.test(t)) return "buy";
-  return null;
-}
-function cxExtractTrades(rows, mapping, defaultSide) {
-  const c = mapping.columns;
-  for (const role of ["date", "asset", "amount"]) if (c[role] < 0) throw new Error(`Choose the column that holds: ${CX_TRADE_LABELS[role]}.`);
-  if (c.type < 0 && !defaultSide) throw new Error(`Choose the column that holds: ${CX_TRADE_LABELS.type}.`);
-  const out = { trades: [], problems: [], skipped: [], otherRows: 0 };
-  const abs2 = (n) => n < 0 ? -n : n;
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const dateText = sheetCell(cells, c.date);
-    const typeText = sheetCell(cells, c.type);
-    if (!dateText && cells.some(sheetIsTotalWord)) {
-      out.skipped.push({ rowNumber, reason: "total line" });
-      continue;
-    }
-    if (!dateText && !sheetCell(cells, c.asset) && !sheetCell(cells, c.amount)) {
-      out.skipped.push({ rowNumber, reason: "no date, asset, or amount" });
-      continue;
-    }
-    const side = c.type >= 0 ? cxSide(typeText) : defaultSide;
-    if (!side) {
-      out.skipped.push({ rowNumber, reason: typeText ? `not a buy or a sale (${typeText.slice(0, 40)})` : "no type" });
-      out.otherRows++;
-      continue;
-    }
-    try {
-      if (!dateText) throw new Error("no date");
-      const asset = sheetCell(cells, c.asset).toUpperCase();
-      if (!asset) throw new Error("no asset");
-      const quantityText2 = sheetCell(cells, c.quantity);
-      let quantity = quantityText2 ? scaledParse(quantityText2, CX_QUANTITY_PLACES, "quantity") : 0n;
-      if (quantity < 0n) quantity = -quantity;
-      const amountText = sheetCell(cells, c.amount);
-      if (!amountText) throw new Error("no cost or proceeds");
-      const feeText = sheetCell(cells, c.fee);
-      const basisText = sheetCell(cells, c.basis);
-      out.trades.push({
-        rowNumber,
-        timestamp: cxTimestamp(dateText),
-        side,
-        asset,
-        quantity,
-        amount: abs2(pmCellToCents(amountText)),
-        fee: feeText ? abs2(pmCellToCents(feeText)) : 0,
-        basis: basisText ? abs2(pmCellToCents(basisText)) : null,
-        account: sheetCell(cells, c.account)
-      });
-    } catch (err2) {
-      out.problems.push({ rowNumber, reason: err2 instanceof Error ? err2.message : "could not be read" });
-    }
-  }
-  return out;
-}
+import {
+  CX_QUANTITY_PLACES,
+  CX_TRADE_LABELS,
+  CX_TRADE_ROLES,
+  CheckList,
+  cxExtractTrades,
+  cxGuessTradeColumns,
+  failures,
+  formatUSD,
+  parseAmount,
+  passedAll,
+  pmCellToCents,
+  pmCellToIsoDate,
+  scaledFormat,
+  scaledParse,
+  sheetCell,
+  sheetDataRows,
+  sheetGuessColumns,
+  sheetIsTotalWord,
+  sheetNormalizeHeader,
+  sheetRowChecks,
+  sum,
+  toDecimal,
+  warnings
+} from "./input.mjs";
 
 // packages/core/src/crypto/lotsCheck.ts
 var text = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -576,14 +130,12 @@ function cxVerifyGains(input, result, second) {
   };
   const buys = /* @__PURE__ */ new Map();
   const sales = /* @__PURE__ */ new Map();
-  const seenRows = /* @__PURE__ */ new Set();
-  const repeatedRows = [];
+  const byRow = /* @__PURE__ */ new Map();
   const assets = /* @__PURE__ */ new Set();
   const accounts = /* @__PURE__ */ new Set();
   let saleProceeds = 0n;
   for (const t of input.trades) {
-    if (seenRows.has(t.rowNumber)) repeatedRows.push(t.rowNumber);
-    seenRows.add(t.rowNumber);
+    byRow.set(t.rowNumber, [...byRow.get(t.rowNumber) ?? [], t]);
     assets.add(t.asset);
     accounts.add(t.account);
     const amount = cents(t.amount);
@@ -595,6 +147,13 @@ function cxVerifyGains(input, result, second) {
       if (!sales.has(t.rowNumber)) sales.set(t.rowNumber, { asset: t.asset, timestamp: t.timestamp, quantity: units(t.quantity), proceeds: amount - fee });
     }
   }
+  const convertPair = (list) => {
+    if (list.length !== 2) return false;
+    const given = list.find((t) => t.convert === "given" && t.side === "sell");
+    const received = list.find((t) => t.convert === "received" && t.side === "buy");
+    return !!given && !!received && given.asset !== received.asset && given.timestamp === received.timestamp;
+  };
+  const repeatedRows = [...byRow].filter(([, list]) => list.length > 1 && !convertPair(list)).map(([row]) => row);
   const rows = result.rows.map((r) => ({ ...r, q: units(r.quantity), p: cents(r.proceeds), c: cents(r.costBasis), g: cents(r.gain) }));
   const left = result.remaining.map((l) => ({ ...l, q: units(l.quantity), c: cents(l.costBasis) }));
   const short = result.shortfalls.map((s) => ({ ...s, q: units(s.quantity), p: cents(s.proceeds) }));
@@ -962,7 +521,7 @@ function cxAverageCostTables(r) {
 }
 
 // packages/core/src/crypto/holdingPeriod.ts
-var CX_HELD_ROLES = ["asset", "quantity", "acquired", "disposed", "proceeds", "basis", "gain"];
+var CX_HELD_ROLES = ["asset", "quantity", "acquired", "disposed", "proceeds", "basis", "gain", "term"];
 var CX_HELD_LABELS = {
   asset: "Asset",
   quantity: "Quantity",
@@ -970,24 +529,54 @@ var CX_HELD_LABELS = {
   disposed: "Date disposed",
   proceeds: "Proceeds",
   basis: "Cost basis",
-  gain: "Gain or loss listed in the file"
+  gain: "Gain or loss listed in the file",
+  term: "Holding period listed in the file (short or long)"
 };
-var SYNONYMS2 = {
-  asset: ["asset", "currency", "coin", "symbol", "ticker", "token", "description", "asset name"],
-  quantity: ["quantity", "qty", "units", "amount", "size", "quantity sold"],
+var SYNONYMS = {
+  // "symbol" before "currency": in a report that has both, the currency column holds the dollar, not the asset.
+  asset: ["asset", "symbol", "currency", "coin", "ticker", "token", "description", "asset name"],
+  quantity: ["quantity", "qty", "units", "amount", "size", "quantity sold", "volume"],
   acquired: ["date acquired", "acquired", "acquisition date", "date bought", "buy date", "purchase date", "date purchased", "open date", "received date"],
-  disposed: ["date disposed", "disposed", "date sold", "sale date", "sell date", "disposal date", "date of sale", "close date", "sold date"],
+  disposed: ["date disposed", "disposed", "date sold", "sale date", "sell date", "disposal date", "date of sale", "close date", "sold date", "date of disposition", "disposition date"],
   proceeds: ["proceeds", "gross proceeds", "sale proceeds", "proceeds usd", "amount received"],
   basis: ["cost basis", "basis", "cost basis usd", "cost"],
-  gain: ["gain or loss", "gain loss", "gains losses", "realized gain", "realized gain loss", "gain", "profit", "profit loss"]
+  gain: ["gain or loss", "gain loss", "gains losses", "realized gain", "realized gain loss", "gain", "profit", "profit loss"],
+  term: ["holding period", "term", "short long", "short term long term", "short or long term", "long or short term", "holding term", "term type", "gain type"]
 };
+var NOT_A_TERM = /\b(?:days?|dates?|gains?|loss(?:es)?|proceeds|cost|basis|amount|usd|value|price)\b/;
+var AN_AMOUNT = /^[(+\-−]?\s*\$?\s*[(+\-−]?\s*(?:\d[\d,]*(?:\.\d*)?|\.\d+)\s*\)?$/;
 function cxGuessHeldColumns(rows, atHeaderRow) {
-  return sheetGuessColumns(rows, CX_HELD_ROLES, SYNONYMS2, atHeaderRow);
+  const m = sheetGuessColumns(rows, CX_HELD_ROLES, SYNONYMS, atHeaderRow);
+  const col = m.columns.term;
+  if (col >= 0) {
+    const name = sheetNormalizeHeader(rows[m.headerRow]?.[col] ?? "");
+    const money = rows.slice(m.headerRow + 1).some((r) => AN_AMOUNT.test((r[col] ?? "").trim()));
+    if (name !== "gain type" && NOT_A_TERM.test(name) || money) m.columns.term = -1;
+  }
+  return m;
+}
+var NEGATED = /\b(?:not|non|no|never|isn t)\s+(?:(?:a|the)\s+)?(?:short|long|shortterm|longterm|one|1|more|less|over|under|within)\b/;
+function cxHeldFromLabel(text2) {
+  const t = sheetNormalizeHeader(text2);
+  if (t === "" || NEGATED.test(t)) return null;
+  const short = /\bshort(?:term)?\b/.test(t) || t === "st" || /\b(?:one|1) year or less\b|\b(?:less than|under|within) (?:one|1) year\b/.test(t);
+  const long = /\blong(?:term)?\b/.test(t) || t === "lt" || /\b(?:more than|longer than|over) (?:one|1) year\b/.test(t);
+  if (short === long) return null;
+  return short ? "year-or-less" : "over-a-year";
+}
+function cxHeldReportTitle(rows, headerRow) {
+  for (let i = 0; i < headerRow; i++) {
+    const cells = (rows[i] ?? []).map((c) => c.trim()).filter((c) => c !== "");
+    if (cells.length !== 1) continue;
+    const m = /^capital\s+gains?\s+report(?:\s+(?:for\s+)?(\d{4}))?$/i.exec(cells[0]);
+    if (m) return { rowNumber: i + 1, year: m[1] ? Number(m[1]) : null };
+  }
+  return null;
 }
 function cxExtractHeldRows(rows, mapping) {
   const c = mapping.columns;
   for (const role of ["acquired", "disposed", "proceeds", "basis"]) if (c[role] < 0) throw new Error(`Choose the column that holds: ${CX_HELD_LABELS[role]}.`);
-  const out = { rows: [], problems: [], skipped: [], fileTotal: null };
+  const out = { rows: [], problems: [], skipped: [], fileTotal: null, title: cxHeldReportTitle(rows, mapping.headerRow) };
   const optional = (text2) => {
     if (!text2) return null;
     try {
@@ -1026,7 +615,8 @@ function cxExtractHeldRows(rows, mapping) {
         disposed: pmCellToIsoDate(disposedText),
         proceeds: pmCellToCents(proceedsText),
         costBasis: pmCellToCents(basisText),
-        listedGain: gainText ? pmCellToCents(gainText) : null
+        listedGain: gainText ? pmCellToCents(gainText) : null,
+        ...c.term >= 0 ? { listedTerm: sheetCell(cells, c.term) } : {}
       });
     } catch (err2) {
       out.problems.push({ rowNumber, reason: err2 instanceof Error ? err2.message : "could not be read" });
@@ -1069,6 +659,7 @@ function cxOverAYearByDays(acquired, disposed) {
   const anniversary = m === 2 && d === monthLength(y, 2) ? write(y + 1, 2, monthLength(y + 1, 2)) : write(y + 1, m, d);
   return cxDayNumber(disposed) - cxDayNumber(acquired) > cxDayNumber(anniversary) - cxDayNumber(acquired);
 }
+var signedUSD = (cents) => `${cents > 0 ? "+" : ""}${formatUSD(cents)}`;
 function listRows(rows) {
   return `row(s) ${rows.slice(0, 20).join(", ")}${rows.length > 20 ? ` and ${rows.length - 20} more` : ""}`;
 }
@@ -1135,17 +726,85 @@ function cxVerifyHoldingPeriod(rows, fileTotal, r) {
   checks.cents("hp-total-basis", "Total cost basis equals the cost basis of the two groups", Number(allBasis), r.totalCostBasis);
   checks.cents("hp-total-gain", "Total gain or loss equals total proceeds minus total cost basis", Number(allProceeds - allBasis), r.totalGain);
   const listed = rows.filter((x) => x.listedGain !== null);
+  const off = (x) => BigInt(x.listedGain) - (BigInt(x.proceeds) - BigInt(x.costBasis));
+  const centRows = listed.filter((x) => off(x) === 1n || off(x) === -1n);
   if (listed.length > 0) {
-    const off = listed.filter((x) => x.listedGain !== x.proceeds - x.costBasis).map((x) => x.rowNumber);
-    checks.that("hp-listed-gain", `The gain or loss the file lists on ${listed.length} row(s) equals proceeds minus cost basis on each`, off.length === 0, `The file's figure differs on ${listRows(off)}`);
+    const far = listed.filter((x) => off(x) > 1n || off(x) < -1n).map((x) => x.rowNumber);
+    const high = centRows.filter((x) => off(x) === 1n).length;
+    const low = centRows.length - high;
+    checks.that("hp-listed-gain", `The gain or loss the file lists on ${listed.length} row(s) equals proceeds minus cost basis on each, to within one cent`, far.length === 0, `The file's figure differs by more than one cent on ${listRows(far)}`);
+    checks.that(
+      "hp-listed-gain-rounding",
+      "The gain or loss the file lists equals proceeds minus cost basis to the cent on every row",
+      centRows.length === 0,
+      `On ${centRows.length} row(s) the file's figure is one cent off proceeds minus cost basis: ${high} one cent high and ${low} one cent low, a net difference of ${signedUSD(high - low)} (the file's gains less this page's), as when a program rounds a gain it works out from figures it does not print. The gain or loss on this page is proceeds minus cost basis on every row. ${listRows(centRows.map((x) => x.rowNumber))}`,
+      "warning"
+    );
   }
   if (fileTotal) {
     if (fileTotal.proceeds !== null) checks.cents("hp-file-proceeds", `Proceeds on the file's own total line (row ${fileTotal.rowNumber}) equal the proceeds of the rows`, fileTotal.proceeds, r.totalProceeds);
     if (fileTotal.costBasis !== null) checks.cents("hp-file-basis", `Cost basis on the file's own total line (row ${fileTotal.rowNumber}) equals the cost basis of the rows`, fileTotal.costBasis, r.totalCostBasis);
-    if (fileTotal.gain !== null) checks.cents("hp-file-gain", `Gain or loss on the file's own total line (row ${fileTotal.rowNumber}) equals the gain or loss of the rows`, fileTotal.gain, r.totalGain);
+    if (fileTotal.gain !== null) {
+      let ownGains = 0n;
+      let rowProceeds = 0n;
+      let rowBasis = 0n;
+      for (const x of rows) {
+        ownGains += x.listedGain !== null ? BigInt(x.listedGain) : BigInt(x.proceeds) - BigInt(x.costBasis);
+        rowProceeds += BigInt(x.proceeds);
+        rowBasis += BigInt(x.costBasis);
+      }
+      const written = BigInt(fileTotal.gain);
+      checks.that(
+        "hp-file-gain",
+        `Gain or loss on the file's own total line (row ${fileTotal.rowNumber}) equals the gains the file gives its rows, added up, or its total proceeds less its total cost basis`,
+        written === ownGains || written === rowProceeds - rowBasis,
+        `The total line says ${formatUSD(fileTotal.gain)}; the file's own gains add up to ${formatUSD(Number(ownGains))}, and its proceeds less cost basis is ${formatUSD(Number(rowProceeds - rowBasis))}`
+      );
+      if (listed.length > 0) {
+        const difference = BigInt(fileTotal.gain) - BigInt(r.totalGain);
+        const within = (difference < 0n ? -difference : difference) <= BigInt(centRows.length);
+        checks.that(
+          "hp-file-gain-rounding",
+          `Gain or loss on the file's own total line (row ${fileTotal.rowNumber}) equals the gain or loss on this page`,
+          difference === 0n,
+          `The file's total line is ${signedUSD(Number(difference))} from this page's gain or loss (proceeds minus cost basis), ${within ? `within the ${centRows.length} row(s) whose own gain is a cent off` : `more than the ${centRows.length} row(s) whose own gain is a cent off account for`}`,
+          "warning"
+        );
+      }
+    }
   }
-  const near = rows.filter((x) => x.disposed >= x.acquired && Math.abs(cxDayNumber(x.disposed) - cxDayNumber(cxOverAYearFrom(x.acquired))) <= 1).map((x) => x.rowNumber);
+  const isNear = (x) => x.disposed >= x.acquired && Math.abs(cxDayNumber(x.disposed) - cxDayNumber(cxOverAYearFrom(x.acquired))) <= 1;
+  const near = rows.filter(isNear).map((x) => x.rowNumber);
+  const labelled = rows.filter((x) => (x.listedTerm ?? "").trim() !== "");
+  if (labelled.length > 0) {
+    const placed = new Map(r.lines.map((l) => [l.rowNumber, l.held]));
+    const against = [];
+    const againstNear = [];
+    const unread = [];
+    for (const x of labelled) {
+      const said = cxHeldFromLabel(x.listedTerm);
+      if (said === null) unread.push(x.rowNumber);
+      else if (placed.get(x.rowNumber) !== said) (isNear(x) ? againstNear : against).push(x.rowNumber);
+    }
+    checks.that("hp-listed-term", `The holding period the file lists on ${labelled.length} row(s) puts each in the same group as this page, away from the one-year line`, against.length === 0, `The file's label names the other group on ${listRows(against)}`);
+    checks.that(
+      "hp-listed-term-near",
+      "The holding period the file lists agrees with this page on the rows within a day of the one-year line too",
+      againstNear.length === 0,
+      `Within a day of the line, where one day decides the group and a date can shift by a day with the time zone an export uses, the file's label names the other group on ${listRows(againstNear)}`,
+      "warning"
+    );
+    checks.that("hp-listed-term-read", "Every holding period the file lists reads as short term or long term", unread.length === 0, `Not read as either on ${listRows(unread)}; those rows are split by their dates alone`, "warning");
+  }
   checks.that("hp-near-line", "No row was disposed within a day of its one-year line", near.length === 0, `Within a day of the line, where one day decides the group: ${listRows(near)}`, "warning");
+  return checks.all;
+}
+function cxHeldTitleChecks(title, rows) {
+  const checks = new CheckList();
+  if (title?.year != null) {
+    const outside = rows.filter((x) => Number(x.disposed.slice(0, 4)) !== title.year).map((x) => x.rowNumber);
+    checks.that("hp-report-year", `Every date disposed falls in ${title.year}, the year on the file's title line (row ${title.rowNumber})`, outside.length === 0, `Disposed in another year: ${listRows(outside)}`, "warning");
+  }
   return checks.all;
 }
 function cxHoldingPeriodTables(r) {
@@ -2722,15 +2381,15 @@ function daysInMonth(year, month) {
   if (month === 2) return isLeapYear(year) ? 29 : 28;
   return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
 }
-function parseCivilDate(iso2, label = "date") {
-  const m = ISO.exec(typeof iso2 === "string" ? iso2.trim() : "");
+function parseCivilDate(iso, label = "date") {
+  const m = ISO.exec(typeof iso === "string" ? iso.trim() : "");
   if (!m) throw new Error(`The ${label} must be a date written as YYYY-MM-DD.`);
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
   if (year < 1900 || year > 2200) throw new Error(`The ${label} has a year outside 1900 to 2200.`);
   if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    throw new Error(`The ${label} "${iso2}" is not a real calendar date.`);
+    throw new Error(`The ${label} "${iso}" is not a real calendar date.`);
   }
   return { year, month, day };
 }
@@ -3101,14 +2760,23 @@ var capitalGains = {
   section: "crypto",
   kind: "tool",
   title: "Crypto capital gains worksheet, lot by lot, from an exchange export",
-  description: "Builds a lot-by-lot gains worksheet from an exchange or wallet export of buys and sales (.csv or .xlsx): each sale is matched to the lots it came from under the method chosen (first in, first out, or highest cost first), giving asset, quantity, date acquired, date disposed, proceeds, cost basis and gain or loss per row, plus the lots still held. A second lot engine written a different way has to agree; quantity and cost are proved conserved per asset and per lot, each sale's proceeds are split by quantity to the cent, and a sale larger than the holdings before it is listed and never given a zero basis. Transfers, rewards and swaps are listed, not matched; lots are pooled per asset across accounts. Use it when someone needs gains and losses or cost basis per sale worked out from their own trade history, as at tax time. Not a tax form, it does not pick the method, and it does not say what to report.",
+  description: "Builds a lot-by-lot gains worksheet from an exchange or wallet export of buys and sales (.csv or .xlsx): " +
+    "each sale is matched to the lots it came from under the method chosen (first in, first out, or highest " +
+    "cost first), giving asset, quantity, dates, proceeds, cost basis and gain or loss per row, plus the " +
+    "lots still held. A second lot engine written a different way has to agree; quantity and cost are proved " +
+    "conserved per asset and per lot, each sale's proceeds are split by quantity to the cent, and a sale " +
+    "larger than the holdings is listed, never given a zero basis. Transfers, rewards and swaps are listed, " +
+    "not matched (a Convert row is read as a sale and a purchase only in a recognised exchange layout whose " +
+    "cells show the value received); lots are pooled per asset across accounts. Use it when someone needs " +
+    "gains and losses or cost basis per sale worked out from their own trade history, as at tax time. Not " +
+    "a tax form, it does not pick the method, and it does not say what to report.",
   question: "Can you work out my crypto capital gains from this exchange export, first in first out, with fees included?",
   inputs: [
     {
       name: "tradeExport",
       kind: "file",
       label: "Trade export",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date (and time), type (buy or sell), asset, quantity and total cost or proceeds are needed; fee and account are used when present. Rows of any other type (transfers, rewards, conversions or swaps) are listed and not used. In a workbook, a sheet named Trades is the one read.",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per transaction: date (and time), type (buy or sell), asset, quantity and total cost or proceeds are needed; fee and account are used when present. Rows of any other type (transfers, rewards, conversions or swaps) are listed and not used, except Convert rows in an exchange history whose layout is recognised from its header and whose own cells show the value received, each read as a sale and a purchase from its Notes; in any other file a Convert row is listed and not used. In a workbook, a sheet named Trades is the one read.",
       required: true
     },
     { name: "method", kind: "choice", label: "Lot method", choices: METHOD_CHOICES, description: '"first in first out" takes the oldest lot first; "highest cost first" takes the lot with the highest cost per unit first. The person chooses; it is not picked for them.', required: true },
@@ -3137,7 +2805,8 @@ var capitalGains = {
     const summary = [
       `${METHOD_NAMES[method]}, fees ${feeHandling === "adjust" ? "added to cost and subtracted from proceeds" : "left out"}: ${sales} sale(s) matched into ${r.rows.length} worksheet row(s). Proceeds ${formatUSD(r.totalProceeds)}, cost basis ${formatUSD(r.totalCostBasis)}, gain or loss ${formatUSD(r.totalGain)}.`,
       stillHeld,
-      x.otherRows ? `${x.otherRows} row(s) that are neither a buy nor a sale (transfers, rewards, conversions or swaps of one coin into another) are not used; they are listed on the certificate.` : "",
+      x.converts ? `${x.converts} Convert row(s) were each read as a sale of the asset given up and a purchase of the asset received, both at the value received with no fee taken off either; they are listed on the certificate.` : "",
+      x.otherRows ? `${x.otherRows} row(s) that are neither a buy nor a sale (transfers, rewards, spends, and conversions or swaps not read as trades) are not used; they are listed on the certificate.` : "",
       "Lots are pooled per asset across every account or wallet in the file."
     ].filter(Boolean);
     return {
@@ -3147,7 +2816,7 @@ var capitalGains = {
         { name: "Sales with no lot", rows: t.shortfalls },
         { name: "Lots still held", rows: t.remaining }
       ],
-      checks: [...r.checks, ...sheetRowChecks(problems, x.skipped)]
+      checks: [...r.checks, ...x.checks, ...sheetRowChecks(problems, x.skipped)]
     };
   },
   examples: [
@@ -3162,6 +2831,16 @@ var capitalGains = {
       args: { tradeExport: "fixture:crypto/exchange-trades.csv", method: "highest cost first", fees: "added" },
       verified: true,
       contains: ["cost basis $41,041.00", "gain or loss $9,908.00"]
+    },
+    {
+      label: "An exchange history with a subtotal and a total with fees, and a Convert row listing the coin given up, its value received written past the cent: verified, the rounding and the Convert row listed in warnings",
+      args: {
+        tradeExport: "Timestamp,Transaction Type,Asset,Quantity Transacted,Spot Price Currency,Spot Price at Transaction,Subtotal,Total (inclusive of fees and/or spread),Fees and/or Spread,Notes\n2023-01-10T10:00:00Z,Buy,DOT,20,USD,5.25,105.00,106.99,1.99,Bought 20 DOT\n2023-02-11T11:00:00Z,Convert,DOT,8,USD,6.19,48.788,49.52,0.732000,Converted 8 DOT to 3.5 ATOM\n2023-03-12T12:00:00Z,Sell,ATOM,1.5,USD,14.00,21.00,20.69,0.310000,Sold 1.5 ATOM\n",
+        method: "first in first out",
+        fees: "added"
+      },
+      verified: true,
+      contains: ["2 sale(s) matched into 2 worksheet row(s). Proceeds $69.48, cost basis $63.71, gain or loss $5.77.", "1 Convert row(s) were each read as a sale", "the rounding changed the figures used by +$0.002 in all", "full precision): row(s) 3", "2 ATOM carrying $27.88 of cost basis"]
     },
     {
       label: "A sale larger than the holdings before it is not verified",
@@ -3183,14 +2862,14 @@ var holdingPeriod = {
   section: "crypto",
   kind: "tool",
   title: "Short-term and long-term split of a crypto gains worksheet",
-  description: "Splits a lot-by-lot gains worksheet (.csv or .xlsx, one row per lot sold with date acquired, date disposed, proceeds and cost basis) into rows held one year or less and rows held more than one year, often called short-term and long-term, with the row count, proceeds, cost basis and gain or loss of each group, and every row with its days held and the date its one-year line falls on. The one-year line is worked out two ways that have to agree on every row (the count starts the day after the date acquired), group totals are added a second way, a gain column or total line in the file is checked against the rows, and rows disposed within a day of the line are flagged. Use it when someone asks how much of their crypto gain is short-term and how much long-term, from a worksheet they already have. Not for building the worksheet from raw trades or for tax rates, and it does not say which rule applies or what to report.",
+  description: "Splits a lot-by-lot gains worksheet (.csv or .xlsx, one row per lot sold with date acquired, date disposed, proceeds and cost basis) into rows held one year or less and rows held more than one year, often called short-term and long-term, with the row count, proceeds, cost basis and gain or loss of each group, and every row with its days held and the date its one-year line falls on. The one-year line is worked out two ways that have to agree on every row (the count starts the day after the date acquired), group totals are added a second way, the file's own gain, term and total line are checked against the rows (a gain a cent off is listed as rounding), and rows within a day of the line are flagged. Use it when someone asks how much of their crypto gain is short-term and how much long-term, from a worksheet they already have. Not for building the worksheet from raw trades or for tax rates, and it does not say which rule applies or what to report.",
   question: "How much of my crypto gain this year is short-term and how much is long-term? Here is my gains worksheet.",
   inputs: [
     {
       name: "gainsWorksheet",
       kind: "file",
       label: "Gains worksheet",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per lot sold: date acquired, date disposed, proceeds and cost basis are needed; asset, quantity and a gain or loss column are used when present. A total line is checked against the rows. A blank cost basis is unreadable, never zero.",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with one row per lot sold: date acquired, date disposed, proceeds and cost basis are needed; asset, quantity, a gain or loss column and a holding period column (short term or long term) are used when present. A total line is checked against the rows. A blank cost basis is unreadable, never zero. A tax program's capital gains report, with its title line above the header, reads as it is.",
       required: true
     },
     columnsInput("Gains worksheet", HELD_COLUMNS)
@@ -3210,7 +2889,7 @@ var holdingPeriod = {
         { name: "By holding period", rows: t.summary },
         { name: "Rows", rows: t.rows }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      checks: [...r.checks, ...cxHeldTitleChecks(x.title, x.rows), ...sheetRowChecks(x.problems, x.skipped)]
     };
   },
   examples: [
@@ -3228,6 +2907,26 @@ var holdingPeriod = {
         "| 204 | 2025-03-11 | One year or less |",
         "Within a day of the line, where one day decides the group: row(s) 3"
       ]
+    },
+    {
+      label: "A tax program's capital gains report (title line, its own gain and holding period columns), two gains a cent off from the program's rounding: verified, the cent listed in a warning",
+      args: {
+        gainsWorksheet: "Capital gains report 2025\n\nDate Sold,Date Acquired,Asset,Amount,Cost (USD),Proceeds (USD),Gain / loss,Notes,Wallet Name,Holding period\n03/14/2025 09:30,01/02/2025 18:05,ADA,150.25,98.12,120.47,22.35,,Example Wallet,Short term\n07/21/2025 14:00,05/30/2025 08:15,DOT,12.5,61.40,58.93,-2.46,,Example Wallet,Short term\n11/02/2025 23:59,10/15/2023 12:00,LINK,8,40.00,105.21,65.22,,Example Exchange,Long term\n"
+      },
+      verified: true,
+      contains: [
+        "One year or less: 2 row(s), proceeds $179.40, cost basis $159.52, gain or loss $19.88",
+        "More than one year: 1 row(s), proceeds $105.21, cost basis $40.00, gain or loss $65.21",
+        "2 one cent high and 0 one cent low, a net difference of +$0.02",
+        "row(s) 5, 6",
+        "Every date disposed falls in 2025, the year on the file's title line (row 1)"
+      ]
+    },
+    {
+      label: "A report whose own holding period names the other group, away from the one-year line, is not verified",
+      args: { gainsWorksheet: "Date Sold,Date Acquired,Asset,Amount,Cost (USD),Proceeds (USD),Gain / loss,Holding period\n11/02/2025 23:59,10/15/2023 12:00,LINK,8,40.00,105.21,65.21,Short term\n" },
+      verified: false,
+      failedCheck: "hp-listed-term"
     },
     {
       label: "A total line that does not equal the rows is not verified",
@@ -3303,7 +3002,7 @@ var proceedsTieOut = {
     const mapping = mapColumns(file, TIE_OUT_TRADE_COLUMNS, values.columns, "Trade or sales export");
     const x = cxExtractTrades(file.rows, mapping, mapping.columns.type < 0 ? "sell" : void 0);
     const disposals = cxDisposalsFrom(x.trades, values.proceedsLessFees === true);
-    const buys = x.trades.filter((t2) => t2.side === "buy");
+    const buys = x.trades.filter((t2) => t2.side === "buy" && !t2.convert);
     const skipped = [...x.skipped, ...buys.map((t2) => ({ rowNumber: t2.rowNumber, reason: "a buy (only sales are added up)" }))].sort((a, b) => a.rowNumber - b.rowNumber);
     const otherRows = x.otherRows + buys.length;
     if (disposals.length === 0) {
@@ -3344,7 +3043,8 @@ var proceedsTieOut = {
     const summary = [
       `${r.count} sale(s) in the export add up to ${formatUSD(r.totalProceeds)} against ${formatUSD(r.reportedProceeds)} typed from the statement, a difference of ${formatUSD(r.difference)}.`,
       `By asset: ${list(r.byAsset)}. By month: ${list(r.byMonth)}.`,
-      otherRows ? `${otherRows} row(s) that are not sales (buys, transfers, rewards, conversions or swaps) are not added up; they are listed on the certificate.` : "",
+      x.converts ? `${x.converts} Convert row(s): the asset given up is added up as a sale at the value received, with no fee taken off; the asset received is not a sale.` : "",
+      otherRows ? `${otherRows} row(s) that are not sales (buys, transfers, rewards, spends, and conversions or swaps not read as trades) are not added up; they are listed on the certificate.` : "",
       values.proceedsLessFees === true ? "Each sale's proceeds are its amount minus its fee." : "Proceeds are taken as written in the export."
     ].filter(Boolean);
     return {
@@ -3354,7 +3054,7 @@ var proceedsTieOut = {
         { name: "By asset", rows: t.byAsset },
         { name: "By month", rows: t.byMonth }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, skipped)]
+      checks: [...r.checks, ...x.checks, ...sheetRowChecks(x.problems, skipped)]
     };
   },
   examples: [
@@ -3446,18 +3146,11 @@ var CRYPTO = [capitalGains, proceedsTieOut, holdingPeriod, averageCost, tradeLog
 var CRYPTO_NOT_FOR_AGENTS = [];
 
 export {
-  assertCents,
-  formatUSD,
   writeXlsx,
   readXlsx,
   parseCivilDate,
   AgentInputError,
   checkValue,
-  CheckList,
-  passedAll,
-  failures,
-  certify,
-  certificateText,
   isVerified,
   present,
   beginColumnLog,
