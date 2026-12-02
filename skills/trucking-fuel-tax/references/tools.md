@@ -51,7 +51,7 @@ node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs truck_miles_per_gallon_by_unit -
 
 Inputs:
 - `--milesFile` (needed): Miles file. A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a miles column, as trip rows or a summary; rows of one unit are added together. A workbook with a sheet named Miles is read from that sheet.
-- `--fuelFile` (needed): Fuel file. A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a gallons column; an amount column and a date column are used when present. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.
+- `--fuelFile` (needed): Fuel file. A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a gallons column; an amount column and a date column are used when present (with no amount column, no dollars are shown). A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.
 - `--totalMiles` (optional): Total miles. Optional. Total miles from the person's own summary, up to 3 decimal places, compared with the miles file.
 - `--totalGallons` (optional): Total gallons. Optional. Total gallons from the person's own summary, up to 3 decimal places, compared with the fuel file.
 - `--mpgLow` (optional): Lowest miles per gallon. Optional. With "mpgHigh", a band set by the person: units outside it are listed as a warning. Up to 2 decimals.

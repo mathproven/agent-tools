@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -25,10 +25,20 @@ import {
   trkExtractFuelCard,
   trkExtractMiles,
   trkFuelAmountColumnChecks,
+  trkFuelHasAmountHeader,
   trkFuelReadChecks,
   trkGuessFuelColumns,
   trkGuessMilesColumns,
+  trkHasRowTotal,
+  trkIsDateCell,
+  trkIsKilometreCell,
+  trkIsMilesCell,
+  trkIsStateCell,
+  trkKeyColumns,
   trkParseRateText,
+  trkRepeatedBlocks,
+  trkRowsAboveHeader,
+  trkRowsAhead,
   warnings
 } from "./input.mjs";
 
@@ -2651,29 +2661,70 @@ var UNIT_MILES_SYNONYMS = {
 function trkGuessUnitMilesColumns(rows, atHeaderRow) {
   return sheetGuessColumns(rows, TRK_UNIT_MILES_ROLES, UNIT_MILES_SYNONYMS, atHeaderRow);
 }
+var JURISDICTION_HEADER_WORDS = ["jurisdiction", "state", "state province", "province", "state code", "juris"];
+var isUnitMilesWord = (cell, role) => UNIT_MILES_SYNONYMS[role].includes(sheetNormalizeHeader(cell));
+var isMilesHeaderWord = (cell) => isUnitMilesWord(cell, "miles") || ["total miles", "miles", "distance", "mileage", "taxable miles"].includes(sheetNormalizeHeader(cell));
+var isKeyHeaderWord = (cell) => isUnitMilesWord(cell, "unit") || JURISDICTION_HEADER_WORDS.includes(sheetNormalizeHeader(cell));
 function trkExtractUnitMiles(rows, mapping) {
   const c = mapping.columns;
   for (const role of TRK_UNIT_MILES_ROLES) if (c[role] < 0) throw new Error(`Choose the column that holds: ${TRK_UNIT_MILES_LABELS[role]}.`);
   const out = { rows: [], problems: [], skipped: [] };
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
+  const header = rows[mapping.headerRow] ?? [];
+  const stateCol = header.findIndex((h) => JURISDICTION_HEADER_WORDS.includes(sheetNormalizeHeader(h)));
+  const dateCol = header.findIndex((h) => sheetNormalizeHeader(h) === "date");
+  out.problems.push(
+    ...trkRowsAboveHeader(rows, mapping.headerRow, (cells) => cells.some(isMilesHeaderWord) && cells.some(isKeyHeaderWord), [
+      [{ col: stateCol, is: trkIsStateCell }, { col: c.miles, is: trkIsMilesCell }],
+      [{ col: dateCol, is: trkIsDateCell }, { col: c.miles, is: trkIsMilesCell }]
+    ])
+  );
+  const isHeader = (cells) => isUnitMilesWord(sheetCell(cells, c.unit), "unit") || isMilesHeaderWord(sheetCell(cells, c.miles)) || cells.some(isMilesHeaderWord) && cells.some(isKeyHeaderWord);
+  const data = sheetDataRows(rows, mapping.headerRow);
+  const isTotalLine = (cells) => {
+    const unitText = sheetCell(cells, c.unit);
+    return sheetIsTotalWord(unitText) || !unitText && cells.some(sheetIsTotalWord);
+  };
+  const kinds = data.map(({ cells }) => isHeader(cells) ? "header" : isTotalLine(cells) ? "total" : sheetCell(cells, c.miles) ? "data" : "none");
+  const ahead = trkRowsAhead(kinds);
+  const isLabel = (index) => {
+    const filled = data[index].cells.map((cell) => cell.trim()).filter((cell) => cell !== "");
+    return filled.length > 0 && filled.some((cell) => /[A-Za-z]/.test(cell)) && !filled.some((cell) => /\d/.test(cell));
+  };
+  const repeated = trkRepeatedBlocks(data, kinds, isLabel, (index) => trkUnitName(sheetCell(data[index].cells, c.unit)));
+  for (const rowNumber of repeated.blankRows) {
+    out.problems.push({ rowNumber, reason: "a blank line between two blocks of miles that name the same units: the rows under it may be a second table with no header of its own, which may repeat miles" });
+  }
+  data.forEach(({ rowNumber, cells }, index) => {
     const unitText = sheetCell(cells, c.unit);
     const milesText3 = sheetCell(cells, c.miles);
-    if (sheetIsTotalWord(unitText) || !unitText && cells.some(sheetIsTotalWord)) {
-      out.skipped.push({ rowNumber, reason: "total line" });
-      continue;
+    if (kinds[index] === "header") {
+      out.problems.push({ rowNumber, reason: "a header row inside the miles: the file holds more than one table, which may repeat miles or hold others" });
+      return;
+    }
+    if (kinds[index] === "total") {
+      if (ahead.nextPastTotals[index]) out.problems.push({ rowNumber, reason: "a total line with more miles under it: the file holds a second table with no header of its own, which may repeat miles" });
+      else out.skipped.push({ rowNumber, reason: "total line" });
+      return;
     }
     if (!milesText3) {
-      out.skipped.push({ rowNumber, reason: "no miles" });
-      continue;
+      if (repeated.labels.has(index)) {
+        const filled = cells.map((cell) => cell.trim()).filter((cell) => cell !== "");
+        out.problems.push({ rowNumber, reason: `a line with no miles between rows of miles ("${filled.join(" ")}"): the rows under it may be another table, which may repeat miles` });
+      } else {
+        out.skipped.push({ rowNumber, reason: "no miles" });
+      }
+      return;
     }
     try {
+      if (trkHasRowTotal(cells, trkKeyColumns(header, [c.unit, 0]), true)) throw new Error("a row with a total word in it: it may repeat miles already read");
+      if (cells.some((cell, i) => i !== c.miles && trkIsKilometreCell(cell))) throw new Error("a row that names kilometres: its distance may not be in miles");
       const milesK = scaledParseNumber(milesText3, 3, "miles");
       if (milesK < 0) throw new Error("miles are negative");
       out.rows.push({ rowNumber, unit: trkUnitName(unitText), milesK });
     } catch (err2) {
       out.problems.push({ rowNumber, reason: err2 instanceof Error ? err2.message : "could not be read" });
     }
-  }
+  });
   return out;
 }
 function byUnitName(a, b) {
@@ -2809,12 +2860,13 @@ function trkUnitMpg(input) {
   );
   return { ...report, checks: checks.all };
 }
-function trkUnitMpgTable(r) {
+function trkUnitMpgTable(r, withAmounts = true) {
   const mpg = (hundredths) => hundredths === null ? "" : scaledFormat(hundredths, 2);
+  const amount = (cents) => withAmounts ? [toDecimal(cents)] : [];
   return [
-    ["Unit", "Miles", "Gallons", "Fuel amount", "Miles per gallon"],
-    ...r.rows.map((u) => [u.unit, scaledFormat(u.milesK, 3, true), scaledFormat(u.gallonsK, 3), toDecimal(u.amount), mpg(u.mpgHundredths)]),
-    ["Fleet total", scaledFormat(r.totalMilesK, 3, true), scaledFormat(r.totalGallonsK, 3), toDecimal(r.totalAmount), mpg(r.fleetMpgHundredths)]
+    ["Unit", "Miles", "Gallons", ...withAmounts ? ["Fuel amount"] : [], "Miles per gallon"],
+    ...r.rows.map((u) => [u.unit, scaledFormat(u.milesK, 3, true), scaledFormat(u.gallonsK, 3), ...amount(u.amount), mpg(u.mpgHundredths)]),
+    ["Fleet total", scaledFormat(r.totalMilesK, 3, true), scaledFormat(r.totalGallonsK, 3), ...amount(r.totalAmount), mpg(r.fleetMpgHundredths)]
   ];
 }
 
@@ -3561,7 +3613,7 @@ var unitMpg = {
       name: "fuelFile",
       kind: "file",
       label: "Fuel file",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a gallons column; an amount column and a date column are used when present. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and a unit (truck) column and a gallons column; an amount column and a date column are used when present (with no amount column, no dollars are shown). A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.",
       required: true
     },
     { name: "totalMiles", kind: "number", label: "Total miles", description: "Optional. Total miles from the person's own summary, up to 3 decimal places, compared with the miles file.", required: false },
@@ -3579,7 +3631,8 @@ var unitMpg = {
     const milesFile = preferSheet(oneFile(files, "milesFile"), MILES_SHEET);
     const fuelFile = preferSheet(oneFile(files, "fuelFile"), FUEL_SHEET);
     const m = trkExtractUnitMiles(milesFile.rows, mapColumns(milesFile, UNIT_MILES_COLUMNS, values.milesColumns, "Miles file"));
-    const f = trkExtractFuelCard(fuelFile.rows, mapColumns(fuelFile, UNIT_FUEL_COLUMNS, values.fuelColumns, "Fuel file"));
+    const fuelMap = mapColumns(fuelFile, UNIT_FUEL_COLUMNS, values.fuelColumns, "Fuel file");
+    const f = trkExtractFuelCard(fuelFile.rows, fuelMap);
     const problems = [...tagged(m.problems, "miles file"), ...tagged(f.problems, "fuel file")];
     const skipped = [...tagged(m.skipped, "miles file"), ...tagged(f.skipped, "fuel file")];
     const input = {
@@ -3592,11 +3645,13 @@ var unitMpg = {
     };
     const r = trkUnitMpg(input);
     const checks = [...r.checks, ...trkVerifyUnitMpg(input, r), ...trkFuelReadChecks(f.rows), ...sheetRowChecks(problems, skipped)];
+    const withAmounts = fuelMap.columns.amount >= 0;
+    const noAmountWhy = trkFuelHasAmountHeader(fuelFile.rows[fuelMap.headerRow] ?? []) ? 'no amount column was chosen; name it with "fuelColumns"' : "the fuel file has no amount column";
     const named = r.rows.filter((u) => u.unit !== TRK_NO_UNIT).length;
     const fleet = r.fleetMpgHundredths === null ? "not shown, because total gallons are not more than zero" : scaledFormat(r.fleetMpgHundredths, 2);
     return {
-      summary: `${named} unit(s)${named === r.rows.length ? "" : ", and one group of rows with no unit"}: ${qty(r.totalMilesK, 3, true)} miles, ${qty(r.totalGallonsK, 3)} gallons and ${formatUSD(r.totalAmount)} of fuel in all. Fleet miles per gallon (total miles divided by total gallons, rounded to 2 decimals, half away from zero): ${fleet}. ${m.rows.length} miles row(s) and ${f.rows.length} fuel row(s) were used. A unit with no gallons has a blank for miles per gallon.`,
-      tables: [{ name: "By unit", rows: trkUnitMpgTable(r) }],
+      summary: `${named} unit(s)${named === r.rows.length ? "" : ", and one group of rows with no unit"}: ${qty(r.totalMilesK, 3, true)} miles, ${qty(r.totalGallonsK, 3)} gallons${withAmounts ? ` and ${formatUSD(r.totalAmount)} of fuel` : ""} in all${withAmounts ? "" : ` (no dollars are shown: ${noAmountWhy})`}. Fleet miles per gallon (total miles divided by total gallons, rounded to 2 decimals, half away from zero): ${fleet}. ${m.rows.length} miles row(s) and ${f.rows.length} fuel row(s) were used. A unit with no gallons has a blank for miles per gallon.`,
+      tables: [{ name: "By unit", rows: trkUnitMpgTable(r, withAmounts) }],
       checks
     };
   },

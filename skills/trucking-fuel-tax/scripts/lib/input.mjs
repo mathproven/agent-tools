@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -457,6 +457,7 @@ var JURISDICTION_NAMES = [
   ["YT", "Yukon"]
 ];
 var CODE_OF_NAME = new Map(JURISDICTION_NAMES.map(([code, name]) => [trkJurisdiction(name), code]));
+var JURISDICTION_CODES = new Set(JURISDICTION_NAMES.map(([code]) => code));
 function trkJurisdictionCode(raw) {
   const j = trkJurisdiction(raw);
   return CODE_OF_NAME.get(j) ?? j;
@@ -465,10 +466,99 @@ function trkJurisdictionFromLocation(location) {
   const m = /(?:,\s*([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?|\s([A-Za-z]{2})\s+\d{5}(?:-\d{4})?)\s*$/.exec(location.trim());
   return m ? (m[1] ?? m[2]).toUpperCase() : "";
 }
-function trkPickColumn(header, words, taken, allowed) {
+function trkIsKnownJurisdiction(cell) {
+  return JURISDICTION_CODES.has(trkJurisdictionCode(cell));
+}
+var isKnownJurisdiction = trkIsKnownJurisdiction;
+var TOTAL_TOKEN = /^(?:[a-z0-9]*(?:totals?|ttls?)|sums?|(?:totals?|ttls?)\d+)$/;
+var words = (cell) => cell.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w !== "");
+function trkHasTotalWord(cell) {
+  return words(cell).some((w) => TOTAL_TOKEN.test(w));
+}
+var hasTotalWord = trkHasTotalWord;
+var isTotalLabel = sheetIsTotalWord;
+function trkIsExactTotal(cell) {
+  return /^(?:grand\s+|sub[-\s]?)?totals?\s*:?$/i.test(cell.trim());
+}
+function trkHasRowTotal(cells, keyCols, othersStartingWithTotal = false) {
+  return cells.some((cell, i) => keyCols.includes(i) ? hasTotalWord(cell) : trkIsExactTotal(cell) || othersStartingWithTotal && sheetIsTotalWord(cell));
+}
+var KEY_HEADER = /\b(?:unit|truck|tractor|vehicle|equipment|date)\b/;
+var NOT_A_KEY_HEADER = /\b(?:miles|mileage|distance|odometer|odo|reading|price|cost|amount|total|gallons|qty|quantity|units)\b/;
+function trkKeyColumns(header, cols) {
+  const named = header.map((h, i) => {
+    const n = sheetNormalizeHeader(h);
+    return KEY_HEADER.test(n) && !NOT_A_KEY_HEADER.test(n) ? i : -1;
+  });
+  return [...new Set([...cols, ...named].filter((i) => i >= 0))];
+}
+function trkRepeatedBlocks(data, kinds, isLabel, keyOf) {
+  const blocks = [];
+  let open = false;
+  let cut = { label: -1, blank: -1, hard: false };
+  data.forEach((row, i) => {
+    if (i > 0 && row.rowNumber > data[i - 1].rowNumber + 1) {
+      open = false;
+      if (cut.blank < 0) cut.blank = data[i - 1].rowNumber + 1;
+    }
+    const kind = kinds[i];
+    if (kind === "header" || kind === "total") {
+      open = false;
+      cut.hard = true;
+    } else if (kind === "none") {
+      if (isLabel(i)) {
+        open = false;
+        cut.label = i;
+      }
+    } else if (kind === "data") {
+      if (!open) {
+        blocks.push({ keys: /* @__PURE__ */ new Set(), ...cut });
+        cut = { label: -1, blank: -1, hard: false };
+        open = true;
+      }
+      const key = keyOf(i);
+      if (key !== "") blocks[blocks.length - 1].keys.add(key);
+    }
+  });
+  const labels = /* @__PURE__ */ new Set();
+  const blankRows = [];
+  for (let b = 1; b < blocks.length; b++) {
+    const block = blocks[b];
+    if (block.hard || block.label < 0 && block.blank < 0) continue;
+    if (![...block.keys].some((key) => blocks[b - 1].keys.has(key))) continue;
+    if (block.label >= 0) labels.add(block.label);
+    else blankRows.push(block.blank);
+  }
+  return { labels, blankRows };
+}
+function trkIsKilometreCell(cell) {
+  return /^(?:km|kms|kilomet(?:er|re)s?)\.?$/i.test(cell.trim());
+}
+function trkRowsAhead(kinds) {
+  const next = [];
+  const nextPastTotals = [];
+  for (let k = kinds.length - 1, ahead = false, aheadPastTotals = false; k >= 0; k--) {
+    next[k] = ahead;
+    nextPastTotals[k] = aheadPastTotals;
+    if (kinds[k] !== "none") ahead = kinds[k] === "data";
+    if (kinds[k] !== "none" && kinds[k] !== "total") aheadPastTotals = kinds[k] === "data";
+  }
+  return { first: kinds.indexOf("data"), next, nextPastTotals };
+}
+var isNumberCell = (cell) => /^\(?[-+−]?\$?(?:\d{1,3}(?:,\d{3})+|\d*)(?:\.\d+)?\)?$/.test(cell.trim()) && /\d/.test(cell);
+var isDateCell = (cell) => cell.trim() !== "" && !isNumberCell(cell) && readsAsDate(cell);
+var readsAsDate = (cell) => {
+  try {
+    pmCellToIsoDate(cell);
+    return true;
+  } catch {
+    return false;
+  }
+};
+function trkPickColumn(header, words2, taken, allowed) {
   const names = header.map(sheetNormalizeHeader);
   for (const exact of [true, false]) {
-    for (const word of words) {
+    for (const word of words2) {
       const col = names.findIndex((n, i) => !taken.has(i) && n !== "" && allowed(n, i) && (exact ? n === word : ` ${n} `.includes(` ${word} `)));
       if (col >= 0) return col;
     }
@@ -503,35 +593,81 @@ function trkMilesOfCell(text) {
   return scaledParseNumber(unit ? unit[1] : text, 3, "miles");
 }
 var isMilesWord = (cell, role) => MILES_SYNONYMS[role].includes(sheetNormalizeHeader(cell));
-var TOTAL_WORD = /\b(?:total|totals|subtotal|subtotals|sum)\b/i;
+function trkRowsAboveHeader(rows, headerRow, isHeaderRow, shapes) {
+  const out = [];
+  for (let i = 0; i < headerRow; i++) {
+    const cells = (rows[i] ?? []).map((cell) => cell.trim());
+    if (isHeaderRow(cells)) {
+      out.push({ rowNumber: i + 1, reason: "a header row above the one read: the file holds more than one table" });
+    } else if (shapes.some((shape) => shape.length > 0 && shape.every(({ col, is }) => col >= 0 && is(cells[col] ?? "")))) {
+      out.push({ rowNumber: i + 1, reason: "a row above the header shaped like the rows under it: the file holds a table above the one read" });
+    }
+  }
+  return out;
+}
+var trkIsStateCell = (cell) => isKnownJurisdiction(cell);
+var trkIsDateCell = (cell) => isDateCell(cell);
+var trkIsMilesCell = (cell) => isMilesNumber(cell);
+var trkIsNumberCell = (cell) => isNumberCell(cell);
+var isMilesNumber = (cell) => {
+  if (!/\d/.test(cell)) return false;
+  try {
+    trkMilesOfCell(cell);
+    return true;
+  } catch {
+    return false;
+  }
+};
 function trkExtractMiles(rows, mapping) {
   const c = mapping.columns;
   for (const role of TRK_MILES_ROLES) if (c[role] < 0) throw new Error(`Choose the column that holds: ${TRK_MILES_LABELS[role]}.`);
   const out = { rows: [], problems: [], skipped: [] };
   const isHeader = (cells) => isMilesWord(sheetCell(cells, c.jurisdiction), "jurisdiction") || isMilesWord(sheetCell(cells, c.miles), "miles") || cells.some((cell) => isMilesWord(cell, "jurisdiction")) && cells.some((cell) => isMilesWord(cell, "miles"));
-  for (let i = 0; i < mapping.headerRow; i++) {
-    const cells = rows[i] ?? [];
-    if (cells.some((cell) => isMilesWord(cell, "jurisdiction") || isMilesWord(cell, "miles"))) {
-      out.problems.push({ rowNumber: i + 1, reason: "a header row above the one read: the file holds more than one table" });
-    }
+  const headerWords = (cells) => cells.some((cell) => cell !== "" && (isMilesWord(cell, "jurisdiction") || isMilesWord(cell, "miles")));
+  out.problems.push(...trkRowsAboveHeader(rows, mapping.headerRow, headerWords, [[{ col: c.jurisdiction, is: isKnownJurisdiction }, { col: c.miles, is: isMilesNumber }]]));
+  const data = sheetDataRows(rows, mapping.headerRow);
+  const keyCols = trkKeyColumns(rows[mapping.headerRow] ?? [], [c.jurisdiction, 0]);
+  const isTotalLine = (cells) => {
+    const jurisdictionText = sheetCell(cells, c.jurisdiction);
+    return isTotalLabel(jurisdictionText) || jurisdictionText === "" && trkIsExactTotal(sheetCell(cells, 0));
+  };
+  const kinds = data.map(({ cells }) => isHeader(cells) ? "header" : isTotalLine(cells) ? "total" : sheetCell(cells, c.miles) ? "data" : "none");
+  const { nextPastTotals: milesNextPastTotals } = trkRowsAhead(kinds);
+  const isLabel = (index) => {
+    const cells = data[index].cells;
+    const jurisdictionText = sheetCell(cells, c.jurisdiction);
+    const filled = cells.filter((cell) => cell.trim() !== "");
+    return jurisdictionText !== "" ? !isKnownJurisdiction(jurisdictionText) : filled.length === 1 && /[A-Za-z]/.test(filled[0]);
+  };
+  const repeated = trkRepeatedBlocks(data, kinds, isLabel, (index) => trkJurisdictionCode(sheetCell(data[index].cells, c.jurisdiction)));
+  for (const rowNumber of repeated.blankRows) {
+    out.problems.push({ rowNumber, reason: "a blank line between two blocks of miles that name the same states: the rows under it may be a second table with no header of its own, which may repeat miles" });
   }
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    if (isHeader(cells)) {
+  data.forEach(({ rowNumber, cells }, index) => {
+    if (kinds[index] === "header") {
       out.problems.push({ rowNumber, reason: "a header row inside the miles: the file holds more than one table, which may repeat miles or hold others" });
-      continue;
+      return;
     }
-    const jurisdiction = trkJurisdictionCode(sheetCell(cells, c.jurisdiction));
+    const jurisdictionText = sheetCell(cells, c.jurisdiction);
+    const jurisdiction = trkJurisdictionCode(jurisdictionText);
     const milesText = sheetCell(cells, c.miles);
-    if (sheetIsTotalWord(jurisdiction)) {
-      out.skipped.push({ rowNumber, reason: "total line" });
-      continue;
+    if (kinds[index] === "total") {
+      if (milesNextPastTotals[index]) out.problems.push({ rowNumber, reason: "a total line with more miles under it: the file holds a second table with no header of its own, which may repeat miles" });
+      else out.skipped.push({ rowNumber, reason: "total line" });
+      return;
     }
     if (!milesText) {
-      out.skipped.push({ rowNumber, reason: "no miles" });
-      continue;
+      if (repeated.labels.has(index)) {
+        const filled = cells.filter((cell) => cell.trim() !== "");
+        out.problems.push({ rowNumber, reason: `a line with no miles between rows of miles ("${filled.join(" ").trim()}"): the rows under it may be another table, which may repeat miles` });
+      } else {
+        out.skipped.push({ rowNumber, reason: "no miles" });
+      }
+      return;
     }
     try {
-      if (cells.some((cell, i) => i !== c.jurisdiction && TOTAL_WORD.test(cell))) throw new Error("a row with a total word in it: it may repeat miles already read");
+      if (trkHasRowTotal(cells, keyCols, true)) throw new Error("a row with a total word in it: it may repeat miles already read");
+      if (cells.some((cell, i) => i !== c.miles && trkIsKilometreCell(cell))) throw new Error("a row that names kilometres: its distance may not be in miles");
       if (!jurisdiction) throw new Error("miles with no jurisdiction");
       const milesK = trkMilesOfCell(milesText);
       if (milesK < 0) throw new Error("miles are negative");
@@ -539,7 +675,7 @@ function trkExtractMiles(rows, mapping) {
     } catch (err) {
       out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
     }
-  }
+  });
   return out;
 }
 var TRK_FUEL_ROLES = ["date", "jurisdiction", "location", "gallons", "volumeUnit", "amount", "currency", "unit", "card"];
@@ -559,7 +695,7 @@ var FUEL_SYNONYMS = {
   jurisdiction: ["jurisdiction", "state", "state province", "province", "merchant state", "st"],
   location: ["location", "merchant city", "city", "merchant", "site", "merchant name", "station", "address"],
   gallons: ["gallons", "quantity", "qty", "units", "fuel gallons", "volume", "gal", "liters", "litres"],
-  volumeUnit: ["uom", "unit of measure", "units of measure", "unit type", "volume unit", "measure", "quantity unit", "fuel uom", "gallons liters", "gallons litres", "liters gallons", "litres gallons"],
+  volumeUnit: ["uom", "unit of measure", "units of measure", "unit type", "volume unit", "measure", "quantity unit", "fuel uom", "gallons liters", "gallons litres", "liters gallons", "litres gallons", "u m", "um", "u o m"],
   amount: ["total amount", "amount", "total", "net amount", "total cost", "cost", "sale amount", "gross dollars", "total dollars", "gross amount", "net dollars", "dollars"],
   currency: ["currency", "curr", "ccy", "billing currency", "currency code", "transaction currency", "iso currency", "usd cad mxn"],
   unit: ["unit", "unit number", "truck", "vehicle", "vehicle id", "unit id", "truck number"],
@@ -573,6 +709,12 @@ var WITH_TAX = /\b(?:w|with|incl|including|included|inc|after) (?:tax|taxes|vat|
 var BEFORE_TAX = /\b(?:before|excl|excluding|ex|pre) (?:tax|taxes|vat|gst|hst|pst|qst|excise)\b/;
 var isTaxPart = (n) => TAX.test(n) && !WITH_TAX.test(n) && !BEFORE_TAX.test(n);
 var notTheAmount = (n) => NEVER_THE_AMOUNT.test(n) || DISCOUNT.test(n) && !AFTER_DISCOUNT.test(n) || isTaxPart(n);
+function trkFuelHasAmountHeader(header) {
+  return header.some((h) => {
+    const n = sheetNormalizeHeader(h);
+    return n !== "" && FUEL_SYNONYMS.amount.some((word) => n === word || ` ${n} `.includes(` ${word} `));
+  });
+}
 function trkFuelAmountColumnChecks(mapping) {
   if (mapping.columns.amount >= 0) return [];
   return [
@@ -589,6 +731,7 @@ var GALLON_CELLS = ["g", "gal", "gals", "gallon", "gallons", "us gal", "us gallo
 var LITRE_CELLS = ["l", "lt", "lts", "ltr", "liter", "liters", "litre", "litres"];
 var HEADER_GALLON_WORDS = ["g", "gal", "gals", "gallon", "gallons", "usg"];
 var HEADER_LITRE_WORDS = ["l", "lt", "lts", "ltr", "ltrs", "liter", "liters", "litre", "litres"];
+var NOT_A_VOLUME = /\b(?:per|price|cost|rate|rates|ppg|ppu|ppl|amount|amt|dollars|tax|taxes|mpg|km|kms|kilometers|kilometres|miles)\b/;
 function trkVolumeUnitOfCell(text) {
   const t = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (t === "") return "";
@@ -597,12 +740,12 @@ function trkVolumeUnitOfCell(text) {
   return null;
 }
 function trkVolumeUnitOfHeader(header) {
-  const words = sheetNormalizeHeader(header).split(" ");
-  const gal = words.some((w) => HEADER_GALLON_WORDS.includes(w));
-  const litre = words.some((w) => HEADER_LITRE_WORDS.includes(w));
+  const words2 = sheetNormalizeHeader(header).split(" ");
+  const gal = words2.some((w) => HEADER_GALLON_WORDS.includes(w));
+  const litre = words2.some((w) => HEADER_LITRE_WORDS.includes(w));
   if (gal && litre) return "both";
   if (litre) return "l";
-  if (gal) return words.includes("imp") || words.includes("imperial") ? "imp" : "gal";
+  if (gal) return words2.includes("imp") || words2.includes("imperial") ? "imp" : "gal";
   return "";
 }
 function trkCurrencyOfCell(text) {
@@ -614,10 +757,10 @@ function trkCurrencyOfCell(text) {
   return null;
 }
 var HEADER_CURRENCY_MARKS = [
-  [/(?<![A-Za-z])(?:USD|US ?\$)(?![A-Za-z])/i, "USD"],
-  [/(?<![A-Za-z])(?:CAD|CDN|CAN)(?![A-Za-z])|(?<![A-Za-z])(?:CAN|CA|C) ?\$/i, "CAD"],
-  [/(?<![A-Za-z])(?:MXN|pesos?)(?![A-Za-z])|(?<![A-Za-z])MX ?\$/i, "MXN"],
-  [/(?<![A-Za-z])EUR(?![A-Za-z])/i, "EUR"],
+  [/(?<![A-Za-z])(?:USD|US ?\$|\$ ?US|U\.?S\.? dollars?)(?![A-Za-z])|(?<![A-Za-z])U\.?S\.?(?![A-Za-z])/i, "USD"],
+  [/(?<![A-Za-z])(?:CAD|CDN|CAN|canadian)(?![A-Za-z])|(?<![A-Za-z])(?:CAN|CA|C) ?\/? ?\$|\$ ?(?:CAD|CDN|CAN|CA|C)(?![A-Za-z])/i, "CAD"],
+  [/(?<![A-Za-z])(?:MXN|pesos?|mexican)(?![A-Za-z])|(?<![A-Za-z])MX ?\$|\$ ?MX(?![A-Za-z])/i, "MXN"],
+  [/(?<![A-Za-z])(?:EUR|euros?)(?![A-Za-z])/i, "EUR"],
   [/(?<![A-Za-z])GBP(?![A-Za-z])/i, "GBP"]
 ];
 function trkCurrencyOfHeader(header) {
@@ -630,23 +773,32 @@ var qualifiers = (header) => sheetNormalizeHeader(header).split(" ").filter((w) 
 var isCurrencyHeader = (header) => {
   const n = sheetNormalizeHeader(header);
   if (/^usd cad(?: mxn)?$/.test(n)) return true;
-  const words = n.split(" ").filter(Boolean);
-  if (words.some((w) => ["amount", "amt", "total", "cost", "dollars", "value", "price"].includes(w))) return false;
-  while (words.length > 1 && ["code", "type", "iso"].includes(words[words.length - 1])) words.pop();
-  return words.length > 0 && ["currency", "curr", "cur", "ccy"].includes(words[words.length - 1]);
+  const words2 = n.split(" ").filter(Boolean);
+  if (words2.some((w) => ["amount", "amt", "total", "cost", "dollars", "value", "price"].includes(w))) return false;
+  while (words2.length > 1 && ["code", "type", "iso"].includes(words2[words2.length - 1])) words2.pop();
+  return words2.length > 0 && ["currency", "curr", "cur", "ccy"].includes(words2[words2.length - 1]);
 };
 var TRK_CURRENCY_UNPAIRED = -2;
 var amountColumns = (header) => header.map((h, i) => {
   const n = sheetNormalizeHeader(h);
   return n !== "" && FUEL_SYNONYMS.amount.some((word) => n === word || ` ${n} `.includes(` ${word} `)) && !notTheAmount(n) ? i : -1;
 }).filter((i) => i >= 0);
+var SIDE_WORDS = [["billing", "billed", "bill"], ["local"], ["transaction", "trans", "txn", "tran"]];
+var sidesOf = (header) => new Set(qualifiers(header).map((w) => SIDE_WORDS.findIndex((side) => side.includes(w))).filter((i) => i >= 0));
+var namesAnotherSide = (amountHeader, currencyHeader) => {
+  const a = sidesOf(amountHeader);
+  const b = sidesOf(currencyHeader);
+  return a.size > 0 && b.size > 0 && ![...a].some((side) => b.has(side));
+};
 function trkPairedCurrencyColumn(header, amountCol) {
-  const currencyCols = header.map((h, i) => isCurrencyHeader(h) ? i : -1).filter((i) => i >= 0);
-  if (currencyCols.length === 0) return -1;
+  const anyCurrency = header.some(isCurrencyHeader);
+  const currencyCols = header.map((h, i) => isCurrencyHeader(h) && !notTheAmount(sheetNormalizeHeader(h)) ? i : -1).filter((i) => i >= 0);
+  if (currencyCols.length === 0) return anyCurrency ? null : -1;
   const amountQ = qualifiers(header[amountCol] ?? "");
   const shares = (col) => qualifiers(header[col] ?? "").some((w) => amountQ.includes(w));
   if (currencyCols.length === 1) {
     const col = currencyCols[0];
+    if (namesAnotherSide(header[amountCol] ?? "", header[col] ?? "")) return null;
     const plain = qualifiers(header[col] ?? "").length === 0 && amountQ.length === 0;
     return plain || shares(col) || amountColumns(header).length <= 1 ? col : null;
   }
@@ -658,29 +810,44 @@ function trkPairedCurrencyColumn(header, amountCol) {
   }
   return null;
 }
-var NOT_A_TRUCK = /\b(?:price|cost|rate|per|amount|total|ppg|ppu|gallons?|qty|quantity|units|uom|measure|type)\b/;
+var isCashColumn = (h) => {
+  const n = sheetNormalizeHeader(h);
+  return /\b(?:cash|advance|advances)\b/.test(n) && !/\b(?:price|per|rate|rates|ppg|ppu)\b/.test(n);
+};
+var centsOrNull = (cell) => {
+  if (cell.trim() === "") return null;
+  try {
+    return pmCellToCents(cell);
+  } catch {
+    return null;
+  }
+};
+var NOT_A_TRUCK = /\b(?:price|cost|rate|per|amount|total|ppg|ppu|gallons?|qty|quantity|units|uom|measure|type|odometer|odo|reading|make|model|year|vin|description|desc|class|plate|mpg|miles|mileage|hours|business|org|organization|organisation|department|dept|division|branch|region|center|centre)\b/;
 function trkGuessFuelColumns(rows, atHeaderRow) {
   const m = sheetGuessColumns(rows, TRK_FUEL_ROLES, FUEL_SYNONYMS, atHeaderRow);
   const header = rows[m.headerRow] ?? [];
   const columns = { ...m.columns };
-  if (columns.volumeUnit < 0 && columns.unit >= 0 && sheetNormalizeHeader(header[columns.unit] ?? "") === "unit") {
-    const col = columns.unit;
-    if (sheetDataRows(rows, m.headerRow).some(({ cells }) => trkVolumeUnitOfCell(sheetCell(cells, col)))) {
+  if (columns.volumeUnit < 0) {
+    const data = sheetDataRows(rows, m.headerRow);
+    const col = header.findIndex((h, i) => i !== columns.gallons && ["unit", "units"].includes(sheetNormalizeHeader(h)) && data.some(({ cells }) => trkVolumeUnitOfCell(sheetCell(cells, i))));
+    if (col >= 0) {
       columns.volumeUnit = col;
-      columns.unit = -1;
+      if (columns.unit === col) columns.unit = -1;
     }
   }
   if (columns.unit < 0 || NOT_A_TRUCK.test(sheetNormalizeHeader(header[columns.unit] ?? ""))) {
     columns.unit = -1;
     columns.unit = trkPickColumn(header, FUEL_SYNONYMS.unit, trkTaken(columns, "unit"), (n) => !NOT_A_TRUCK.test(n));
   }
-  if (columns.amount >= 0 && notTheAmount(sheetNormalizeHeader(header[columns.amount] ?? ""))) {
+  const amountHeader = () => sheetNormalizeHeader(header[columns.amount] ?? "");
+  if (columns.amount >= 0 && notTheAmount(amountHeader())) {
     columns.amount = trkPickColumn(header, FUEL_SYNONYMS.amount, trkTaken(columns, "amount"), (n) => !notTheAmount(n));
   }
   if (columns.amount >= 0 && BEFORE_TAX.test(sheetNormalizeHeader(header[columns.amount] ?? ""))) {
     const withTax = trkPickColumn(header, FUEL_SYNONYMS.amount, trkTaken(columns, "amount"), (n) => WITH_TAX.test(n) && !NEVER_THE_AMOUNT.test(n));
     if (withTax >= 0) columns.amount = withTax;
   }
+  if (header.some(isCashColumn)) columns.amount = -1;
   const ownCurrency = columns.amount >= 0 ? trkCurrencyOfHeader(header[columns.amount] ?? "") : "";
   const paired = columns.amount < 0 ? -1 : trkPairedCurrencyColumn(header, columns.amount);
   columns.currency = paired ?? (ownCurrency !== "" && ownCurrency !== "both" ? -1 : TRK_CURRENCY_UNPAIRED);
@@ -705,24 +872,60 @@ function trkExtractFuelCard(rows, mapping) {
   const data = sheetDataRows(rows, mapping.headerRow);
   const unitCol = c.volumeUnit ?? -1;
   const currencyCol = c.currency ?? -1;
+  const isGallons = (cell) => isNumberCell(cell);
+  out.problems.push(
+    ...trkRowsAboveHeader(rows, mapping.headerRow, () => false, [
+      [{ col: c.date, is: isDateCell }, { col: c.gallons, is: isGallons }],
+      [{ col: c.jurisdiction, is: isKnownJurisdiction }, { col: c.gallons, is: isGallons }]
+    ])
+  );
+  const gallonsUnit = headerUnit === "" ? "gal" : headerUnit;
+  const otherVolumeCols = header.map((h, i) => {
+    const unit = trkVolumeUnitOfHeader(h);
+    return i !== c.gallons && i !== unitCol && (unit === "gal" || unit === "l") && unit !== gallonsUnit && !NOT_A_VOLUME.test(sheetNormalizeHeader(h)) ? i : -1;
+  }).filter((i) => i >= 0);
+  const amountCurrency = headerCurrency === "" ? "USD" : headerCurrency;
+  const otherAmountCols = c.amount < 0 ? [] : amountColumns(header).filter((i) => i !== c.amount);
+  const inAnotherCurrency = (col) => {
+    const code = trkCurrencyOfHeader(header[col] ?? "");
+    return code !== "" && code !== "both" && code !== amountCurrency;
+  };
+  const dated = c.date >= 0;
+  const keyCols = (cells) => [c.date, c.jurisdiction, c.unit, ...sheetCell(cells, c.jurisdiction) === "" ? [c.location] : []].filter((col) => col >= 0);
+  const kinds = data.map(({ cells }) => {
+    const dateText = sheetCell(cells, c.date);
+    if ((!dateText || isTotalLabel(dateText)) && cells.some(isTotalLabel)) return "total";
+    return sheetCell(cells, c.gallons) ? "data" : "none";
+  });
+  const { first: firstGallons, next: gallonsNext } = trkRowsAhead(kinds);
   const currencyUnpaired = currencyCol === TRK_CURRENCY_UNPAIRED;
   const unitColumnNames = unitCol >= 0 && data.some(({ cells }) => sheetCell(cells, unitCol) !== "");
   const fileHasOtherCurrency = currencyCol >= 0 && data.some(({ cells }) => {
     const code = trkCurrencyOfCell(sheetCell(cells, currencyCol));
     return code !== "" && code !== "USD";
   });
-  for (const { rowNumber, cells } of data) {
+  data.forEach(({ rowNumber, cells }, index) => {
     const gallonsText = sheetCell(cells, c.gallons);
     const dateText = sheetCell(cells, c.date);
-    if (!dateText && cells.some(sheetIsTotalWord)) {
+    if (kinds[index] === "total") {
       out.skipped.push({ rowNumber, reason: "total line" });
-      continue;
+      return;
     }
     if (!gallonsText) {
-      out.skipped.push({ rowNumber, reason: "no gallons" });
-      continue;
+      const volume = otherVolumeCols.find((col) => /[1-9]/.test(sheetCell(cells, col)));
+      const filled = cells.filter((cell) => cell.trim() !== "");
+      const wordsAlone = filled.some((cell) => /[A-Za-z]/.test(cell)) && !filled.some((cell) => /\d/.test(cell));
+      if (volume !== void 0) {
+        out.problems.push({ rowNumber, reason: `no gallons in the "${sheetCell(header, c.gallons)}" column, and the "${sheetCell(header, volume)}" column holds a volume` });
+      } else if (dated && !readsAsDate(dateText) && wordsAlone && firstGallons >= 0 && firstGallons < index && gallonsNext[index]) {
+        out.problems.push({ rowNumber, reason: `a line with no date and no gallons between purchases ("${filled.join(" ")}"): the rows under it may be a section the reader cannot place` });
+      } else {
+        out.skipped.push({ rowNumber, reason: "no gallons" });
+      }
+      return;
     }
     try {
+      if (trkHasRowTotal(cells, keyCols(cells))) throw new Error("a row with a total word in it: it may repeat purchases already read");
       if (c.date >= 0 && !dateText) throw new Error("gallons with no date");
       const place = sheetCell(cells, c.location);
       const row = {
@@ -754,6 +957,10 @@ function trkExtractFuelCard(rows, mapping) {
       }
       const amountText = sheetCell(cells, c.amount);
       const cents = amountText ? pmCellToCents(amountText) : 0;
+      const elsewhere = cents === 0 ? otherAmountCols.find((col) => Boolean(centsOrNull(sheetCell(cells, col)))) : void 0;
+      if (elsewhere !== void 0) {
+        throw new Error(`no amount in the "${sheetCell(header, c.amount)}" column, and the "${sheetCell(header, elsewhere)}" column holds one${inAnotherCurrency(elsewhere) ? " in another currency" : ""}`);
+      }
       if (cents !== 0) {
         if (currencyUnpaired) throw new Error("the file has a currency column that could not be told to belong to the amount column: choose it, or none");
         const currencyText = sheetCell(cells, currencyCol);
@@ -777,7 +984,7 @@ function trkExtractFuelCard(rows, mapping) {
     } catch (err) {
       out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
     }
-  }
+  });
   return out;
 }
 function trkRowList(items) {
@@ -863,12 +1070,26 @@ export {
   trkJurisdiction,
   trkJurisdictionCode,
   trkJurisdictionFromLocation,
+  trkIsKnownJurisdiction,
+  trkHasTotalWord,
+  trkIsExactTotal,
+  trkHasRowTotal,
+  trkKeyColumns,
+  trkRepeatedBlocks,
+  trkIsKilometreCell,
+  trkRowsAhead,
   TRK_MILES_ROLES,
   TRK_MILES_LABELS,
   trkGuessMilesColumns,
+  trkRowsAboveHeader,
+  trkIsStateCell,
+  trkIsDateCell,
+  trkIsMilesCell,
+  trkIsNumberCell,
   trkExtractMiles,
   TRK_FUEL_ROLES,
   TRK_FUEL_LABELS,
+  trkFuelHasAmountHeader,
   trkFuelAmountColumnChecks,
   TRK_CURRENCY_UNPAIRED,
   trkGuessFuelColumns,
