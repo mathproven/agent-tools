@@ -1,18 +1,23 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
   CheckList,
   EC_LEDGER_ROLES,
+  EC_NO_CURRENCY_PROBLEM,
   EC_SQUARE_TRANSACTIONS_REFUSAL,
   ecCellToIsoDate,
   ecCurrencyCode,
   ecCurrencyCounts,
+  ecCurrencyMissing,
+  ecCurrencyProblem,
+  ecCurrencySetAside,
   ecDefaultCategory,
   ecDescriptionAmount,
   ecFeeLabel,
   ecFileChecks,
+  ecFileCurrencies,
   ecGuessLedgerColumns,
   ecHeaderList,
   ecIsSettlementSummary,
@@ -21,6 +26,7 @@ import {
   ecMoneyCell,
   ecNormalizeType,
   ecRowType,
+  ecSettlementCurrenciesRefusal,
   ecUnlistedTypeCounts,
   formatUSD,
   isIsoDate,
@@ -160,9 +166,27 @@ var BK_LAYOUTS = [
   // 1 Dec 2026 (job J4b): public samples ally-a and ally-b, two owners; one header with or without spaces after the commas.
   L("ally-checking", "Ally Bank checking export", "Ally Bank", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written."),
   // 1 Dec 2026: public samples usaa-a and usaa-c, two owners, one exact header.
-  L("usaa-checking", "USAA checking export", "USAA", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written.")
+  L("usaa-checking", "USAA checking export", "USAA", "bank", "Deposits are written as positive numbers and withdrawals as negative ones, so the signs are read as written."),
+  // 1 Dec 2026, job 111 (the deeper search's samples; data/real-exports/public-samples/deep-sweep-2026-12-01-banks.md).
+  // U.S. Bank writes the same header for checking and card downloads (a 2018 card download read for the header only),
+  // so, as Wells Fargo's, the account chosen decides; its samples are checking files. Written "US Bank": the full stop
+  // in "U.S." ends a sentence for the rules check's not-affiliated reading (scripts/check-rules.mjs saysNotAffiliated).
+  // Both headers are written by other files too (sharedHeader): a file in them is not said to be the bank's.
+  { ...L("us-bank", "US Bank export", "US Bank", "bank", "Money in is written as a positive number and money out as a negative one, and each row says DEBIT or CREDIT in its Transaction column. Read as a bank account, the signs are read as written.", true), sharedHeader: true },
+  { ...L("pnc-checking", "PNC checking export", "PNC", "bank", "Withdrawals and deposits are in their own columns, both written without a sign."), sharedHeader: true },
+  // Capital One's 360 checking and savings download; its credit card download is 'capital-one-card'.
+  L("capital-one-checking", "Capital One 360 checking export", "Capital One", "bank", "Each amount is written without a sign, and its Transaction Type (Debit or Credit) says which way the money went: Debit is money out, Credit money in."),
+  L("mercury-checking", "Mercury account export", "Mercury", "bank", "Money in is written as a positive number and money out as a negative one, so the signs are read as written."),
+  L("schwab-checking", "Charles Schwab Bank checking export", "Charles Schwab Bank", "bank", "Withdrawals and deposits are in their own columns, both written without a sign.")
 ];
 var layoutOf = (id) => BK_LAYOUTS.find((l) => l.id === id);
+function bkLayoutOf(layout) {
+  const rest = layout.name.startsWith(`${layout.issuer} `) ? layout.name.slice(layout.issuer.length + 1) : layout.name;
+  return `the layout of ${layout.issuer}'s ${rest}`;
+}
+function bkLayoutSaid(match) {
+  return match.layout.sharedHeader ? `read by its columns, ${bkLayoutOf(match.layout)}` : match.layout.name;
+}
 var norm = (cell) => (cell ?? "").replace(/^\uFEFF/, "").trim().replace(/\s+/g, " ").toLowerCase();
 function normRow(row) {
   const out = (row ?? []).map(norm);
@@ -243,6 +267,51 @@ var SPECS = [
     variants: [["date", "description", "original description", "category", "amount", "status"]],
     roles: { date: "date", description: "description", amount: "amount" },
     extra: { memo: "original description", category: "category", status: "status" }
+  },
+  // Job 111 (1 Dec 2026). Each header word for word as the bank writes it (deep-sweep-2026-12-01-banks.md compares them
+  // with real downloads and third-party column guides).
+  {
+    // U.S. Bank: the merchant is in Name; Memo holds the bank's own note ("Download from usbank.com." and reference
+    // codes) and is empty in some files, so it is never the description. Transaction is DEBIT or CREDIT.
+    id: "us-bank",
+    variants: [["date", "transaction", "name", "memo", "amount"]],
+    roles: { date: "date", description: "name", amount: "amount" },
+    extra: { type: "transaction", memo: "memo" }
+  },
+  {
+    // PNC: unsigned Withdrawals and Deposits (a dollar sign and thousands commas allowed), and a running Balance.
+    id: "pnc-checking",
+    variants: [["date", "description", "withdrawals", "deposits", "balance"]],
+    roles: { date: "date", description: "description", debit: "withdrawals", credit: "deposits", balance: "balance" },
+    extra: {}
+  },
+  {
+    // Capital One 360: an unsigned Transaction Amount beside Transaction Type (Debit or Credit, read as job 103's word
+    // column), dates with two-digit years, and a running Balance.
+    id: "capital-one-checking",
+    variants: [["account number", "transaction description", "transaction date", "transaction type", "transaction amount", "balance"]],
+    roles: { date: "transaction date", description: "transaction description", amount: "transaction amount", balance: "balance" },
+    extra: { account: "account number" },
+    direction: "transaction type"
+  },
+  {
+    // Mercury: 14 columns, and since 2026 two more (Check Number, Tags). Status is Sent, Pending, Failed or Cancelled
+    // (and, by Mercury's API, Reversed or Blocked, which are not read): see STATUS_WORDS.
+    id: "mercury-checking",
+    variants: [
+      ["date (utc)", "description", "amount", "status", "source account", "bank description", "reference", "note", "last four digits", "name on card", "category", "gl code", "timestamp", "original currency"],
+      ["date (utc)", "description", "amount", "status", "source account", "bank description", "reference", "note", "last four digits", "name on card", "category", "gl code", "timestamp", "original currency", "check number", "tags"]
+    ],
+    roles: { date: "date (utc)", description: "description", amount: "amount" },
+    extra: { status: "status", account: "source account", memo: "bank description", reference: "reference", member: "name on card", category: "category", checkNumber: "check number" }
+  },
+  {
+    // Charles Schwab Bank: unsigned Withdrawal and Deposit, RunningBalance (one word) as the balance, Status Posted or
+    // Pending (a Pending row has no RunningBalance).
+    id: "schwab-checking",
+    variants: [["date", "status", "type", "checknumber", "description", "withdrawal", "deposit", "runningbalance"]],
+    roles: { date: "date", description: "description", debit: "withdrawal", credit: "deposit", balance: "runningbalance" },
+    extra: { status: "status", type: "type", checkNumber: "checknumber" }
   }
 ];
 var ROLES = ["date", "description", "amount", "debit", "credit", "balance"];
@@ -253,7 +322,9 @@ function matchFor(spec, header, headerRow) {
     const at = header.indexOf(name);
     if (at >= 0) extra[key] = at;
   }
-  return { layout: layoutOf(spec.id), mapping: { headerRow, columns, dateOrder: "mdy", flipSigns: spec.id === "chase-card" }, extra };
+  const mapping = { headerRow, columns, dateOrder: "mdy", flipSigns: spec.id === "chase-card" };
+  if (spec.direction !== void 0) mapping.direction = header.indexOf(spec.direction);
+  return { layout: layoutOf(spec.id), mapping, extra };
 }
 var SUMMARY_HEAD = ["description", "", "summary amt."];
 var SUMMARY_LINE = /^(beginning balance|total credits|total debits|ending balance)\b/;
@@ -314,7 +385,15 @@ function bkLayoutMappingFor(match, kind) {
   const turn = kind !== match.layout.kind && m.columns.amount >= 0;
   return { ...m, columns: { ...m.columns }, flipSigns: turn ? !m.flipSigns : m.flipSigns };
 }
-var statusWordOf = (match) => match.layout.id === "usaa-checking" ? "Posted" : "Cleared";
+var STATUS_WORDS = {
+  "citi-card": { read: "Cleared" },
+  "usaa-checking": { read: "Posted" },
+  "schwab-checking": { read: "Posted" },
+  "mercury-checking": { read: "Sent", listed: ["Failed", "Cancelled"] }
+};
+var statusWordOf = (match) => STATUS_WORDS[match.layout.id]?.read ?? "Cleared";
+var statusListedOf = (match) => STATUS_WORDS[match.layout.id]?.listed ?? [];
+var orList = (words) => words.length < 2 ? words[0] ?? "" : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 function bkLayoutPageMapping(match, kind) {
   return bkLayoutWithStatus(match, bkLayoutMappingFor(match, kind));
 }
@@ -322,17 +401,28 @@ function bkLayoutWithStatus(match, mapping) {
   const status = match.extra?.status;
   if (status === void 0 || (mapping.status ?? -1) >= 0 || mapping.headerRow !== match.mapping.headerRow) return mapping;
   if (Object.values(mapping.columns).includes(status) || mapping.direction === status) return mapping;
-  return { ...mapping, status, statusWord: statusWordOf(match) };
+  const listed = statusListedOf(match);
+  return { ...mapping, status, statusWord: statusWordOf(match), ...listed.length > 0 ? { statusListed: listed } : {} };
 }
 function bkLayoutStatusRule(match) {
   if (match.extra?.status === void 0) return null;
-  return `Rows whose Status is Pending are on no statement yet, so they are left out and not summed; a Status other than ${statusWordOf(match)} or Pending is a row that cannot be read.`;
+  const listed = statusListedOf(match);
+  if (listed.length === 0) return `Rows whose Status is Pending are on no statement yet, so they are left out and not summed; a Status other than ${statusWordOf(match)} or Pending is a row that cannot be read.`;
+  return `Rows whose Status is Pending are on no statement yet, and rows whose Status is ${orList(listed)} moved no money, so they are left out and not summed; a Status other than ${orList([statusWordOf(match), "Pending", ...listed])} is a row that cannot be read.`;
 }
 function bkPendingNote(pending) {
-  const rows = pending ?? [];
-  if (rows.length === 0) return null;
-  const list = rows.slice(0, 10).map((p) => `row ${p.rowNumber}`).join(", ") + (rows.length > 10 ? `, and ${rows.length - 10} more` : "");
-  return `${rows.length === 1 ? "1 Pending row" : `${rows.length} Pending rows`} listed and not summed (on no statement yet): ${list}.`;
+  const all = pending ?? [];
+  if (all.length === 0) return null;
+  const list = (rows) => rows.slice(0, 10).map((p) => `row ${p.rowNumber}${p.status === void 0 ? "" : ` (${p.status})`}`).join(", ") + (rows.length > 10 ? `, and ${rows.length - 10} more` : "");
+  const waiting = all.filter((p) => p.status === void 0);
+  const moved = all.filter((p) => p.status !== void 0);
+  const out = [];
+  if (waiting.length > 0) out.push(`${waiting.length === 1 ? "1 Pending row" : `${waiting.length} Pending rows`} listed and not summed (on no statement yet): ${list(waiting)}.`);
+  if (moved.length > 0) {
+    const words = orList([...new Set(moved.map((p) => p.status))]);
+    out.push(`${moved.length} ${words} ${moved.length === 1 ? "row" : "rows"} listed and not summed (no money moved): ${list(moved)}.`);
+  }
+  return out.join(" ");
 }
 function amountsRead(kind, flip) {
   if (kind === "card") return flip ? "a negative amount is read as a charge and a positive one as a payment or credit" : "a positive amount is read as a charge and a negative one as a payment or credit";
@@ -360,6 +450,7 @@ function direction(amount, kind) {
 }
 var DETAILS = { debit: "out", check: "out", credit: "in", dslip: "in" };
 var ALLY_TYPES = /* @__PURE__ */ new Map([["withdrawal", "out"], ["deposit", "in"]]);
+var US_BANK_WORDS = /* @__PURE__ */ new Map([["debit", "out"], ["credit", "in"]]);
 var CARD_TYPES = { sale: "out", purchase: "out", fee: "out", interest: "out", debit: "out", installment: "out", payment: "in", return: "in", refund: "in", credit: "in" };
 var CARD_PAYMENT = /\bthank you\b|\bpayment received\b|\binternet payment\b|^\s*payments?\b/i;
 var AUTOPAY = /\bauto[ -]?pay\b/i;
@@ -427,6 +518,28 @@ function bkLayoutChecks(match, rows, extract, kind = match.layout.kind) {
       const expect = ALLY_TYPES.get(text.toLowerCase());
       return expect ? { expect, text } : null;
     });
+  }
+  if (id === "us-bank" && extra.type !== void 0) {
+    signCheck(checks, "layout-transaction-sign", "Each row's Transaction (DEBIT: money out; CREDIT: money in) agrees with its sign as read", "Transaction words", rows, extract, kind, (row) => {
+      const text = cellAt(row, extra.type);
+      const expect = US_BANK_WORDS.get(text.toLowerCase());
+      return expect ? { expect, text } : null;
+    });
+  }
+  if (id === "mercury-checking" && extra.account !== void 0) {
+    const accounts = /* @__PURE__ */ new Map();
+    for (const t of extract.transactions) {
+      const name = cellAt(rows[t.rowNumber - 1] ?? [], extra.account);
+      if (name !== "") accounts.set(name, (accounts.get(name) ?? 0) + 1);
+    }
+    const each = [...accounts].map(([name, n]) => `${name}: ${n} row${n === 1 ? "" : "s"}`).join("; ");
+    checks.that(
+      "layout-one-account",
+      `The rows read are from one account (Source Account; ${accounts.size} account${accounts.size === 1 ? "" : "s"} found)`,
+      accounts.size <= 1,
+      `The rows read come from ${accounts.size} accounts (${each}). A statement is one account's: export one account at a time for its balances to be checked.`,
+      "warning"
+    );
   }
   if ((id === "chase-card" || id === "apple-card") && extra.type !== void 0) {
     signCheck(checks, "layout-type-sign", "Each row's Type agrees with its sign as read (Sale, Purchase, Fee, Interest: more owed; Payment, Return, Credit: less owed)", "Types", rows, extract, kind, (row) => {
@@ -501,6 +614,9 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
   const statusCol = mapping.status ?? -1;
   const readWords = mapping.statusWord ? [mapping.statusWord.toLowerCase()] : ["cleared", "posted"];
   const readSaid = mapping.statusWord ?? "Cleared, Posted";
+  const listed = statusCol >= 0 ? mapping.statusListed ?? [] : [];
+  const listedLower = listed.map((w) => w.toLowerCase());
+  const knownSaid = listed.length === 0 ? `${readSaid} or Pending` : `${readSaid}, Pending, ${listed.slice(0, -1).join(", ")}${listed.length > 1 ? " or " : ""}${listed[listed.length - 1]}`;
   const used = [...BK_STATEMENT_ROLES.map((role) => col[role]), wordCol, statusCol].filter((index) => index >= 0);
   if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
   const out = { transactions: [], problems: [], ignoredRows: 0 };
@@ -548,7 +664,13 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
       (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description) });
       continue;
     }
-    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${readSaid} or Pending`);
+    const listedAt = listedLower.indexOf(statusText.toLowerCase());
+    if (statusCol >= 0 && statusText !== "" && listedAt >= 0) {
+      out.ignoredRows += 1;
+      (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description), status: listed[listedAt] });
+      continue;
+    }
+    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${knownSaid}`);
     const balanceCell = money(cell(col.balance), "balance");
     let date = "";
     if (dateText === "") reasons.push("no date");
@@ -614,12 +736,53 @@ function ecReadLedgerRows(rows, mapping) {
   const used = EC_LEDGER_ROLES.map((role) => col[role]).filter((index) => index >= 0);
   if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
   const partColumns = mapping.partColumns ?? [];
+  const chosen = ecCurrencyCode(mapping.chosenCurrency ?? "");
+  const found = ecFileCurrencies(rows, mapping);
+  if (chosen !== "") {
+    if (mapping.currency === void 0 || mapping.currency < 0) throw new Error(`A currency was chosen (${chosen}), but the file has no currency column to read it from.`);
+    if (!found.some((c) => c.currency === chosen)) throw new Error(`No row is in ${chosen}, the currency chosen. ${found.length ? `The rows are in ${found.map((c) => `${c.currency} (${c.rows} row${c.rows === 1 ? "" : "s"})`).join(", ")}.` : "No row has a currency."}`);
+    if (mapping.layout === "settlement-report" && found.length > 1) throw new Error(ecSettlementCurrenciesRefusal(found.map((c) => c.currency)));
+  }
   const negate = (cents) => cents === 0 ? 0 : -cents;
   const out = { lines: [], problems: [], ignoredRows: 0, setAside: [] };
   for (let i = mapping.headerRow + 1; i < rows.length; i++) {
     const row = rows[i];
     if (row.every((cell2) => cell2.trim() === "")) continue;
     const cell = (index) => index === void 0 || index < 0 ? "" : (row[index] ?? "").trim();
+    const walkFacts = (into) => {
+      const quiet = (text) => {
+        try {
+          return ecMoneyCell(text, mapping.decimalComma);
+        } catch {
+          return void 0;
+        }
+      };
+      const dateText2 = cell(col.date);
+      try {
+        if (dateText2 !== "") into.date = ecCellToIsoDate(dateText2, mapping.dateOrder);
+      } catch {
+      }
+      const netValue = quiet(cell(col.net));
+      const amountValue = quiet(cell(col.amount));
+      const feesValue = quiet(cell(col.fees));
+      const fees2 = mapping.feesAreSubtracted ? -(feesValue ?? 0) : feesValue ?? 0;
+      const net2 = netValue !== void 0 ? netValue : amountValue !== void 0 ? amountValue + fees2 : void 0;
+      if (net2 !== void 0) into.net = net2;
+      const balance = quiet(cell(mapping.balanceColumn));
+      if (balance !== void 0) into.balance = balance;
+      const code = ecCurrencyCode(cell(mapping.currency));
+      if (code !== "") into.currency = code;
+    };
+    const setAside = (typeText2, reason) => {
+      const aside = { rowNumber: i + 1, typeText: typeText2, reason };
+      walkFacts(aside);
+      out.setAside.push(aside);
+    };
+    const otherCurrency = ecCurrencySetAside(row, mapping, found.length);
+    if (otherCurrency !== "") {
+      setAside(cell(col.type), otherCurrency);
+      continue;
+    }
     const reasons = [];
     const money = (text, what) => {
       try {
@@ -642,10 +805,12 @@ function ecReadLedgerRows(rows, mapping) {
       }
     };
     const currency = ecCurrencyCode(cell(mapping.currency));
+    const currencyProblem = ecCurrencyProblem(row, mapping);
     if (ecIsSettlementSummary(row, mapping)) {
       const depositDate = cell(mapping.depositDateColumn);
       const date2 = readDate(depositDate !== "" ? depositDate : cell(col.date));
       const total = money(cell(mapping.totalColumn), "settlement total");
+      if (currencyProblem !== "") reasons.push(currencyProblem);
       if (reasons.length > 0 || total === void 0) {
         out.problems.push({ rowNumber: i + 1, reason: reasons.join("; ") });
         continue;
@@ -665,29 +830,18 @@ function ecReadLedgerRows(rows, mapping) {
       out.ignoredRows += 1;
       continue;
     }
+    if (ecCurrencyMissing(row, mapping) || currencyProblem !== "") {
+      const problem = { rowNumber: i + 1, reason: currencyProblem !== "" ? currencyProblem : EC_NO_CURRENCY_PROBLEM };
+      const facts = {};
+      walkFacts(facts);
+      if (facts.date !== void 0) problem.date = facts.date;
+      if (facts.net !== void 0) problem.net = facts.net;
+      if (facts.balance !== void 0) problem.balance = facts.balance;
+      out.problems.push(problem);
+      continue;
+    }
     if (rowType.setAside) {
-      const aside = { rowNumber: i + 1, typeText: rowType.baseType, reason: rowType.setAside };
-      const quiet = (text) => {
-        try {
-          return ecMoneyCell(text, mapping.decimalComma);
-        } catch {
-          return void 0;
-        }
-      };
-      try {
-        if (dateText !== "") aside.date = ecCellToIsoDate(dateText, mapping.dateOrder);
-      } catch {
-      }
-      const netValue = quiet(netText);
-      const amountValue = quiet(amountText);
-      const feesValue = quiet(feesText);
-      const fees2 = mapping.feesAreSubtracted ? -(feesValue ?? 0) : feesValue ?? 0;
-      const net2 = netValue !== void 0 ? netValue : amountValue !== void 0 ? amountValue + fees2 : void 0;
-      if (net2 !== void 0) aside.net = net2;
-      const balance = quiet(cell(mapping.balanceColumn));
-      if (balance !== void 0) aside.balance = balance;
-      if (currency !== "") aside.currency = currency;
-      out.setAside.push(aside);
+      setAside(rowType.baseType, rowType.setAside);
       continue;
     }
     const date = readDate(dateText);
@@ -703,9 +857,9 @@ function ecReadLedgerRows(rows, mapping) {
     }
     const description = cell(col.description);
     const key = ecNormalizeType(typeText);
-    const chosen = mapping.categories[key];
-    const fallback = chosen === void 0 ? ecDefaultCategory(row, mapping, rowType) : void 0;
-    const category = chosen !== void 0 ? chosen : fallback.category;
+    const chosen2 = mapping.categories[key];
+    const fallback = chosen2 === void 0 ? ecDefaultCategory(row, mapping, rowType) : void 0;
+    const category = chosen2 !== void 0 ? chosen2 : fallback.category;
     const feeType = ecFeeLabel(category, rowType.baseType, description);
     let amount = amountCell === void 0 ? 0 : amountCell;
     let fees = feesCell === void 0 ? 0 : feesCell;
@@ -835,30 +989,39 @@ function cardPaymentRows(layout, rows, extract) {
     ...c.passed ? {} : { detail: `${count} row(s) worded as a card payment read as money in: ${listed.join(", ")}${Number(count) > listed.length ? ", ..." : ""}. In a card account's export such a row is a payment to the card, never a deposit, and a payout is paid into a bank account.` }
   };
 }
+var EC_PAYOUT_SAID_CHECKING = ["citi-card", "us-bank"];
+function ecPayoutSaidCheckingLayout(layout) {
+  return EC_PAYOUT_SAID_CHECKING.includes(layout.id);
+}
 function ecPayoutSharedCardLayout(match) {
-  return match.layout.kind === "card" && match.layout.kinds.includes("bank");
+  return ecPayoutSaidCheckingLayout(match.layout);
 }
 function ecPayoutCheckingChoice(match) {
   return `This ${match.layout.issuer} file is a checking account`;
 }
+var fileIs = (match) => match.layout.sharedHeader ? `in ${bkLayoutOf(match.layout)}` : `the ${match.layout.name}`;
 function ecReadPayoutBankFile(rows, mapping, options = {}) {
   const layout = bkRecognizeLayout(rows);
   if (layout && !layout.layout.kinds.includes("bank")) throw new Error(`This file is the ${layout.layout.name}. ${EC_PAYOUT_CARD_FILE_REFUSAL}`);
   if (layout && ecPayoutSharedCardLayout(layout) && !options.bankIsChecking) {
-    throw new Error(`This file is the ${layout.layout.name}, which ${layout.layout.issuer}'s card accounts use too, so it is read only when it is said to be from a checking account ("${ecPayoutCheckingChoice(layout)}"). ${EC_PAYOUT_CARD_FILE_REFUSAL}`);
+    throw new Error(`This file is ${fileIs(layout)}, which ${layout.layout.issuer}'s card accounts use too, so it is read only when it is said to be from a checking account ("${ecPayoutCheckingChoice(layout)}"). ${EC_PAYOUT_CARD_FILE_REFUSAL}`);
   }
   const own = layout ? bkLayoutPageMapping(layout, "bank") : null;
   const statusColumn = own?.status ?? -1;
-  const given = mapping && own && statusColumn >= 0 && ((mapping.status ?? -1) < 0 || mapping.statusWord === void 0) ? { ...mapping, status: (mapping.status ?? -1) >= 0 ? mapping.status : statusColumn, statusWord: own.statusWord } : mapping;
+  const given = mapping && own && statusColumn >= 0 && ((mapping.status ?? -1) < 0 || mapping.statusWord === void 0) ? { ...mapping, status: (mapping.status ?? -1) >= 0 ? mapping.status : statusColumn, statusWord: own.statusWord, ...own.statusListed ? { statusListed: own.statusListed } : {} } : mapping;
   const m = given ?? own ?? bkGuessStatementColumns(rows);
   const extract = bkReadStatementRows(rows, m, "bank");
   const checks = layout ? bkLayoutChecks(layout, rows, extract, "bank") : [];
   const card = layout ? cardPaymentRows(layout, rows, extract) : void 0;
   if (card) checks.push(card);
+  if (layout && ecPayoutSharedCardLayout(layout)) {
+    checks.push({ id: "bank-read-as-checking", label: `The bank file, ${fileIs(layout)}, which card accounts use too, was read as a checking account at the visitor's choice`, passed: true, severity: "warning" });
+  }
   const status = layout && (m.status ?? -1) >= 0 ? bkLayoutStatusRule(layout) : null;
-  const shared = layout && layout.layout.kinds.includes("card") ? ` Card accounts use this layout too${ecPayoutSharedCardLayout(layout) ? ", and it is read as checking because it was said to be one" : ""}, so a row worded as a card payment that reads as money in is a warning.` : "";
-  const line = layout ? `Recognised: ${layout.layout.name}. ${bkLayoutSignRule(layout, "bank", mapping?.flipSigns)}${status ? ` ${status}` : ""}${shared}${mapping ? " The columns were chosen by hand; the layout’s own checks still compare its words and cells with what is read." : ""}` : `Not one of the recognised bank export layouts: the columns were matched from the header words (${bkHeaderList(rows, m.headerRow)}). Check them, and that money in reads as positive.`;
-  const readAs = layout ? `${layout.layout.name}${ecPayoutSharedCardLayout(layout) ? CHOSEN_CHECKING : ""}` : "columns matched from the header words";
+  const said = layout && ecPayoutSharedCardLayout(layout) ? ", and it is read as checking because it was said to be one" : "";
+  const shared = layout && (card || said) ? ` Card accounts use this layout too${said}${card ? ", so a row worded as a card payment that reads as money in is a warning" : ""}.` : "";
+  const line = layout ? `Recognised: ${bkLayoutSaid(layout)}. ${bkLayoutSignRule(layout, "bank", mapping?.flipSigns)}${status ? ` ${status}` : ""}${shared}${mapping ? " The columns were chosen by hand; the layout’s own checks still compare its words and cells with what is read." : ""}` : `Not one of the recognised bank export layouts: the columns were matched from the header words (${bkHeaderList(rows, m.headerRow)}). Check them, and that money in reads as positive.`;
+  const readAs = layout ? `${layout.layout.sharedHeader ? bkLayoutOf(layout.layout) : layout.layout.name}${ecPayoutSharedCardLayout(layout) ? CHOSEN_CHECKING : ""}` : "columns matched from the header words";
   return { layout, mapping: m, byHand: mapping !== void 0, extract, line, readAs, pendingNote: bkPendingNote(extract.pending), checks };
 }
 function ecCheckWindowDays(days) {
@@ -1239,7 +1402,7 @@ function ecPayoutsToBankTables(r) {
     ["Not found in the bank file", t.unmatched.count, dec(t.unmatched.total)],
     ["Money in on the bank file", r.bank.moneyIn.count, dec(r.bank.moneyIn.total)],
     ["Money in not matched to a payout", t.unmatchedDeposits.count, dec(t.unmatchedDeposits.total)],
-    ...r.bank.pending ? [["Pending bank rows, never matched", r.bank.pending, ""]] : [],
+    ...r.bank.pending ? [["Bank rows set aside by their Status (Pending, Failed or Cancelled), never matched", r.bank.pending, ""]] : [],
     ...r.report.withoutPayout.rows ? [["Report rows in no payout", r.report.withoutPayout.rows, dec(r.report.withoutPayout.net)]] : [],
     [`Bank file read as: ${r.bank.readAs}`, "", ""]
   ];
@@ -1252,6 +1415,7 @@ export {
   BK_ROLE_LABELS,
   bkGuessStatementColumns,
   BK_LAYOUTS,
+  bkLayoutOf,
   bkRecognizeLayout,
   EC_PAYOUT_BANK_DEFAULT_DAYS,
   EC_PAYOUT_BANK_MAX_DAYS,
@@ -1259,6 +1423,8 @@ export {
   ecIsStripePayoutReport,
   EC_DISPUTE_TYPES,
   ecPayoutSummaries,
+  EC_PAYOUT_SAID_CHECKING,
+  ecPayoutSaidCheckingLayout,
   ecPayoutSharedCardLayout,
   ecPayoutCheckingChoice,
   ecReadPayoutBankFile,

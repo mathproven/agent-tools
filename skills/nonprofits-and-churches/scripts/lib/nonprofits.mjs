@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -17,16 +17,19 @@ import {
   CheckList,
   NP_GIFT_ROLES,
   NP_GIFT_ROLE_LABELS,
+  NP_NO_DONOR,
   assertCents,
   failures,
   formatUSD,
   npAdjustGiftColumns,
   npBigTotal,
   npExtractGifts,
+  npGiftListChecks,
   npGuessGiftColumns,
   npIsFirstNameHeader,
   npNormalizeEmail,
   npNormalizeText,
+  npRowsLeftOut,
   parseAmount,
   passedAll,
   sheetNormalizeHeader,
@@ -79,6 +82,7 @@ function npCheckAcknowledgments(input) {
   }
   checks.that("np-ack-rows-once", "Every gift was looked at once", repeated.size === 0, `row(s) ${[...repeated].sort((a, b) => a - b).join(", ")}`);
   checks.that("np-ack-nothing-missing", "No gift at or above the amount has a blank checklist element", incomplete.length === 0, `${incomplete.length} gift(s) with a blank element`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return {
     thresholdCents,
     required,
@@ -93,7 +97,19 @@ function npCheckAcknowledgments(input) {
   };
 }
 function npAckGiftsFrom(gifts) {
-  return gifts.map((g) => ({ rowNumber: g.rowNumber, donorName: g.donorName, date: g.date, amount: g.amount, elements: g.cells }));
+  return gifts.map((g) => ({
+    rowNumber: g.rowNumber,
+    donorName: g.donorName,
+    date: g.date,
+    amount: g.amount,
+    ...g.currency ? { currency: g.currency } : {},
+    ...g.dateFromUtc ? { dateFromUtc: g.dateFromUtc } : {},
+    ...g.utcDate !== void 0 ? { utcDate: g.utcDate } : {},
+    ...g.offlineMethodUnclear ? { offlineMethodUnclear: g.offlineMethodUnclear } : {},
+    ...g.dispute ? { dispute: g.dispute } : {},
+    ...g.feeCovered !== void 0 ? { feeCovered: g.feeCovered } : {},
+    elements: g.cells
+  }));
 }
 function npAckTables(r) {
   return {
@@ -450,6 +466,7 @@ function npVerifyFundMonths(gifts, set) {
     `${nonPositive.length} gift(s) are zero or negative (a refund or a correction) and are added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`,
     "warning"
   );
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npGivingByFund(gifts) {
@@ -464,7 +481,7 @@ function npFundMonthTables(set, gifts) {
       ...set.rows.map((r) => [r.fund, ...r.byMonth.map(toDecimal), toDecimal(r.total), r.count]),
       ["Total", ...set.monthTotals.map(toDecimal), toDecimal(set.grandTotal), set.giftCount]
     ],
-    gifts: [["Fund", "Month", "Gift date", "Donor", "Amount", "File row"], ...ordered.map((g) => [g.fund, g.date.slice(0, 7), g.date, g.donorName, toDecimal(g.amount), g.rowNumber])]
+    gifts: [["Fund", "Month", "Gift date", "Donor", "Amount", "File row"], ...ordered.map((g) => [g.fund, g.date.slice(0, 7), g.date, g.donorKey === "" ? NP_NO_DONOR : g.donorName, toDecimal(g.amount), g.rowNumber])]
   };
 }
 
@@ -2144,6 +2161,7 @@ function npVerifyPartGiftSplit(input, set) {
     "warning"
   );
   checks.that("np-pg-nonpositive", "No payment is zero or negative", nonPositive.length === 0, `${nonPositive.length} payment(s) are zero or negative and are split as written: ${rowList2(nonPositive)}`, "warning");
+  checks.addAll(npGiftListChecks(input.gifts));
   return checks.all;
 }
 function npSplitPartGifts(input) {
@@ -2423,7 +2441,7 @@ function npVerifyRetention(gifts, set) {
   let lyProblems = [];
   try {
     const ly = npDonorsByYear(gifts, year);
-    const bad = failures(ly.checks);
+    const bad = failures(ly.checks).filter((c) => c.id !== "one-currency");
     if (bad.length) lyProblems.push(`the LYBUNT report's own checks fail: ${bad.map((c) => c.label).join("; ")}`);
     const keys = (pick) => ly.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
     const mine = (pick) => set.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
@@ -2437,6 +2455,7 @@ function npVerifyRetention(gifts, set) {
   checks.that("np-ret-history", `The list has gifts dated before ${year - 1}`, listRows[2] > 0, `No gift is dated before ${year - 1}, so every ${year - 1} donor counts as first-year and none as repeat. First-year means the donor's first gift in this list.`, "warning");
   checks.that("np-ret-later", `No gift is dated after ${year}`, listRows[3] === 0, `${listRows[3]} gift(s) totalling ${usd(listTotals[3])} are dated after ${year}. They change no rate.`, "warning");
   checks.that("np-ret-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorRetention(gifts, year) {
@@ -2487,7 +2506,7 @@ function npRetentionTables(set) {
 
 // packages/core/src/nonprofit/statementsCheck.ts
 var rowList3 = (rows) => `row(s) ${[...new Set(rows)].sort((a, b) => a - b).join(", ")}`;
-function npVerifyStatements(gifts, set, depositsByFund2) {
+function npVerifyStatements(gifts, set, depositsByFund2, anonymous = []) {
   const checks = new CheckList();
   let notWhole = 0;
   const B = (n) => {
@@ -2605,7 +2624,7 @@ function npVerifyStatements(gifts, set, depositsByFund2) {
   checks.that("np-stmt-summary", "Summary totals equal the statements", summaryOk);
   if (typedDeposits) {
     const lines = /* @__PURE__ */ new Map();
-    for (const g of gifts) {
+    for (const g of [...gifts, ...anonymous]) {
       const key = npNormalizeText(g.fund);
       const line = lines.get(key) ?? { name: g.fund, gifts: 0n, deposits: 0n };
       line.gifts += Number.isSafeInteger(g.amount) ? BigInt(g.amount) : 0n;
@@ -2620,6 +2639,20 @@ function npVerifyStatements(gifts, set, depositsByFund2) {
     const off = [...lines.values()].filter((l) => l.gifts !== l.deposits);
     checks.that("np-stmt-deposits", "Gift list ties to the typed deposits for every fund", off.length === 0, off.map((l) => `${l.name}: gifts ${formatUSD(cents(l.gifts))}, deposits ${formatUSD(cents(l.deposits))}`).join("; "));
   }
+  if (anonymous.length > 0) {
+    let noDonorTotal = 0n;
+    for (const g of anonymous) noDonorTotal += Number.isSafeInteger(g.amount) ? BigInt(g.amount) : 0n;
+    const onStatement = anonymous.filter((g) => stmtRowCount.has(g.rowNumber)).map((g) => g.rowNumber);
+    checks.that(
+      "np-stmt-no-donor",
+      "Every gift names its donor",
+      false,
+      `${anonymous.length} gift(s) totalling ${formatUSD(cents(noDonorTotal))} have no donor name, id or email (offline or anonymous gifts): they are on no statement${typedDeposits ? " and are counted in the deposit tie-out" : ""}. ${rowList3(anonymous.map((g) => g.rowNumber))}`,
+      "warning"
+    );
+    checks.that("np-stmt-no-donor-off", "No gift with no donor is on a statement", onStatement.length === 0, rowList3(onStatement));
+  }
+  checks.addAll(npGiftListChecks([...gifts, ...anonymous]));
   const nonPositive = gifts.filter((g) => !(g.amount > 0)).map((g) => g.rowNumber);
   checks.that("np-stmt-nonpositive", "No gift is zero or negative", nonPositive.length === 0, rowList3(nonPositive), "warning");
   const years = [...new Set(gifts.map((g) => g.date.slice(0, 4)))].sort();
@@ -2730,7 +2763,7 @@ function npBuildStatements(gifts) {
 }
 function npYearEndStatements(input) {
   const set = npBuildStatements(input.gifts);
-  return { ...set, checks: npVerifyStatements(input.gifts, set, input.depositsByFund) };
+  return { ...set, checks: npVerifyStatements(input.gifts, set, input.depositsByFund, input.anonymous) };
 }
 function npStatementTables(set) {
   return {
@@ -3170,7 +3203,7 @@ function readGiftList(args, preferGifts) {
 function giftListInput(description) {
   return { name: "giftList", kind: "file", label: "Gift list", description, required: true };
 }
-var GIFT_LIST_BASICS = "A .csv or .xlsx file (a path, or the CSV text) with one row per gift: donor name, gift date and gift amount are needed; a donor id (an envelope number works) keeps two spellings of one name together.";
+var GIFT_LIST_BASICS = "A .csv or .xlsx file (a path, or the CSV text), one row per gift: donor name, gift date and amount are needed; a donor id (an envelope number works) keeps one donor together. A payment status column (Status Friendly, Payment, Donation, Transaction, Gift or Charge Status, or Status; outside Givebutter, of mostly payment words) is read: only Succeeded, Completed or Paid gifts are added; failed, declined, canceled, refunded, authorized, pending, processing, abandoned, revoked or voided ones, a refund date and a lost dispute are listed, never added; others cannot be read. Mixed currencies fail. In a Givebutter export, in-kind, stock and property gifts are listed, never added, and a gift naming no donor is listed under no donor (Mathproven is not affiliated with Givebutter).";
 function listWords(items) {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -3327,7 +3360,8 @@ var donorDeduplication = {
         { name: "Donors after merging", rows: t.donors },
         { name: "Gifts", rows: t.gifts }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      // One currency over the gifts read, when the list has a currency column (a record's total adds its gifts).
+      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped), ...npGiftListChecks(x.gifts)]
     };
   },
   examples: [
@@ -3482,8 +3516,9 @@ var givingByFund = {
     const opened = oneFile(args.files, "giftList");
     const mapping = mapGiftColumns(opened, args.values.columns);
     const x = npExtractGifts(opened.rows, mapping);
-    const r = npGivingByFund(x.gifts);
-    const t = npFundMonthTables(r, x.gifts);
+    const counted = [...x.gifts, ...x.anonymous];
+    const r = npGivingByFund(counted);
+    const t = npFundMonthTables(r, counted);
     const funds = r.rows.map((row) => `${row.fund} ${formatUSD(row.total)}`).join(", ");
     const noFund = mapping.columns.fund < 0 ? " No fund column was found or named, so every gift is in one row named (no fund)." : "";
     return {
@@ -3492,7 +3527,7 @@ var givingByFund = {
         { name: "By fund and month", rows: t.table },
         { name: "Gifts", rows: t.gifts }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      checks: [...r.checks, ...sheetRowChecks(x.problems, npRowsLeftOut(x, true))]
     };
   },
   examples: [
@@ -3692,12 +3727,13 @@ var yearEndStatements = {
   notAdvice: "Mathproven arranges and adds up the gifts in the list; it does not decide what a statement has to say, and the wording is the organization's own.",
   run(args) {
     const x = readGiftList(args, true);
-    const r = npYearEndStatements({ gifts: x.gifts, depositsByFund: depositsByFund(args.values.deposits) });
+    const r = npYearEndStatements({ gifts: x.gifts, anonymous: x.anonymous, depositsByFund: depositsByFund(args.values.deposits) });
     const t = npStatementTables(r);
     const byFundRows = [["Donor", "Donor id", "Fund", "Gifts", "Total given"], ...r.statements.flatMap((s) => s.byFund.map((f) => [s.donorName, s.gifts[s.gifts.length - 1]?.donorId ?? "", f.fund, f.count, toDecimal(f.total)]))];
     const received = sum(r.statements.map((s) => s.receivedValueTotal));
     const funds = r.fundTotals.map((f) => `${f.fund} ${formatUSD(f.total)}`).join(", ");
-    const left = x.skipped.length ? ` ${x.skipped.length} row(s) with no gift date and no donor or amount (totals or notes) are not gifts and are left out.` : "";
+    const noDonor = x.anonymous.length ? ` ${x.anonymous.length} of them ${x.anonymous.length === 1 ? "is a gift" : "are gifts"} with no donor name, id or email (offline or anonymous gifts, ${formatUSD(sum(x.anonymous.map((g) => g.amount)))}), on no statement and counted in the deposit tie-out.` : "";
+    const left = x.skipped.length ? ` ${x.skipped.length} row(s) are on no statement and are listed: a total line or a note, a payment the list marks as not received (failed, canceled, authorized, pending, refunded, or a lost dispute), a non-cash gift (in-kind, stock or property), or a gift with no donor.${noDonor}` : "";
     return {
       summary: `${r.statements.length} statement(s), one per donor, holding ${r.giftCount} gift(s) and ${formatUSD(r.grandTotal)}, the same as the gift list. By fund: ${funds}. Value recorded as received in return: ${formatUSD(received)} on the statements and in the list.${left}`,
       tables: [

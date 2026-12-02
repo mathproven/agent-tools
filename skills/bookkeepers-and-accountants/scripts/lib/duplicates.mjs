@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -356,8 +356,12 @@ function bkLeftOutRows(rows, headerRow, extract) {
   for (const t of extract.transactions) accounted.add(t.rowNumber);
   for (const p of extract.problems) accounted.add(p.rowNumber);
   const balance = new Set((extract.balanceLines ?? []).map((b) => b.rowNumber));
-  const pending = new Set((extract.pending ?? []).map((p) => p.rowNumber));
-  const reason = (n) => balance.has(n) ? "a balance line (the file's own beginning or ending balance), not a transaction" : pending.has(n) ? "a Pending row (on no statement yet), listed and not summed" : "no date and no amount";
+  const pending = new Map((extract.pending ?? []).map((p) => [p.rowNumber, p.status]));
+  const setAside = (n) => {
+    const status = pending.get(n);
+    return status === void 0 ? "a Pending row (on no statement yet), listed and not summed" : `a ${status} row (no money moved), listed and not summed`;
+  };
+  const reason = (n) => balance.has(n) ? "a balance line (the file's own beginning or ending balance), not a transaction" : pending.has(n) ? setAside(n) : "no date and no amount";
   return sheetDataRows(rows, headerRow).filter((row) => !accounted.has(row.rowNumber)).map((row) => ({ rowNumber: row.rowNumber, reason: reason(row.rowNumber) }));
 }
 

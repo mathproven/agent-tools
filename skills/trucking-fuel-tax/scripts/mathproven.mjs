@@ -1,10 +1,12 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
   AgentInputError,
+  TRK_FUEL_KIND_LABELS,
   TRK_FUEL_RATES_2026Q3,
+  TRK_FUEL_TAX_JURISDICTIONS,
   TRUCKING,
   beginColumnLog,
   checkValue,
@@ -13,20 +15,18 @@ import {
   present,
   readXlsx,
   takeColumnLog,
+  trkCheckFuelRateTable,
+  trkFuelRateFeed,
   writeXlsx
 } from "./lib/trucking.mjs";
 import {
-  TRK_FUEL_KIND_LABELS,
-  TRK_FUEL_TAX_JURISDICTIONS,
   certificateText,
   certify,
   failures,
   passedAll,
   pmNormalizeHeader,
-  scaledFormat,
-  trkCheckFuelRateTable,
-  trkFuelRateFeed
-} from "./lib/fuelRates.mjs";
+  scaledFormat
+} from "./lib/input.mjs";
 
 // packages/agents/src/cli.ts
 import { webcrypto } from "node:crypto";
@@ -1107,4 +1107,4 @@ function lookupEntries() {
 var pool = [...TRUCKING, ...lookupEntries()];
 var names = ["fuel_tax_quarterly_worksheet", "fuel_card_ledger_by_jurisdiction", "truck_miles_per_gallon_by_unit", "trucking_cost_per_mile", "mileage_and_fuel_log_template", "fuel_tax_rates_third_quarter_2026"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.7", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.8", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

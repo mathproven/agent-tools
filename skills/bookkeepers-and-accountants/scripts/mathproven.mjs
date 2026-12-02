@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -1564,4 +1564,4 @@ function lookupEntries() {
 var pool = [...BOOKKEEPING, ...lookupEntries()];
 var names = ["bank_reconciliation_statement", "bank_reconciliation_template", "reconciliation_difference_finder", "credit_card_reconciliation", "duplicate_transactions_finder", "bank_statement_to_excel", "bank_statement_to_ofx", "bank_statement_merge", "petty_cash_reconciliation", "uncashed_check_escheat_list", "checking_and_card_export_signs_to_ofx", "headerless_checking_export_to_ofx", "checking_export_summary_lines_to_ofx", "card_export_member_totals_to_ofx", "card_export_debit_credit_columns_to_ofx", "card_export_cashback_credits_to_ofx", "card_or_checking_export_pending_rows_to_ofx", "card_export_type_column_merchant_names_to_ofx", "uncashed_check_dormancy_periods", "unclaimed_property_notice_windows"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.7", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.8", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

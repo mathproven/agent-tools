@@ -1,10 +1,9 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
 import {
   CheckList,
-  TRK_FUEL_KIND_LABELS,
   TRK_FUEL_LABELS,
   TRK_FUEL_ROLES,
   TRK_MILES_LABELS,
@@ -23,22 +22,159 @@ import {
   sheetRowChecks,
   sum,
   toDecimal,
-  trkCompareRatesToTable,
   trkExtractFuelCard,
   trkExtractMiles,
-  trkFuelDatesInTableQuarter,
-  trkFuelRateFeed,
-  trkFuelSurchargeCheck,
-  trkFuelTaxTable,
+  trkFuelAmountColumnChecks,
+  trkFuelReadChecks,
   trkGuessFuelColumns,
   trkGuessMilesColumns,
-  trkIsRounded,
   trkParseRateText,
-  trkQuarterlyFuelTax,
-  trkRoundDiv,
-  trkSafe,
   warnings
-} from "./fuelRates.mjs";
+} from "./input.mjs";
+
+// packages/core/src/trucking/fuelTaxCheck.ts
+function trkIsRounded(value, n, d, step) {
+  if (d <= 0n || step <= 0n || value % step !== 0n) return false;
+  const scaled2 = value * d;
+  const gap = scaled2 > n ? scaled2 - n : n - scaled2;
+  if (2n * gap !== step * d) return 2n * gap < step * d;
+  return (scaled2 < 0n ? -scaled2 : scaled2) > (n < 0n ? -n : n);
+}
+function addTo(sums, key, amount) {
+  sums.set(key, (sums.get(key) ?? 0n) + amount);
+}
+var sorted = (names) => [...new Set(names)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+function trkVerifyFuelTax(input, sheet) {
+  const checks = new CheckList();
+  const miles3 = (k) => scaledFormat(k, 3);
+  let notWhole = 0;
+  const B = (n) => {
+    if (typeof n === "number" && Number.isSafeInteger(n)) return BigInt(n);
+    notWhole++;
+    return 0n;
+  };
+  const step = input.wholeGallons ? 1000n : 1n;
+  const inputMiles = /* @__PURE__ */ new Map();
+  const inputFuel = /* @__PURE__ */ new Map();
+  let totalMiles = 0n;
+  let totalFuel = 0n;
+  for (const m of input.miles) {
+    addTo(inputMiles, m.jurisdiction, B(m.milesK));
+    totalMiles += B(m.milesK);
+  }
+  for (const f of input.fuel) {
+    addTo(inputFuel, f.jurisdiction, B(f.gallonsK));
+    totalFuel += B(f.gallonsK);
+  }
+  const rates = /* @__PURE__ */ new Map();
+  const rateConflicts = /* @__PURE__ */ new Set();
+  for (const r of input.rates) {
+    const rate = B(r.rateTenThousandths);
+    if (rates.has(r.jurisdiction) && rates.get(r.jurisdiction) !== rate) rateConflicts.add(r.jurisdiction);
+    rates.set(r.jurisdiction, rate);
+  }
+  const rows = sheet.rows.map((r) => ({
+    jurisdiction: r.jurisdiction,
+    miles: B(r.milesK),
+    purchased: B(r.purchasedGallonsK),
+    taxable: B(r.taxableGallonsK),
+    net: B(r.netGallonsK),
+    rate: r.rateTenThousandths === null ? null : B(r.rateTenThousandths),
+    tax: r.taxCents === null ? null : B(r.taxCents)
+  }));
+  const shown = {
+    miles: B(sheet.totalMilesK),
+    purchased: B(sheet.totalPurchasedGallonsK),
+    mpg: B(sheet.mpgHundredths),
+    taxable: B(sheet.totalTaxableGallonsK),
+    net: B(sheet.totalNetGallonsK),
+    tax: B(sheet.totalTaxCents)
+  };
+  const typedMiles = input.typedTotalMilesK === void 0 ? void 0 : B(input.typedTotalMilesK);
+  const typedGallons = input.typedTotalGallonsK === void 0 ? void 0 : B(input.typedTotalGallonsK);
+  const mpgMin = input.mpgMinHundredths === void 0 ? void 0 : B(input.mpgMinHundredths);
+  const mpgMax = input.mpgMaxHundredths === void 0 ? void 0 : B(input.mpgMaxHundredths);
+  checks.that("trk-ft-whole-numbers", "Every figure in the input and on the worksheet is a whole number in its unit", notWhole === 0, `${notWhole} figure(s) are not whole numbers`);
+  const wanted = /* @__PURE__ */ new Set([...inputMiles.keys(), ...inputFuel.keys()]);
+  const seen = /* @__PURE__ */ new Set();
+  const wrongNames = [];
+  for (const r of rows) {
+    if (seen.has(r.jurisdiction) || !wanted.has(r.jurisdiction)) wrongNames.push(r.jurisdiction);
+    seen.add(r.jurisdiction);
+  }
+  for (const name of wanted) if (!seen.has(name)) wrongNames.push(name);
+  checks.that("trk-ft-jurisdictions", "Every jurisdiction with miles or fuel is on the worksheet exactly once", wrongNames.length === 0, sorted(wrongNames).join(", "));
+  const rowMiles = rows.reduce((n, r) => n + r.miles, 0n);
+  const badMiles = rows.filter((r) => r.miles !== (inputMiles.get(r.jurisdiction) ?? 0n)).map((r) => r.jurisdiction);
+  const milesTotalsOk = totalMiles === rowMiles && totalMiles === shown.miles;
+  checks.that(
+    "trk-ft-miles",
+    "Each jurisdiction’s miles are its own miles rows added up, and the jurisdictions add up to total miles",
+    badMiles.length === 0 && milesTotalsOk,
+    [sorted(badMiles).join(", "), milesTotalsOk ? "" : `input ${miles3(totalMiles)}, rows ${miles3(rowMiles)}, total ${miles3(shown.miles)}`].filter(Boolean).join("; ")
+  );
+  if (typedMiles !== void 0) checks.equal("trk-ft-miles-typed", "Total miles equal the total you typed", miles3(typedMiles), miles3(shown.miles));
+  const badGallons = rows.filter((r) => !trkIsRounded(r.purchased, inputFuel.get(r.jurisdiction) ?? 0n, 1n, step)).map((r) => r.jurisdiction);
+  const gallonsTotalOk = totalFuel === shown.purchased;
+  checks.that(
+    "trk-ft-gallons",
+    input.wholeGallons ? "Each jurisdiction’s gallons purchased are its own fuel rows added up and rounded to a whole gallon, and total gallons purchased is every fuel row added up before rounding" : "Each jurisdiction’s gallons purchased are its own fuel rows added up, and total gallons purchased is every fuel row added up",
+    badGallons.length === 0 && gallonsTotalOk,
+    [sorted(badGallons).join(", "), gallonsTotalOk ? "" : `input ${miles3(totalFuel)}, total ${miles3(shown.purchased)}`].filter(Boolean).join("; ")
+  );
+  if (typedGallons !== void 0) checks.equal("trk-ft-gallons-typed", "Total gallons equal the total you typed", miles3(typedGallons), miles3(shown.purchased));
+  const mpg = totalFuel > 0n && totalMiles >= 0n ? (200n * totalMiles + totalFuel) / (2n * totalFuel) : 0n;
+  const mpgKnown = totalFuel > 0n && mpg > 0n && trkIsRounded(mpg, totalMiles * 100n, totalFuel, 1n);
+  checks.add({
+    id: "trk-ft-mpg",
+    label: "Miles per gallon is total miles divided by total gallons, rounded to 2 decimals",
+    passed: totalFuel > 0n && trkIsRounded(shown.mpg, totalMiles * 100n, totalFuel, 1n),
+    severity: "error",
+    expected: totalFuel > 0n ? scaledFormat(mpg, 2) : "not defined (no gallons)",
+    actual: scaledFormat(shown.mpg, 2)
+  });
+  const rounding = (whole) => whole ? "whole gallons" : "3 decimals";
+  checks.equal("trk-ft-rounding", "The worksheet rounds gallons the way you chose", rounding(input.wholeGallons), rounding(sheet.wholeGallons === true));
+  const badTaxable = rows.filter((r) => !mpgKnown || !trkIsRounded(r.taxable, (inputMiles.get(r.jurisdiction) ?? 0n) * 100n, mpg, step)).map((r) => r.jurisdiction);
+  checks.that(
+    "trk-ft-taxable",
+    input.wholeGallons ? "Each jurisdiction’s taxable gallons are its own miles divided by fleet miles per gallon, rounded to a whole gallon" : "Each jurisdiction’s taxable gallons are its own miles divided by fleet miles per gallon, rounded to 3 decimals",
+    badTaxable.length === 0,
+    sorted(badTaxable).join(", ")
+  );
+  const rowTaxable = rows.reduce((n, r) => n + r.taxable, 0n);
+  const drift = rowTaxable * mpg - totalMiles * 100n;
+  const allowedTwice = BigInt(rows.length) * step;
+  const consumed = mpgKnown ? (200n * totalMiles + mpg) / (2n * mpg) : 0n;
+  checks.that(
+    "trk-ft-taxable-total",
+    "Taxable gallons add up to the total shown, within the stated rounding of total miles divided by miles per gallon",
+    mpgKnown && rowTaxable === shown.taxable && 2n * (drift < 0n ? -drift : drift) <= allowedTwice * mpg,
+    `rows ${miles3(rowTaxable)}, total shown ${miles3(shown.taxable)}, total miles ÷ miles per gallon ${miles3(consumed)}, allowed difference ${scaledFormat(allowedTwice * 5n, 4)}`
+  );
+  const badNet = rows.filter((r) => r.net !== r.taxable - r.purchased).map((r) => r.jurisdiction);
+  const netTotalOk = rows.reduce((n, r) => n + r.net, 0n) === shown.net;
+  checks.that("trk-ft-net", "Net taxable gallons are taxable gallons minus gallons purchased, row by row and in total", badNet.length === 0 && netTotalOk, [...sorted(badNet), ...netTotalOk ? [] : ["total"]].join(", "));
+  const badRates = rows.filter((r) => r.rate === null || rateConflicts.has(r.jurisdiction) || rates.get(r.jurisdiction) !== r.rate).map((r) => r.jurisdiction);
+  checks.that("trk-ft-rates", "Every jurisdiction on the worksheet carries the rate from your rate table", badRates.length === 0, sorted(badRates).join(", "));
+  const badTax = rows.filter((r) => {
+    const rate = rates.get(r.jurisdiction);
+    if (rate === void 0) return r.tax !== null;
+    return r.tax === null || !trkIsRounded(r.tax, (r.taxable - r.purchased) * rate, 100000n, 1n);
+  }).map((r) => r.jurisdiction);
+  const taxTotalOk = rows.reduce((n, r) => n + (r.tax ?? 0n), 0n) === shown.tax;
+  checks.that(
+    "trk-ft-tax",
+    "Each jurisdiction’s tax is its taxable gallons minus its gallons purchased, times its rate in your table, rounded to the cent, and the rows add up to total tax",
+    badTax.length === 0 && taxTotalOk,
+    [...sorted(badTax), ...taxTotalOk ? [] : ["total"]].join(", ")
+  );
+  if (mpgMin !== void 0 || mpgMax !== void 0) {
+    const inside = (mpgMin === void 0 || shown.mpg >= mpgMin) && (mpgMax === void 0 || shown.mpg <= mpgMax);
+    checks.that("trk-ft-mpg-band", "Miles per gallon is inside the band you set", inside, `${scaledFormat(shown.mpg, 2)} is outside the band`, "warning");
+  }
+  return checks.all;
+}
 
 // packages/core/src/trucking/costPerMileCheck.ts
 var SCALE = 10000n;
@@ -193,6 +329,100 @@ function trkVerifyCostPerMile(input, result) {
     checks.that("trk-cpm-costs-above-revenue", "Total cost is not more than revenue for the period", all <= revenue, `Costs are more than revenue for the period: total cost ${dollars(all)}, revenue ${dollars(revenue)}`, "warning");
   }
   return checks.all;
+}
+
+// packages/core/src/trucking/fuelTax.ts
+function trkRoundDiv(n, d) {
+  if (d <= 0n) throw new Error("Division by zero or a negative number.");
+  const abs2 = n < 0n ? -n : n;
+  const q = abs2 / d + (2n * (abs2 % d) >= d ? 1n : 0n);
+  return n < 0n ? -q : q;
+}
+function trkSafe(n, label) {
+  if (n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`The ${label} is too large.`);
+  return Number(n);
+}
+function trkFuelTaxWorksheet(input) {
+  for (const entry of [...input.miles, ...input.fuel]) {
+    if (entry.jurisdiction === "") throw new Error(`Row ${entry.rowNumber} has no jurisdiction.`);
+  }
+  for (const m of input.miles) {
+    if (!Number.isSafeInteger(m.milesK) || m.milesK < 0) throw new Error(`Miles on row ${m.rowNumber} must be a whole number of thousandths, zero or more.`);
+  }
+  for (const f of input.fuel) {
+    if (!Number.isSafeInteger(f.gallonsK)) throw new Error(`Gallons on row ${f.rowNumber} must be a whole number of thousandths.`);
+  }
+  const rateOf = /* @__PURE__ */ new Map();
+  for (const r of input.rates) {
+    if (!Number.isSafeInteger(r.rateTenThousandths) || r.rateTenThousandths < 0) {
+      throw new Error(`The rate for ${r.jurisdiction} must be a whole number of ten-thousandths of a dollar, zero or more.`);
+    }
+    if (rateOf.has(r.jurisdiction)) throw new Error(`The rate table lists ${r.jurisdiction} more than once.`);
+    rateOf.set(r.jurisdiction, BigInt(r.rateTenThousandths));
+  }
+  const milesBy = /* @__PURE__ */ new Map();
+  let totalMiles = 0n;
+  for (const m of input.miles) {
+    totalMiles += BigInt(m.milesK);
+    milesBy.set(m.jurisdiction, (milesBy.get(m.jurisdiction) ?? 0n) + BigInt(m.milesK));
+  }
+  const fuelBy = /* @__PURE__ */ new Map();
+  let totalFuel = 0n;
+  for (const f of input.fuel) {
+    totalFuel += BigInt(f.gallonsK);
+    fuelBy.set(f.jurisdiction, (fuelBy.get(f.jurisdiction) ?? 0n) + BigInt(f.gallonsK));
+  }
+  if (totalMiles === 0n) throw new Error("There are no miles to work with.");
+  if (totalFuel <= 0n) throw new Error("Total fuel gallons must be more than zero to compute miles per gallon.");
+  const mpg = trkRoundDiv(totalMiles * 100n, totalFuel);
+  if (mpg === 0n) throw new Error("Miles per gallon rounds to zero.");
+  const jurisdictions = [.../* @__PURE__ */ new Set([...milesBy.keys(), ...fuelBy.keys()])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  let totalTaxable = 0n;
+  let totalNet = 0n;
+  let totalTax = 0n;
+  const rows = jurisdictions.map((jurisdiction) => {
+    const miles = milesBy.get(jurisdiction) ?? 0n;
+    const bought = fuelBy.get(jurisdiction) ?? 0n;
+    const purchased = input.wholeGallons ? trkRoundDiv(bought, 1000n) * 1000n : bought;
+    const taxable = input.wholeGallons ? trkRoundDiv(miles * 100n, mpg * 1000n) * 1000n : trkRoundDiv(miles * 100n, mpg);
+    const net = taxable - purchased;
+    const rate = rateOf.get(jurisdiction);
+    const tax = rate === void 0 ? null : trkRoundDiv(net * rate, 100000n);
+    totalTaxable += taxable;
+    totalNet += net;
+    if (tax !== null) totalTax += tax;
+    return {
+      jurisdiction,
+      milesK: trkSafe(miles, `miles for ${jurisdiction}`),
+      purchasedGallonsK: trkSafe(purchased, `gallons purchased for ${jurisdiction}`),
+      taxableGallonsK: trkSafe(taxable, `taxable gallons for ${jurisdiction}`),
+      netGallonsK: trkSafe(net, `net gallons for ${jurisdiction}`),
+      rateTenThousandths: rate === void 0 ? null : trkSafe(rate, `rate for ${jurisdiction}`),
+      taxCents: tax === null ? null : trkSafe(tax, `tax for ${jurisdiction}`)
+    };
+  });
+  return {
+    rows,
+    wholeGallons: input.wholeGallons,
+    totalMilesK: trkSafe(totalMiles, "total miles"),
+    totalPurchasedGallonsK: trkSafe(totalFuel, "total gallons purchased"),
+    mpgHundredths: trkSafe(mpg, "miles per gallon"),
+    totalTaxableGallonsK: trkSafe(totalTaxable, "total taxable gallons"),
+    totalNetGallonsK: trkSafe(totalNet, "total net gallons"),
+    totalTaxCents: trkSafe(totalTax, "total tax")
+  };
+}
+function trkQuarterlyFuelTax(input) {
+  const sheet = trkFuelTaxWorksheet(input);
+  return { ...sheet, checks: trkVerifyFuelTax(input, sheet) };
+}
+function trkFuelTaxTable(s) {
+  const g = (k) => scaledFormat(k, 3, true);
+  return [
+    ["Jurisdiction", "Miles", "Gallons purchased", "Taxable gallons", "Net taxable gallons", "Rate per gallon", "Tax"],
+    ...s.rows.map((r) => [r.jurisdiction, g(r.milesK), g(r.purchasedGallonsK), g(r.taxableGallonsK), g(r.netGallonsK), r.rateTenThousandths === null ? "" : scaledFormat(r.rateTenThousandths, 4), r.taxCents === null ? "" : toDecimal(r.taxCents)]),
+    ["Total", g(s.totalMilesK), g(s.rows.reduce((n, r) => n + r.purchasedGallonsK, 0)), g(s.totalTaxableGallonsK), g(s.totalNetGallonsK), "", toDecimal(s.totalTaxCents)]
+  ];
 }
 
 // packages/core/src/trucking/costPerMile.ts
@@ -388,6 +618,290 @@ function trkLedgerTables(r) {
     ],
     buckets: [["Jurisdiction", "Unit", "Rows", "Gallons", "Amount"], ...r.buckets.map((b) => [b.jurisdiction, b.unit, b.count, g(b.gallonsK), toDecimal(b.amount)])],
     unassigned: [["File row", "Date", "Location", "Unit", "Card or driver", "Gallons", "Amount"], ...r.unassigned.map((u) => [u.rowNumber, u.date, u.location, u.unit, u.card, g(u.gallonsK), toDecimal(u.amount)])]
+  };
+}
+
+// packages/core/src/trucking/fuelRates.ts
+var TRK_FUEL_KIND_LABELS = { diesel: "diesel (special fuel)", gasoline: "gasoline" };
+var TRK_FUEL_TAX_JURISDICTIONS = [
+  ...[
+    ["AL", "Alabama"],
+    ["AZ", "Arizona"],
+    ["AR", "Arkansas"],
+    ["CA", "California"],
+    ["CO", "Colorado"],
+    ["CT", "Connecticut"],
+    ["DE", "Delaware"],
+    ["FL", "Florida"],
+    ["GA", "Georgia"],
+    ["ID", "Idaho"],
+    ["IL", "Illinois"],
+    ["IN", "Indiana"],
+    ["IA", "Iowa"],
+    ["KS", "Kansas"],
+    ["KY", "Kentucky"],
+    ["LA", "Louisiana"],
+    ["ME", "Maine"],
+    ["MD", "Maryland"],
+    ["MA", "Massachusetts"],
+    ["MI", "Michigan"],
+    ["MN", "Minnesota"],
+    ["MS", "Mississippi"],
+    ["MO", "Missouri"],
+    ["MT", "Montana"],
+    ["NE", "Nebraska"],
+    ["NV", "Nevada"],
+    ["NH", "New Hampshire"],
+    ["NJ", "New Jersey"],
+    ["NM", "New Mexico"],
+    ["NY", "New York"],
+    ["NC", "North Carolina"],
+    ["ND", "North Dakota"],
+    ["OH", "Ohio"],
+    ["OK", "Oklahoma"],
+    ["OR", "Oregon"],
+    ["PA", "Pennsylvania"],
+    ["RI", "Rhode Island"],
+    ["SC", "South Carolina"],
+    ["SD", "South Dakota"],
+    ["TN", "Tennessee"],
+    ["TX", "Texas"],
+    ["UT", "Utah"],
+    ["VT", "Vermont"],
+    ["VA", "Virginia"],
+    ["WA", "Washington"],
+    ["WV", "West Virginia"],
+    ["WI", "Wisconsin"],
+    ["WY", "Wyoming"]
+  ].map(([code, name]) => ({ code, name, country: "US" })),
+  ...[
+    ["AB", "Alberta"],
+    ["BC", "British Columbia"],
+    ["MB", "Manitoba"],
+    ["NB", "New Brunswick"],
+    ["NL", "Newfoundland and Labrador"],
+    ["NS", "Nova Scotia"],
+    ["ON", "Ontario"],
+    ["PE", "Prince Edward Island"],
+    ["QC", "Quebec"],
+    ["SK", "Saskatchewan"]
+  ].map(([code, name]) => ({ code, name, country: "CA" }))
+];
+function trkFuelRate(row2, fuel) {
+  return fuel === "diesel" ? row2.dieselTenThousandths : row2.gasolineTenThousandths;
+}
+function trkFuelSurchargeRate(row2, fuel) {
+  if (!row2.surcharge) return null;
+  return fuel === "diesel" ? row2.surcharge.dieselTenThousandths : row2.surcharge.gasolineTenThousandths;
+}
+function trkFindFuelRate(table, jurisdiction) {
+  return table.rows.find((r) => r.jurisdiction === jurisdiction);
+}
+function trkIsIsoDay(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && year % 100 !== 0 || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day <= days;
+}
+function trkQuarterBounds(quarter) {
+  const m = /^(\d{4})-Q([1-4])$/.exec(quarter);
+  if (!m) return null;
+  const q = Number(m[2]);
+  const ends = ["03-31", "06-30", "09-30", "12-31"];
+  const starts = ["01-01", "04-01", "07-01", "10-01"];
+  return { firstDay: `${m[1]}-${starts[q - 1]}`, lastDay: `${m[1]}-${ends[q - 1]}` };
+}
+var listed = (items) => [...new Set(items)].sort().join(", ");
+var isRate = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+function sourceProblem(s, latest) {
+  if (!s) return "no source";
+  if (typeof s.citation !== "string" || s.citation.trim().length < 8) return "no citation";
+  let url = null;
+  try {
+    url = typeof s.sourceUrl === "string" ? new URL(s.sourceUrl) : null;
+  } catch {
+    url = null;
+  }
+  if (!url || url.protocol !== "https:") return "no https source address";
+  if (typeof s.checkedOn !== "string" || !trkIsIsoDay(s.checkedOn)) return "no checked date";
+  if (s.checkedOn > latest) return `checked ${s.checkedOn}, after the table's date ${latest}`;
+  return "";
+}
+function trkCheckFuelRateTable(table) {
+  const checks = new CheckList();
+  const rows = Array.isArray(table.rows) ? table.rows : [];
+  const gaps = Array.isArray(table.notCovered) ? table.notCovered : [];
+  const bounds = trkQuarterBounds(table.quarter);
+  const offQuarter = rows.filter((r) => r.quarter !== table.quarter).map((r) => r.jurisdiction);
+  const boundsOk = bounds !== null && bounds.firstDay === table.firstDay && bounds.lastDay === table.lastDay;
+  checks.that(
+    "trk-fr-quarter",
+    `Every row is for ${table.label} (${table.firstDay} to ${table.lastDay})`,
+    boundsOk && offQuarter.length === 0,
+    [boundsOk ? "" : `the quarter ${table.quarter} does not run ${table.firstDay} to ${table.lastDay}`, offQuarter.length ? `rows for another quarter: ${listed(offQuarter)}` : ""].filter(Boolean).join("; ")
+  );
+  const members = new Set(TRK_FUEL_TAX_JURISDICTIONS.map((j) => j.code));
+  const seen = /* @__PURE__ */ new Map();
+  for (const code of [...rows.map((r) => r.jurisdiction), ...gaps.map((g) => g.jurisdiction)]) seen.set(code, (seen.get(code) ?? 0) + 1);
+  const strangers = [...seen.keys()].filter((code) => !members.has(code));
+  const twice = [...seen.entries()].filter(([, n]) => n > 1).map(([code]) => code);
+  const unaccounted = [...members].filter((code) => !seen.has(code));
+  checks.that(
+    "trk-fr-jurisdictions",
+    "Every member jurisdiction is in the table once or listed once as not yet covered, and no jurisdiction appears twice",
+    strangers.length === 0 && twice.length === 0 && unaccounted.length === 0,
+    [strangers.length ? `not a member: ${listed(strangers)}` : "", twice.length ? `more than once: ${listed(twice)}` : "", unaccounted.length ? `missing from both lists: ${listed(unaccounted)}` : ""].filter(Boolean).join("; ")
+  );
+  const badRates = rows.filter((r) => {
+    if (!isRate(r.dieselTenThousandths)) return true;
+    if (r.gasolineTenThousandths !== null && !isRate(r.gasolineTenThousandths)) return true;
+    if (r.surcharge) {
+      const s = r.surcharge;
+      if (s.dieselTenThousandths === null && s.gasolineTenThousandths === null) return true;
+      if (s.dieselTenThousandths !== null && !isRate(s.dieselTenThousandths)) return true;
+      if (s.gasolineTenThousandths !== null && !isRate(s.gasolineTenThousandths)) return true;
+    }
+    return false;
+  }).map((r) => r.jurisdiction);
+  checks.that("trk-fr-whole-rates", "Every rate is a whole number of ten-thousandths of a dollar per gallon, zero or more", badRates.length === 0, listed(badRates));
+  const unsourced = [];
+  for (const r of rows) {
+    const own = sourceProblem(r, table.checkedOn);
+    if (own) unsourced.push(`${r.jurisdiction} (${own})`);
+    if (r.surcharge) {
+      const sur = sourceProblem(r.surcharge, table.checkedOn);
+      if (sur) unsourced.push(`${r.jurisdiction} surcharge (${sur})`);
+    }
+  }
+  for (const g of gaps) if (typeof g.reason !== "string" || g.reason.trim().length < 10) unsourced.push(`${g.jurisdiction} (no reason given for leaving it out)`);
+  const crossChecks = Array.isArray(table.crossChecks) ? table.crossChecks : [];
+  for (const x of crossChecks) {
+    const own = sourceProblem(x, table.checkedOn);
+    if (own) unsourced.push(`cross-check table ${x.name} (${own})`);
+  }
+  if (!trkIsIsoDay(table.checkedOn)) unsourced.push(`the table (its date ${table.checkedOn} is not a real day)`);
+  checks.that("trk-fr-sourced", "Every row names the table it was read from, links that source, and carries the date it was checked", unsourced.length === 0, unsourced.join("; "));
+  const codes = rows.map((r) => r.jurisdiction);
+  const inOrder = codes.every((code, i) => i === 0 || codes[i - 1] < code);
+  checks.that("trk-fr-sorted", "Rows are in jurisdiction-code order", inOrder, "rows are out of order");
+  if (crossChecks.length) {
+    const differ = [];
+    const shown = (v) => Number.isSafeInteger(v) ? scaledFormat(v, 4) : String(v);
+    for (const r of rows) {
+      const ownSurcharge = r.surcharge?.dieselTenThousandths ?? 0;
+      for (const x of crossChecks) {
+        const theirs = x.diesel?.[r.jurisdiction];
+        if (theirs === void 0) differ.push(`${r.jurisdiction}: no rate in ${x.name}`);
+        else if (theirs !== r.dieselTenThousandths) differ.push(`${r.jurisdiction}: ${shown(r.dieselTenThousandths)}, ${x.name} ${shown(theirs)}`);
+        const theirSurcharge = x.dieselSurcharge?.[r.jurisdiction] ?? 0;
+        if (theirSurcharge !== ownSurcharge) differ.push(`${r.jurisdiction} surcharge: ${shown(ownSurcharge)}, ${x.name} ${shown(theirSurcharge)}`);
+      }
+    }
+    checks.that(
+      "trk-fr-agree",
+      `Every row's diesel rate and surcharge are the same in each of the ${crossChecks.length} other official tables for the quarter (${crossChecks.map((x) => x.name).join(", ")})`,
+      differ.length === 0,
+      differ.slice(0, 12).join("; ")
+    );
+  }
+  const gapCodes = gaps.map((g) => g.jurisdiction);
+  checks.that("trk-fr-coverage", "Every member jurisdiction has a row", gapCodes.length === 0, `${gapCodes.length} not yet covered: ${listed(gapCodes)}`, "warning");
+  return checks.all;
+}
+function trkFuelRateFeed(table, fuel) {
+  const rates = [];
+  for (const row2 of table.rows) {
+    const rate = trkFuelRate(row2, fuel);
+    if (rate !== null) rates.push({ jurisdiction: row2.jurisdiction, rateTenThousandths: rate });
+  }
+  const text = rates.map((r) => `${r.jurisdiction} ${scaledFormat(r.rateTenThousandths, 4)}`).join("\n");
+  const have = new Set(rates.map((r) => r.jurisdiction));
+  const missing = TRK_FUEL_TAX_JURISDICTIONS.map((j) => j.code).filter((code) => !have.has(code)).sort();
+  return { fuel, rates, text, missing, checks: trkVerifyFuelRateFeed(table, fuel, { rates, text }) };
+}
+function trkVerifyFuelRateFeed(table, fuel, feed) {
+  const checks = new CheckList();
+  const base = /* @__PURE__ */ new Map();
+  const withSurcharge = /* @__PURE__ */ new Map();
+  for (const row2 of table.rows) {
+    const rate = fuel === "diesel" ? row2.dieselTenThousandths : row2.gasolineTenThousandths;
+    if (rate === null || !Number.isSafeInteger(rate)) continue;
+    base.set(row2.jurisdiction, BigInt(rate));
+    const extra = row2.surcharge ? fuel === "diesel" ? row2.surcharge.dieselTenThousandths : row2.surcharge.gasolineTenThousandths : null;
+    if (extra !== null && Number.isSafeInteger(extra) && extra > 0) withSurcharge.set(row2.jurisdiction, BigInt(rate) + BigInt(extra));
+  }
+  const compare = (list) => {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const r of list) {
+      const want = base.get(r.jurisdiction);
+      if (seen.has(r.jurisdiction)) out.push(`${r.jurisdiction} twice`);
+      seen.add(r.jurisdiction);
+      if (want === void 0) {
+        out.push(`${r.jurisdiction} is not in the table for ${fuel}`);
+        continue;
+      }
+      if (!Number.isSafeInteger(r.rateTenThousandths) || BigInt(r.rateTenThousandths) !== want) {
+        const sur = withSurcharge.get(r.jurisdiction);
+        const got = Number.isSafeInteger(r.rateTenThousandths) ? scaledFormat(r.rateTenThousandths, 4) : String(r.rateTenThousandths);
+        out.push(sur !== void 0 && Number.isSafeInteger(r.rateTenThousandths) && BigInt(r.rateTenThousandths) === sur ? `${r.jurisdiction} has its surcharge added (${got})` : `${r.jurisdiction} ${got}, table ${scaledFormat(want, 4)}`);
+      }
+    }
+    for (const code of base.keys()) if (!seen.has(code)) out.push(`${code} left out`);
+    return out;
+  };
+  const label = TRK_FUEL_KIND_LABELS[fuel];
+  const given = compare(feed.rates);
+  checks.that("trk-fr-feed", `The ${label} rates the worksheet receives are exactly this table's base rates, with no surcharge added`, given.length === 0, given.slice(0, 12).join("; "));
+  const read = trkParseRateText(feed.text);
+  const readBack = [...read.problems.map((p) => `line ${p.rowNumber}: ${p.reason}`), ...compare(read.rates)];
+  checks.that("trk-fr-feed-text", "The rate box text, read back by the worksheet’s own reader, gives the same rates", readBack.length === 0, readBack.slice(0, 12).join("; "));
+  return checks.all;
+}
+function trkCompareRatesToTable(rates, table, fuel) {
+  const changed = [];
+  for (const r of rates) {
+    const row2 = trkFindFuelRate(table, r.jurisdiction);
+    const want = row2 ? trkFuelRate(row2, fuel) : null;
+    if (want !== null && want !== r.rateTenThousandths) changed.push(`${r.jurisdiction} ${scaledFormat(r.rateTenThousandths, 4)} (table ${scaledFormat(want, 4)})`);
+  }
+  return {
+    id: "trk-fr-box-matches",
+    label: `Every rate in the rate box for a jurisdiction in the dated table for ${table.label} is that table's ${TRK_FUEL_KIND_LABELS[fuel]} rate`,
+    passed: changed.length === 0,
+    severity: "warning",
+    ...changed.length ? { detail: `changed from the table: ${changed.join("; ")}` } : {}
+  };
+}
+function trkFuelDatesInTableQuarter(rows, table) {
+  const outside = rows.filter((r) => r.date !== "" && (r.date < table.firstDay || r.date > table.lastDay));
+  const shown = outside.slice(0, 12).map((r) => `row ${r.rowNumber} (${r.date})`);
+  return {
+    id: "trk-fr-dates-in-quarter",
+    label: `Every dated fuel purchase is in ${table.label} (${table.firstDay} to ${table.lastDay}), the quarter of the dated table the rates came from`,
+    passed: outside.length === 0,
+    severity: "error",
+    ...outside.length ? { detail: `${outside.length} row(s) dated outside it: ${shown.join(", ")}${outside.length > shown.length ? ", …" : ""}` } : {}
+  };
+}
+function trkFuelSurchargeCheck(jurisdictions, table, fuel) {
+  const hits = [];
+  for (const code of [...new Set(jurisdictions)].sort()) {
+    const row2 = trkFindFuelRate(table, code);
+    const extra = row2 ? trkFuelSurchargeRate(row2, fuel) : null;
+    if (row2 && extra !== null && extra > 0) hits.push(`${code} ${scaledFormat(extra, 4)} per gallon (${row2.surcharge.citation})`);
+  }
+  return {
+    id: "trk-fr-surcharge",
+    label: `No jurisdiction here has a surcharge in the dated table for ${table.label}`,
+    passed: hits.length === 0,
+    severity: "warning",
+    ...hits.length ? { detail: `not computed here, see the table: ${hits.join("; ")}` } : {}
   };
 }
 
@@ -1981,7 +2495,7 @@ var TRK_TEMPLATE_MILES_HEADERS = ["Date", "Unit", "Jurisdiction", "Miles", "Trip
 var TRK_TEMPLATE_FUEL_HEADERS = ["Date", "Unit", "Jurisdiction", "Location", "Gallons", "Amount", "Card or driver", "Notes"];
 var TRK_TEMPLATE_UNIT_HEADERS = ["Line", "Unit", "Notes"];
 var TRK_TEMPLATE_MILES_COLUMNS = { jurisdiction: 2, miles: 3 };
-var TRK_TEMPLATE_FUEL_COLUMNS = { date: 0, unit: 1, jurisdiction: 2, location: 3, gallons: 4, amount: 5, card: 6 };
+var TRK_TEMPLATE_FUEL_COLUMNS = { date: 0, unit: 1, jurisdiction: 2, location: 3, gallons: 4, volumeUnit: -1, amount: 5, currency: -1, card: 6 };
 function cleanCarrier(value) {
   const s = value.replace(/[\u0000-\u001f￾￿]/g, " ").replace(/\s+/g, " ").trim();
   if (s.length > 120) throw new Error("The carrier name is longer than 120 characters.");
@@ -2310,7 +2824,7 @@ function unitOf(raw) {
   const words = (typeof raw === "string" ? raw : "").toUpperCase().split(SPACES).filter((word) => word !== "");
   return words.length === 0 ? TRK_NO_UNIT : words.join(" ");
 }
-var sorted = (names) => [...new Set(names)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+var sorted2 = (names) => [...new Set(names)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
 function trkVerifyUnitMpg(input, report) {
   const checks = new CheckList();
   const k3 = (v) => scaledFormat(v, 3);
@@ -2380,7 +2894,7 @@ function trkVerifyUnitMpg(input, report) {
     seen.add(r.unit);
   }
   for (const name of said.keys()) if (!seen.has(name)) wrongNames.push(name);
-  checks.that("trk-um-units", "Every unit with a miles row or a fuel row is in the result exactly once", wrongNames.length === 0, sorted(wrongNames).join(", "));
+  checks.that("trk-um-units", "Every unit with a miles row or a fuel row is in the result exactly once", wrongNames.length === 0, sorted2(wrongNames).join(", "));
   const badMiles = rows.filter((r) => r.miles !== inputFor(r.unit).miles).map((r) => r.unit);
   const rowMiles = rows.reduce((n, r) => n + r.miles, 0n);
   const milesTotalsOk = totalMiles === rowMiles && totalMiles === shown.miles;
@@ -2388,7 +2902,7 @@ function trkVerifyUnitMpg(input, report) {
     "trk-um-miles",
     "Each unit’s miles are its own miles rows added up, and the units add up to total miles",
     badMiles.length === 0 && milesTotalsOk,
-    [sorted(badMiles).join(", "), milesTotalsOk ? "" : `miles rows ${k3(totalMiles)}, units ${k3(rowMiles)}, total ${k3(shown.miles)}`].filter(Boolean).join("; ")
+    [sorted2(badMiles).join(", "), milesTotalsOk ? "" : `miles rows ${k3(totalMiles)}, units ${k3(rowMiles)}, total ${k3(shown.miles)}`].filter(Boolean).join("; ")
   );
   if (typedMiles !== void 0) checks.equal("trk-um-miles-typed", "Total miles equal the total you typed", k3(typedMiles), k3(shown.miles));
   const badGallons = rows.filter((r) => r.gallons !== inputFor(r.unit).gallons).map((r) => r.unit);
@@ -2398,7 +2912,7 @@ function trkVerifyUnitMpg(input, report) {
     "trk-um-gallons",
     "Each unit’s gallons are its own fuel rows added up, and the units add up to total gallons",
     badGallons.length === 0 && gallonsTotalsOk,
-    [sorted(badGallons).join(", "), gallonsTotalsOk ? "" : `fuel rows ${k3(totalGallons)}, units ${k3(rowGallons)}, total ${k3(shown.gallons)}`].filter(Boolean).join("; ")
+    [sorted2(badGallons).join(", "), gallonsTotalsOk ? "" : `fuel rows ${k3(totalGallons)}, units ${k3(rowGallons)}, total ${k3(shown.gallons)}`].filter(Boolean).join("; ")
   );
   if (typedGallons !== void 0) checks.equal("trk-um-gallons-typed", "Total gallons equal the total you typed", k3(typedGallons), k3(shown.gallons));
   const badAmount = rows.filter((r) => r.amount !== inputFor(r.unit).amount).map((r) => r.unit);
@@ -2408,7 +2922,7 @@ function trkVerifyUnitMpg(input, report) {
     "trk-um-amount",
     "Each unit’s fuel amount is its own fuel rows added up, and the units add up to the total fuel amount",
     badAmount.length === 0 && amountTotalsOk,
-    [sorted(badAmount).join(", "), amountTotalsOk ? "" : `fuel rows ${scaledFormat(totalAmount, 2)}, units ${scaledFormat(rowAmount, 2)}, total ${scaledFormat(shown.amount, 2)}`].filter(Boolean).join("; ")
+    [sorted2(badAmount).join(", "), amountTotalsOk ? "" : `fuel rows ${scaledFormat(totalAmount, 2)}, units ${scaledFormat(rowAmount, 2)}, total ${scaledFormat(shown.amount, 2)}`].filter(Boolean).join("; ")
   );
   const badMpg = rows.filter((r) => {
     const own = inputFor(r.unit);
@@ -2419,7 +2933,7 @@ function trkVerifyUnitMpg(input, report) {
     "trk-um-mpg",
     "Each unit’s miles per gallon is its own miles divided by its own gallons, rounded to 2 decimals, and is blank for a unit with no gallons",
     badMpg.length === 0,
-    sorted(badMpg).join(", ")
+    sorted2(badMpg).join(", ")
   );
   const fleetOk = totalGallons > 0n ? shown.mpg !== null && trkIsRounded(shown.mpg, totalMiles * 100n, totalGallons, 1n) : shown.mpg === null;
   checks.that(
@@ -2428,9 +2942,9 @@ function trkVerifyUnitMpg(input, report) {
     fleetOk,
     `total miles ${k3(totalMiles)}, total gallons ${k3(totalGallons)}, shown ${mpg2(shown.mpg)}`
   );
-  const noGallons = sorted([...said].filter(([, s]) => s.miles > 0n && s.gallons <= 0n).map(([name]) => name));
+  const noGallons = sorted2([...said].filter(([, s]) => s.miles > 0n && s.gallons <= 0n).map(([name]) => name));
   checks.that("trk-um-no-gallons", "Every unit with miles has gallons", noGallons.length === 0, `miles and no gallons, so no miles per gallon: ${noGallons.join(", ")}`, "warning");
-  const noMiles = sorted([...said].filter(([, s]) => s.gallons !== 0n && s.miles === 0n).map(([name]) => name));
+  const noMiles = sorted2([...said].filter(([, s]) => s.gallons !== 0n && s.miles === 0n).map(([name]) => name));
   checks.that("trk-um-no-miles", "Every unit with gallons has miles", noMiles.length === 0, `gallons and no miles: ${noMiles.join(", ")}`, "warning");
   if (mpgMin !== void 0 || mpgMax !== void 0) {
     const outside = rows.filter((r) => r.mpg !== null && (mpgMin !== void 0 && r.mpg < mpgMin || mpgMax !== void 0 && r.mpg > mpgMax));
@@ -2750,9 +3264,10 @@ function preferSheet(file, prefer) {
 
 // packages/agents/src/registry/trucking.ts
 var FUEL_COLUMNS = { roles: TRK_FUEL_ROLES, labels: TRK_FUEL_LABELS, required: ["gallons"], guess: (rows, at) => trkGuessFuelColumns(rows, at) };
+var LEDGER_FUEL_COLUMNS = { ...FUEL_COLUMNS, required: ["gallons", "amount"] };
 var MILES_COLUMNS = { roles: TRK_MILES_ROLES, labels: TRK_MILES_LABELS, required: TRK_MILES_ROLES, guess: (rows, at) => trkGuessMilesColumns(rows, at) };
 var UNIT_MILES_COLUMNS = { roles: TRK_UNIT_MILES_ROLES, labels: TRK_UNIT_MILES_LABELS, required: TRK_UNIT_MILES_ROLES, guess: (rows, at) => trkGuessUnitMilesColumns(rows, at) };
-var UNIT_FUEL_COLUMNS = { roles: ["unit", "gallons", "amount", "date"], labels: TRK_FUEL_LABELS, required: ["unit", "gallons"], guess: (rows, at) => trkGuessFuelColumns(rows, at) };
+var UNIT_FUEL_COLUMNS = { roles: ["unit", "gallons", "volumeUnit", "amount", "currency", "date"], labels: TRK_FUEL_LABELS, required: ["unit", "gallons"], guess: (rows, at) => trkGuessFuelColumns(rows, at) };
 var MILES_SHEET = /^miles$/i;
 var FUEL_SHEET = /^fuel$/i;
 function scaled(value, places, label) {
@@ -2890,12 +3405,12 @@ var fuelCardLedger = {
       name: "statement",
       kind: "file",
       label: "Fuel-card statement",
-      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and one row per fuel purchase: gallons are needed; date, jurisdiction (state or province), location, amount, unit and card or driver are used when present. A workbook with a sheet named Fuel is read from that sheet.",
+      description: "A .csv or .xlsx file (a path, or the CSV text) with a header row and one row per fuel purchase: gallons and amount are needed; date, jurisdiction (state or province), location, unit and card or driver are used when present, and so is a column saying gallons or litres, or the currency, row by row: litres are counted in US gallons and an amount in another currency is in no dollar total, each listed in a warning. A workbook with a sheet named Fuel is read from that sheet.",
       required: true
     },
     { name: "statementGallons", kind: "number", label: "Statement total gallons", description: "Optional. The total gallons printed on the statement, up to 3 decimal places, for the rows to be tied to.", required: false },
     { name: "statementAmount", kind: "amount", label: "Statement total dollars", description: "Optional. The total dollars printed on the statement, for the rows to be tied to.", required: false },
-    columnsInput("Fuel-card statement", FUEL_COLUMNS)
+    columnsInput("Fuel-card statement", LEDGER_FUEL_COLUMNS)
   ],
   limits: "site",
   // The statement totals the person typed: when only these fail, the page still shows its ledger beside them.
@@ -2903,7 +3418,8 @@ var fuelCardLedger = {
   notAdvice: "Mathproven puts each row of the statement in one bucket, adds them up and ties them to the totals typed; it holds no tax rates, does not choose a jurisdiction for a row that names none, and does not say what is owed to anyone.",
   run({ files, values }) {
     const file = preferSheet(oneFile(files, "statement"), FUEL_SHEET);
-    const x = trkExtractFuelCard(file.rows, mapColumns(file, FUEL_COLUMNS, values.columns, "Fuel-card statement"));
+    const mapping = mapColumns(file, LEDGER_FUEL_COLUMNS, values.columns, "Fuel-card statement");
+    const x = trkExtractFuelCard(file.rows, mapping);
     const r = trkBuildFuelLedger({
       rows: x.rows,
       typedGallonsK: scaled(values.statementGallons, 3, "statement gallons"),
@@ -2920,7 +3436,7 @@ var fuelCardLedger = {
         { name: "By jurisdiction and unit", rows: t.buckets },
         { name: "No jurisdiction", rows: t.unassigned }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      checks: [...r.checks, ...trkFuelAmountColumnChecks(mapping), ...trkFuelReadChecks(x.rows), ...sheetRowChecks(x.problems, x.skipped)]
     };
   },
   examples: [
@@ -3075,7 +3591,7 @@ var unitMpg = {
       mpgMaxHundredths: scaled(values.mpgHigh, 2, "highest miles per gallon")
     };
     const r = trkUnitMpg(input);
-    const checks = [...r.checks, ...trkVerifyUnitMpg(input, r), ...sheetRowChecks(problems, skipped)];
+    const checks = [...r.checks, ...trkVerifyUnitMpg(input, r), ...trkFuelReadChecks(f.rows), ...sheetRowChecks(problems, skipped)];
     const named = r.rows.filter((u) => u.unit !== TRK_NO_UNIT).length;
     const fleet = r.fleetMpgHundredths === null ? "not shown, because total gallons are not more than zero" : scaledFormat(r.fleetMpgHundredths, 2);
     return {
@@ -3130,14 +3646,14 @@ var fuelTaxWorksheet = {
       name: "milesFile",
       kind: "file",
       label: "Miles by jurisdiction",
-      description: "A .csv or .xlsx file (a path, or the CSV text) of the quarter's miles: a jurisdiction column (state or province, written the way the rate table writes it, such as TX) and a miles column, one row per trip, day or jurisdiction; rows of one jurisdiction are added together. The file's own total line is left out and listed. A workbook with a sheet named Miles is read from that sheet.",
+      description: `A .csv or .xlsx file (a path, or the CSV text) of the quarter's miles: a jurisdiction column (state or province, written the way the rate table writes it, such as TX) and a miles column, one row per trip, day or jurisdiction; rows of one jurisdiction are added together. Miles written like "412.5 mi" are read as miles. The file's own total line is left out and listed. A second table further down with its own header row (miles by driver, by unit, another month) makes that header row unreadable, so the result is not verified. A workbook with a sheet named Miles is read from that sheet.`,
       required: true
     },
     {
       name: "fuelFile",
       kind: "file",
       label: "Fuel purchases",
-      description: `A .csv or .xlsx file (a path, or the CSV text) of the same quarter's fuel purchases, such as a fuel-card export: a gallons column and a jurisdiction column, or a location ending in a two-letter code such as "Amarillo, TX"; a date column is used when present. A purchase with no jurisdiction counts as unreadable. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.`,
+      description: `A .csv or .xlsx file (a path, or the CSV text) of the same quarter's fuel purchases, such as a fuel-card export: a gallons column and a jurisdiction column, or a location ending in a two-letter code such as "Amarillo, TX"; a date column is used when present, and a column saying gallons or litres row by row (litres are counted in US gallons and listed in a warning). A purchase with no jurisdiction counts as unreadable. A workbook with a sheet named Fuel is read from that sheet, so one filled-in log workbook can be given as both files.`,
       required: true
     },
     {
@@ -3216,7 +3732,7 @@ var fuelTaxWorksheet = {
     return {
       summary: `${r.rows.length} jurisdiction(s): ${qty(r.totalMilesK, 3, true)} total miles and ${qty(r.totalPurchasedGallonsK, 3)} gallons purchased, so fleet miles per gallon is ${scaledFormat(r.mpgHundredths, 2)}. Net taxable gallons ${qty(r.totalNetGallonsK, 3, true)}; total tax at the rates given ${formatUSD(r.totalTaxCents)}. ${notes.join(" ")}`,
       tables: [{ name: "Worksheet", rows: trkFuelTaxTable(r) }],
-      checks: [...r.checks, ...datedChecks, ...sheetRowChecks(problems, skipped)]
+      checks: [...r.checks, ...datedChecks, ...trkFuelReadChecks(f.rows, false), ...sheetRowChecks(problems, skipped)]
     };
   },
   examples: [
@@ -3286,8 +3802,13 @@ export {
   present,
   beginColumnLog,
   takeColumnLog,
+  TRK_FUEL_KIND_LABELS,
+  TRK_FUEL_TAX_JURISDICTIONS,
+  trkCheckFuelRateTable,
+  trkFuelRateFeed,
   TRK_FUEL_RATES_2026Q3,
   FUEL_COLUMNS,
+  LEDGER_FUEL_COLUMNS,
   MILES_COLUMNS,
   UNIT_MILES_COLUMNS,
   UNIT_FUEL_COLUMNS,

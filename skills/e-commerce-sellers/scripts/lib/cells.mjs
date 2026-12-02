@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -450,7 +450,7 @@ function ecFeeLabel(category, typeText, description) {
   const head = description.split(":")[0].trim();
   return head || type;
 }
-function ecBalanceChainCheck(lines, setAside = [], openingBalance) {
+function ecBalanceChainCheck(lines, setAside = [], openingBalance, unread = []) {
   const groups = /* @__PURE__ */ new Map();
   const group = (currency) => {
     const key = currency ?? "";
@@ -458,6 +458,10 @@ function ecBalanceChainCheck(lines, setAside = [], openingBalance) {
     groups.set(key, g);
     return g;
   };
+  const strays = [
+    ...setAside.filter((s) => s.currency === void 0 && s.date !== void 0 && s.net !== void 0).map((s) => ({ rowNumber: s.rowNumber, date: s.date, net: s.net, why: s.reason, inBlankWalk: true })),
+    ...unread.filter((p) => p.date !== void 0 && p.net !== void 0).map((p) => ({ rowNumber: p.rowNumber, date: p.date, net: p.net, why: p.reason, inBlankWalk: false }))
+  ];
   for (const l of lines) {
     if (l.balance !== void 0 && /^\d{4}-\d{2}-\d{2}$/.test(l.date)) group(l.currency).rows.push({ rowNumber: l.rowNumber, date: l.date, net: l.amount + l.fees, balance: l.balance, read: true });
   }
@@ -467,7 +471,7 @@ function ecBalanceChainCheck(lines, setAside = [], openingBalance) {
     else group(s.currency).loose.push(s);
   }
   if (![...groups.values()].some((g) => g.rows.some((r) => r.read))) return void 0;
-  const walk = (blocks, between) => {
+  const walk = (blocks, between, farBetween) => {
     const out = { errors: [], unexplained: [] };
     let prev = openingBalance;
     let last;
@@ -499,11 +503,17 @@ function ecBalanceChainCheck(lines, setAside = [], openingBalance) {
         const near = between(last, next);
         const total = near.reduce((a, s) => a + s.net, 0);
         const one = near.find((s) => s.net === gap);
-        if (near.length === 0) out.errors.push(`row ${next.rowNumber}'s balance is not the balance before it plus its net (off by ${formatUSD(gap)})`);
-        else if (total === gap || one) {
+        const far = farBetween(last, next);
+        const farTotal = far.reduce((a, s) => a + s.net, 0);
+        const farOne = far.find((s) => s.net === gap);
+        if (near.length > 0 && (total === gap || one)) {
           const named = total === gap ? near : [one];
           out.errors.push(`the balance before row ${next.rowNumber} moved by the net of set-aside row${named.length === 1 ? "" : "s"} ${named.map((s) => s.rowNumber).join(", ")}: money that moved was not read`);
-        } else out.unexplained.push(`row ${next.rowNumber} (off by ${formatUSD(gap)}, with set-aside row${near.length === 1 ? "" : "s"} ${near.map((s) => s.rowNumber).join(", ")} between)`);
+        } else if (far.length > 0 && (farTotal === gap || farOne)) {
+          const named = farTotal === gap ? far : [farOne];
+          out.errors.push(`the balance before row ${next.rowNumber} moved by the net of row${named.length === 1 ? "" : "s"} ${named.map((s) => s.rowNumber).join(", ")} (left out of every total: ${[...new Set(named.map((s) => s.why))].join("; ")}): money that moved was not read`);
+        } else if (near.length === 0) out.errors.push(`row ${next.rowNumber}'s balance is not the balance before it plus its net (off by ${formatUSD(gap)})`);
+        else out.unexplained.push(`row ${next.rowNumber} (off by ${formatUSD(gap)}, with set-aside row${near.length === 1 ? "" : "s"} ${near.map((s) => s.rowNumber).join(", ")} between)`);
         prev = next.balance;
         last = next;
       }
@@ -513,18 +523,28 @@ function ecBalanceChainCheck(lines, setAside = [], openingBalance) {
   const walks = [];
   for (const kind of ["file", "reverse", "date"]) {
     const total = { errors: [], unexplained: [] };
-    for (const g of groups.values()) {
+    for (const [key, g] of groups) {
       if (!g.rows.some((r) => r.read)) continue;
       const byFile = [...g.rows].sort((a, b) => a.rowNumber - b.rowNumber);
+      const own = strays.filter((s) => key !== "" || !s.inBlankWalk);
       let w;
       if (kind !== "date") {
         const ordered = kind === "file" ? byFile : [...byFile].reverse();
-        w = walk(ordered.map((r) => [r]), (last, next) => g.loose.filter((s) => last === void 0 ? kind === "file" ? s.rowNumber < next.rowNumber : s.rowNumber > next.rowNumber : s.rowNumber > Math.min(last.rowNumber, next.rowNumber) && s.rowNumber < Math.max(last.rowNumber, next.rowNumber)));
+        const lies = (n, last, next) => last === void 0 ? kind === "file" ? n < next.rowNumber : n > next.rowNumber : n > Math.min(last.rowNumber, next.rowNumber) && n < Math.max(last.rowNumber, next.rowNumber);
+        w = walk(
+          ordered.map((r) => [r]),
+          (last, next) => g.loose.filter((s) => lies(s.rowNumber, last, next)),
+          (last, next) => own.filter((s) => lies(s.rowNumber, last, next))
+        );
       } else {
         const newestFirst = byFile.length > 1 && byFile[0].date > byFile[byFile.length - 1].date;
         const dates = [...new Set(g.rows.map((r) => r.date))].sort();
         const blocks = dates.map((d) => (newestFirst ? [...byFile].reverse() : byFile).filter((r) => r.date === d));
-        w = walk(blocks, (last, next) => g.loose.filter((s) => s.date >= (last?.date ?? "") && s.date <= next.date));
+        w = walk(
+          blocks,
+          (last, next) => g.loose.filter((s) => s.date >= (last?.date ?? "") && s.date <= next.date),
+          (last, next) => own.filter((s) => s.date >= (last?.date ?? "") && s.date <= next.date)
+        );
       }
       total.errors.push(...w.errors);
       total.unexplained.push(...w.unexplained);
@@ -592,6 +612,42 @@ function ecCurrencyCode(raw) {
   const s = raw.trim().toUpperCase();
   return s === "$" || s === "US$" ? "USD" : s;
 }
+function ecFileCurrencies(rows, mapping) {
+  const col = mapping.currency;
+  if (col === void 0 || col < 0) return [];
+  const counts = /* @__PURE__ */ new Map();
+  for (const row of rows.slice(mapping.headerRow + 1)) {
+    if (row.every((cell) => cell.trim() === "")) continue;
+    const code = ecCurrencyCode(row[col] ?? "");
+    if (ecIsCurrencyCode(code)) counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([currency, n]) => ({ currency, rows: n })).sort((a, b) => a.currency < b.currency ? -1 : a.currency > b.currency ? 1 : 0);
+}
+function ecIsCurrencyCode(code) {
+  return /^[A-Z]{3}$/.test(code);
+}
+function ecCurrencyProblem(row, mapping) {
+  if (mapping.currency === void 0 || mapping.currency < 0) return "";
+  const text = (row[mapping.currency] ?? "").trim();
+  return text === "" || ecIsCurrencyCode(ecCurrencyCode(text)) ? "" : `the currency "${text}" is not a three-letter currency code`;
+}
+function ecSettlementCurrenciesRefusal(codes) {
+  return `This settlement report holds settlements in more than one currency (${codes.join(", ")}). Each settlement writes its currency only on its total row, so one currency's rows cannot be picked out: download one settlement at a time.`;
+}
+var EC_NO_CURRENCY_PROBLEM = "no currency written, and this download writes one on every row";
+function ecCurrencySetAside(row, mapping, codesWritten = 0) {
+  if (mapping.currency === void 0 || mapping.currency < 0) return "";
+  const chosen = ecCurrencyCode(mapping.chosenCurrency ?? "");
+  const code = ecCurrencyCode(row[mapping.currency] ?? "");
+  if (code !== "" && !ecIsCurrencyCode(code)) return "";
+  if (code !== "") return chosen !== "" && code !== chosen ? `in ${code}, not the currency chosen (${chosen})` : "";
+  if (mapping.layout === "activity-download" || mapping.layout === "settlement-report" || codesWritten === 0) return "";
+  if (chosen !== "") return `no currency written, so not known to be in ${chosen}, the currency chosen`;
+  return codesWritten > 1 ? `no currency written, in a file of ${codesWritten} currencies` : "";
+}
+function ecCurrencyMissing(row, mapping) {
+  return mapping.layout === "activity-download" && mapping.currency !== void 0 && mapping.currency >= 0 && (row[mapping.currency] ?? "").trim() === "";
+}
 function ecCurrencyCounts(lines) {
   const counts = /* @__PURE__ */ new Map();
   for (const line of lines) {
@@ -603,11 +659,17 @@ function ecCurrencyCounts(lines) {
   }
   return [...counts.values()].sort((a, b) => a.currency < b.currency ? -1 : a.currency > b.currency ? 1 : 0);
 }
-function ecOneCurrencyCheck(counts, conversions = { rows: 0, typeText: "" }) {
+function ecOneCurrencyCheck(counts, conversions = { rows: 0, typeText: "" }, chosen = "", settlementReport = false) {
   if (counts.length === 0) return void 0;
-  if (counts.length === 1) return { id: "one-currency", label: `Every row with a currency is in one currency: ${counts[0].currency}`, passed: true, severity: "error" };
   const list = counts.map((c) => `${c.currency} (${plural(c.rows, "row")})`).join(", ");
-  const why = conversions.rows > 0 ? ` ${plural(conversions.rows, "row")} ${conversions.rows === 1 ? "is a currency conversion" : "are currency conversions"} ("${conversions.typeText}"): each conversion is written as one row in each currency, so a file with conversions holds both. Open one currency's rows at a time (a download of one currency, or a copy with the other currency's rows deleted); the conversion rows left in it are still read under their type and named in a warning.` : " Open one currency's rows at a time.";
+  const pick = ecCurrencyCode(chosen);
+  if (pick !== "") {
+    if (counts.every((c) => c.currency === pick)) return { id: "one-currency", label: `Every row read that writes a currency is in the currency chosen: ${pick}`, passed: true, severity: "error" };
+    return { id: "one-currency", label: "Every row read that writes a currency is in the currency chosen", passed: false, severity: "error", detail: `The currency chosen is ${pick}, but the rows read are in ${list}. Only the chosen currency's rows can be added together.` };
+  }
+  if (counts.length === 1) return { id: "one-currency", label: `Every row with a currency is in one currency: ${counts[0].currency}`, passed: true, severity: "error" };
+  const how = "Read one currency's rows at a time: where the tool offers a choice of currency, choose one (the rows in every other currency are then listed and left out of every total); otherwise open a copy that holds only one currency's rows";
+  const why = settlementReport ? " Each settlement writes its currency only on its total row, so the rows cannot be split by currency: download one settlement at a time." : conversions.rows > 0 ? ` ${plural(conversions.rows, "row")} ${conversions.rows === 1 ? "is a currency conversion" : "are currency conversions"} ("${conversions.typeText}"): each conversion is written as one row in each currency, so a file with conversions holds both. ${how}; the conversion rows in that currency are still read under their type and named in a warning.` : ` ${how}.`;
   return { id: "one-currency", label: "Every row with a currency is in one currency", passed: false, severity: "error", detail: `The rows are in ${counts.length} currencies, so their amounts cannot be added together: ${list}.${why}` };
 }
 function ecCurrencyShownCheck(counts) {
@@ -633,7 +695,7 @@ function ecUnlistedTypesCheck(counts) {
 }
 function ecFileChecks(facts) {
   const currencies = facts.currencies ?? [];
-  return [ecOneCurrencyCheck(currencies, facts.conversions), ecCurrencyShownCheck(currencies), ecUnlistedTypesCheck(facts.unlistedTypes ?? []), ecConversionCheck(facts.conversions), ecSetAsideCheck(facts.setAside ?? [])].filter((c) => c !== void 0);
+  return [ecOneCurrencyCheck(currencies, facts.conversions, facts.chosenCurrency, facts.settlementReport === true), ecCurrencyShownCheck(currencies), ecUnlistedTypesCheck(facts.unlistedTypes ?? []), ecConversionCheck(facts.conversions), ecSetAsideCheck(facts.setAside ?? [])].filter((c) => c !== void 0);
 }
 function ecLineParts(line) {
   const parts = [];
@@ -891,7 +953,8 @@ function recognizeLayout(header) {
     return -1;
   };
   const has = (...wanted) => wanted.every((n) => names.includes(n));
-  if (has("date", "time", "timezone", "name", "type", "status", "currency") && (has("gross", "fee", "net") || has("amount", "fees", "total"))) {
+  const timeZone = has("timezone") || has("time zone");
+  if (timeZone && has("date", "time", "name", "type", "status", "currency") && (has("gross", "fee", "net") || has("amount", "fees", "total"))) {
     const business = has("gross", "fee", "net");
     return {
       layout: "activity-download",
@@ -936,6 +999,11 @@ function ecRowType(row, mapping) {
   const cell = (index) => index === void 0 || index < 0 ? "" : (row[index] ?? "").trim();
   const baseType = cell(mapping.columns.type);
   const out = { typeText: baseType, baseType };
+  const otherCurrency = ecCurrencySetAside(row, mapping);
+  if (otherCurrency !== "") {
+    out.setAside = otherCurrency;
+    return out;
+  }
   if (mapping.statusColumn !== void 0 && mapping.statusColumn >= 0) {
     const status = cell(mapping.statusColumn);
     if (!EC_READ_STATUSES.has(ecNormalizeType(status))) {
@@ -1005,8 +1073,9 @@ function ecDefaultCategory(row, mapping, rowType = ecRowType(row, mapping)) {
 }
 function ecLedgerRowTypes(rows, mapping) {
   const seen = /* @__PURE__ */ new Map();
+  const codesWritten = ecFileCurrencies(rows, mapping).length;
   for (const row of rows.slice(mapping.headerRow + 1)) {
-    if (row.every((c) => c.trim() === "") || ecIsSettlementSummary(row, mapping)) continue;
+    if (row.every((c) => c.trim() === "") || ecIsSettlementSummary(row, mapping) || ecCurrencySetAside(row, mapping, codesWritten) !== "") continue;
     const t = ecRowType(row, mapping);
     if (t.setAside || t.typeText === "") continue;
     const key = ecNormalizeType(t.typeText);
@@ -1185,6 +1254,13 @@ export {
   ecConversionCheck,
   ecConversionRows,
   ecCurrencyCode,
+  ecFileCurrencies,
+  ecIsCurrencyCode,
+  ecCurrencyProblem,
+  ecSettlementCurrenciesRefusal,
+  EC_NO_CURRENCY_PROBLEM,
+  ecCurrencySetAside,
+  ecCurrencyMissing,
   ecCurrencyCounts,
   ecOneCurrencyCheck,
   ecCurrencyShownCheck,

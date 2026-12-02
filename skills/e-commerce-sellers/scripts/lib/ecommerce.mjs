@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -9,8 +9,10 @@ import {
   EC_PAYOUT_BANK_MAX_DAYS,
   EC_PAYOUT_CARD_FILE_REFUSAL,
   bkGuessStatementColumns,
+  bkLayoutOf,
   bkRecognizeLayout,
   ecPayoutCheckingChoice,
+  ecPayoutSaidCheckingLayout,
   ecPayoutSharedCardLayout,
   ecPayoutsToBank,
   ecPayoutsToBankTables,
@@ -39,8 +41,10 @@ import {
   assertCents,
   ecBalanceChainCheck,
   ecConversionRows,
+  ecCurrencyCode,
   ecCurrencyCounts,
   ecFileChecks,
+  ecFileCurrencies,
   ecGuessCategory,
   ecGuessLedgerColumns,
   ecGuessOrderColumns,
@@ -89,7 +93,7 @@ function ecVerifyMonthlyBooks(input, result) {
     const off = withNet.filter((l) => l.amount + l.fees !== l.net);
     checks.that("rows-net", "Every row ties: amount + fees = net", off.length === 0, off[0] ? `${off.length} row(s) do not tie; first: row ${off[0].rowNumber} is off by ${formatUSD(off[0].net - off[0].amount - off[0].fees)}` : void 0);
   }
-  const chain = ecBalanceChainCheck(input.lines, input.setAside ?? [], input.openingBalance);
+  const chain = ecBalanceChainCheck(input.lines, input.setAside ?? [], input.openingBalance, problems);
   if (chain) checks.add(chain);
   const later = ecLaterStatusCheck(input.lines);
   if (later) checks.add(later);
@@ -141,7 +145,7 @@ function ecVerifyMonthlyBooks(input, result) {
   }
   const emptyPayouts = input.lines.filter((l) => l.category === "payout" && l.amount === 0).length;
   checks.that("payout-amounts", "Every deposit or payout row has an amount", emptyPayouts === 0, `${emptyPayouts} payout row(s) have no amount, so payouts may be understated`, "warning");
-  return [...checks.all, ...ecFileChecks({ currencies: ecCurrencyCounts(input.lines), unlistedTypes: ecUnlistedTypeCounts(input.lines), conversions: ecConversionRows(input.lines), setAside: ecSetAsideCounts(input.setAside ?? []) })];
+  return [...checks.all, ...ecFileChecks({ currencies: ecCurrencyCounts(input.lines), unlistedTypes: ecUnlistedTypeCounts(input.lines), conversions: ecConversionRows(input.lines), setAside: ecSetAsideCounts(input.setAside ?? []), ...input.currency ? { chosenCurrency: input.currency } : {}, ...deposits.length > 0 ? { settlementReport: true } : {} })];
 }
 function ecMonthlyBooks(input) {
   if (input.lines.length === 0) throw new Error("No rows were read. Check the header row and the column mapping.");
@@ -220,7 +224,8 @@ function ecPayoutComponents(lines) {
   for (const feeType of [...byFeeType.keys()].sort()) components.push({ label: feeType, account: EC_DEFAULT_ACCOUNTS.fee, amount: byFeeType.get(feeType) });
   for (const category of order.slice(3)) if (byCategory.has(category)) components.push({ label: EC_CATEGORY_LABELS[category], account: EC_DEFAULT_ACCOUNTS[category], amount: byCategory.get(category) });
   const conversions = ecConversionRows(lines);
-  return { components, payoutAmount: payout, net: components.reduce((a, c) => a + c.amount, 0), currencies: ecCurrencyCounts(lines), unlistedTypes: ecUnlistedTypeCounts(lines), ...conversions.rows > 0 ? { conversions } : {} };
+  const settlement = lines.some((l) => l.settlementTotal);
+  return { components, payoutAmount: payout, net: components.reduce((a, c) => a + c.amount, 0), currencies: ecCurrencyCounts(lines), unlistedTypes: ecUnlistedTypeCounts(lines), ...conversions.rows > 0 ? { conversions } : {}, ...settlement ? { settlementReport: true } : {} };
 }
 function ecPayoutGroups(lines) {
   if (!lines.some((l) => l.payoutId !== void 0)) return [];
@@ -274,7 +279,7 @@ function ecPayoutJournal(input) {
   if (input.payoutFromRows) {
     checks.that("deposit-required", "A bank deposit was entered to check a payout amount taken from the rows", bankDeposit !== void 0, "The payout amount was filled from the net of the payout's own rows, so the components add up to it by construction. Only the bank deposit checks them: enter it.");
   }
-  const fileChecks = ecFileChecks({ currencies: input.currencies ?? [], unlistedTypes: input.unlistedTypes ?? [], ...input.conversions ? { conversions: input.conversions } : {}, setAside: input.setAside ?? [] });
+  const fileChecks = ecFileChecks({ currencies: input.currencies ?? [], unlistedTypes: input.unlistedTypes ?? [], ...input.conversions ? { conversions: input.conversions } : {}, setAside: input.setAside ?? [], ...input.currency ? { chosenCurrency: input.currency } : {}, ...input.settlementReport ? { settlementReport: true } : {} });
   return { payoutDate, payoutAmount, bankDeposit, componentsTotal, difference: payoutAmount - componentsTotal, lines, debits, credits, checks: [...checks.all, ...fileChecks] };
 }
 function ecPayoutTable(r) {
@@ -2771,6 +2776,13 @@ function ledgerInputs(fileLabel) {
       description: `Optional. Each row type in the file starts with a guess from its words, and a type with none of the words it knows is counted as an adjustment, so no row is left out; a layout recognised by its exact header (an itemized payout report, a settlement report, an activity download with a Status column) uses its own table instead, where a type the table does not list starts as an adjustment and is named in a warning. The result lists what each type was taken for. To change one, write "<row type> = <what it counts as>", separated by commas, for example "Marketing = fees, Credit = adjustments". What it counts as is one of: ${CATEGORY_CHOICES}.`,
       required: false
     },
+    {
+      name: "currency",
+      kind: "text",
+      label: "Currency to read",
+      description: "Optional. When the file has a currency column holding more than one currency, the currency whose rows are read, as the file writes it (for example USD or EUR). The rows in every other currency are listed with their count and left out of every total, a running balance column is checked in that currency, and the one-currency check judges the rows read against it. Without it, such a file fails the one-currency check, which names each currency and its rows.",
+      required: false
+    },
     { name: "dateOrder", kind: "choice", label: "Dates like 03/04/2026", choices: ["month first", "day first"], description: `Optional. How a date written with numbers only, such as 03/04/2026, is read: "month first" (March 4) or "day first" (3 April). Without it, day first when the file's own dates say so (written with dots, as 02.03.2026, or with a first number above 12), month first otherwise.`, required: false },
     {
       name: "feesArePositive",
@@ -2795,6 +2807,14 @@ function ledgerMapping(file, values, fileLabel) {
   if (values.dateOrder !== void 0) mapping.dateOrder = values.dateOrder === "day first" ? "dmy" : "mdy";
   if (typeof values.feesArePositive === "boolean") mapping.feesAreSubtracted = values.feesArePositive;
   if (typeof values.payoutsArePositive === "boolean") mapping.payoutsArePositive = values.payoutsArePositive;
+  const wantedCurrency = values.currency?.trim();
+  if (wantedCurrency) {
+    const code = ecCurrencyCode(wantedCurrency);
+    if (mapping.currency === void 0 || mapping.currency < 0) throw new AgentInputError(`"currency" picks the rows of one currency, but the ${fileLabel.toLowerCase()} has no currency column.`);
+    const found = ecFileCurrencies(file.rows, mapping);
+    if (!found.some((c) => c.currency === code)) throw new AgentInputError(`The ${fileLabel.toLowerCase()} has no rows in "${wantedCurrency}". Its currencies are: ${found.map((c) => `${c.currency} (${c.rows} row(s))`).join(", ") || "(none in any row)"}.`);
+    mapping.chosenCurrency = code;
+  }
   const typed = values.rowTypes;
   if (typed !== void 0 && typed.trim() !== "") {
     const found = rowTypesIn(file.rows, mapping);
@@ -2816,7 +2836,8 @@ function ledgerChoices(rows, mapping) {
   const types = (mapping.columns.type < 0 ? [] : ecLedgerRowTypes(rows, mapping)).slice(0, 60).map((t) => `"${t.text}" as ${EC_CATEGORY_LABELS[t.category].toLowerCase()}`);
   const fees = mapping.columns.fees < 0 ? "No fees column was found." : mapping.feesAreSubtracted ? "The fees column was read as positive numbers to subtract." : "The fees column was read as written (fees are negative numbers).";
   const payouts = mapping.payoutsArePositive ? "Payout rows were read with the money sent to the bank as a positive number." : "Payout rows were read with the money sent to the bank as a negative number, or from the amount in the description.";
-  return `Row types counted: ${types.join(", ") || "none"}. ${fees} ${payouts}`;
+  const currency = mapping.chosenCurrency ? ` Only the rows in ${mapping.chosenCurrency} were read.` : "";
+  return `Row types counted: ${types.join(", ") || "none"}. ${fees} ${payouts}${currency}`;
 }
 var monthlyBooks = {
   name: "marketplace_payments_to_monthly_books",
@@ -2829,11 +2850,11 @@ var monthlyBooks = {
     "and the change in the balance the marketplace holds, with fees by fee type and a journal entry per month. " +
     "Checks that each month's parts re-add to its net activity, that the type totals re-add to every row, " +
     "that each journal entry balances, that amount plus fees equals net on every row with a net, and, with " +
-    "both balances given, that opening balance plus every row equals the closing balance. An activity download " +
-    "with a Status column: rows whose money did not move (Pending, Denied, Memo) are listed and left out, " +
-    "each type read by direction. Amazon's settlement report: its summary row is the deposit the rows must " +
-    "add up to. Not for matching one payout to a bank deposit. Mathproven is not affiliated with Etsy, Shopify, " +
-    "Stripe, Amazon or any other marketplace or payment company.",
+    "both balances given, that opening balance plus every row equals the closing balance. PayPal's business " +
+    "activity download: rows whose money did not move (Pending, Denied, Memo) are listed, left out, each " +
+    "type by direction, one currency at a time. Amazon's settlement report: its summary row is the deposit " +
+    "the rows must add up to. Not for matching a payout to a deposit. Mathproven is not affiliated with Etsy, " +
+    "Shopify, PayPal, Stripe, Amazon or any other marketplace or payment company.",
   question: "Here is my shop's payment account export for March and April. Can you total it by month and give me a journal entry for each month?",
   inputs: [
     {
@@ -2857,7 +2878,7 @@ var monthlyBooks = {
     const read = ecReadLedgerRows(file.rows, mapping);
     const opening = values.openingBalance;
     const closing = values.closingBalance;
-    const books = ecMonthlyBooks({ lines: read.lines, problems: read.problems, setAside: read.setAside, ...opening !== void 0 ? { openingBalance: opening } : {}, ...closing !== void 0 ? { closingBalance: closing } : {} });
+    const books = ecMonthlyBooks({ lines: read.lines, problems: read.problems, setAside: read.setAside, ...opening !== void 0 ? { openingBalance: opening } : {}, ...closing !== void 0 ? { closingBalance: closing } : {}, ...mapping.chosenCurrency ? { currency: mapping.chosenCurrency } : {} });
     const t = ecBooksTables(books);
     const months = books.months.map((m) => {
       const debits = m.journal.reduce((a, j) => a + j.debit, 0);
@@ -2968,7 +2989,7 @@ var payoutJournal = {
     "the payout amount, so its rows are checked against the deposit it states. Use it to record a payout " +
     "in the books, or to see why a payout differs from what reached the bank. Not for a month or a year of " +
     "activity, and not for deciding which accounts to use. Mathproven is not affiliated with Shopify, Etsy, " +
-    "Stripe, Amazon or any other marketplace or payment company.",
+    "PayPal, Stripe, Amazon or any other marketplace or payment company.",
   question: "Can you turn this payout's rows into a journal entry and check it against the deposit in my bank?",
   inputs: [
     {
@@ -3021,6 +3042,8 @@ var payoutJournal = {
     let unlistedTypes = [];
     let conversions;
     let setAside = [];
+    let chosenCurrency;
+    let settlementReport = false;
     let from = "";
     let netOfRows;
     const wanted = values.payoutId?.trim();
@@ -3053,6 +3076,8 @@ var payoutJournal = {
       unlistedTypes = found.unlistedTypes;
       conversions = found.conversions;
       setAside = ecSetAsideCounts(read.setAside);
+      chosenCurrency = mapping.chosenCurrency;
+      settlementReport = found.settlementReport === true;
       const dates = lines.filter((l) => l.category === "payout").map((l) => l.date);
       fileDate = dates.length === 1 ? dates[0] : group?.payoutDate;
       const ignored = `${read.ignoredRows ? ` ${read.ignoredRows} row(s) with no date, no type and no amounts were left out.` : ""}${setAsideText(read.setAside)}`;
@@ -3077,6 +3102,8 @@ var payoutJournal = {
       ...unlistedTypes.length > 0 ? { unlistedTypes } : {},
       ...conversions ? { conversions } : {},
       ...setAside.length > 0 ? { setAside } : {},
+      ...chosenCurrency ? { currency: chosenCurrency } : {},
+      ...settlementReport ? { settlementReport: true } : {},
       // the rows' own net as the payout amount (none typed): the components equal it by construction, so a deposit is required
       ...typedPayout === void 0 && netOfRows !== void 0 ? { payoutFromRows: true } : {}
     });
@@ -3445,15 +3472,18 @@ function payoutBankMapping(file, values) {
 }
 var PAYOUT_BANK_ISSUERS = [...new Set(BK_LAYOUTS.map((l) => l.issuer))];
 var PAYOUT_NOT_AFFILIATED = `Mathproven is not affiliated with Stripe, ${PAYOUT_BANK_ISSUERS.join(", ")} or any other bank.`;
+var PAYOUT_NOT_AFFILIATED_SHORT = "Mathproven is not affiliated with Stripe or any bank.";
 var PAYOUT_CARD_ONLY = BK_LAYOUTS.filter((l) => !l.kinds.includes("bank")).map((l) => l.name);
-var PAYOUT_SHARED_CARD = BK_LAYOUTS.filter((l) => l.kind === "card" && l.kinds.includes("bank")).map((l) => l.name);
+var sayLayout = (l) => l.sharedHeader ? bkLayoutOf(l) : `the ${l.name}`;
+var PAYOUT_SHARED_CARD = BK_LAYOUTS.filter(ecPayoutSaidCheckingLayout).map(sayLayout).join(" or ");
+var PAYOUT_SHARED_WARNED = BK_LAYOUTS.filter((l) => l.kinds.includes("card") && l.kinds.includes("bank") && !ecPayoutSaidCheckingLayout(l)).map(sayLayout).join(" and ");
 var stripePayoutsToBank = {
   name: "stripe_payouts_matched_to_bank_deposits",
   page: "ecommerce/stripe-payouts-to-bank",
   section: "ecommerce",
   kind: "tool",
   title: "Stripe payouts matched to bank deposits",
-  description: `Reads Stripe's itemized payout reconciliation report (.csv or .xlsx) and the export of the bank account the payouts go into. Groups the report by automatic_payout_id, adds each payout's charges, refunds, disputes, fees and other rows to its net, checked against its gross, fee and net cells, then matches each payout to one bank row of that amount dated on its payout date (automatic_payout_effective_at) or up to 3 days after (or as many as given). Lists matched payouts, payouts not found with the reason, and money in that is not a payout; nothing is matched twice, and each match is read again from its bank line. Use it when someone asks whether their Stripe payouts reached the bank, or which bank deposit has the amount and date of each payout (descriptions are not compared). Not for card statements or a month's books. ${PAYOUT_NOT_AFFILIATED}`,
+  description: `Reads Stripe's itemized payout reconciliation report (.csv or .xlsx) and the export of the bank account the payouts go into. Groups the report by automatic_payout_id, adds each payout's charges, refunds, disputes, fees and other rows to its net, checked against its gross, fee and net cells, then matches each payout to one bank row of that amount dated on its payout date (automatic_payout_effective_at) or up to 3 days after (or as many as given). Lists matched payouts, payouts not found with the reason, and money in that is not a payout; nothing is matched twice, and each match is read again from its bank line. Use it when someone asks whether their Stripe payouts reached the bank, or which bank deposit has the amount and date of each payout (descriptions are not compared). Not for card statements or a month's books. ${PAYOUT_NOT_AFFILIATED_SHORT}`,
   question: "Did every payout in my Stripe payout reconciliation report reach my bank account?",
   inputs: [
     {
@@ -3467,13 +3497,13 @@ var stripePayoutsToBank = {
       name: "bankStatement",
       kind: "file",
       label: "Bank export",
-      description: `The export of the bank account the payouts are paid into: a .csv or .xlsx file (a path, or the CSV text itself). A recognised bank layout is read with its own columns and sign rule; any other needs a header row with Date and Amount (or money out and money in columns), and Description when present. Money in is read as positive. Refused: a file in a layout used only for card accounts (${PAYOUT_CARD_ONLY.join(", ")}); a file in ${PAYOUT_SHARED_CARD.join(", ")}, which card and checking downloads share, unless "bankFileIsChecking" is true. A layout card accounts use too is read as checking with a warning when a row worded as a card payment reads as money in.`,
+      description: `The export of the bank account the payouts are paid into: a .csv or .xlsx file (a path, or the CSV text itself). A recognised bank layout is read with its own columns and sign rule; any other needs a header row with Date and Amount (or money out and money in columns), and Description when present. Money in is read as positive. Refused: a file in a layout used only for card accounts (${PAYOUT_CARD_ONLY.join(", ")}); a file in ${PAYOUT_SHARED_CARD}, which card and checking downloads share and nothing in the file tells apart, unless "bankFileIsChecking" is true. A file in ${PAYOUT_SHARED_WARNED}, which card accounts use too, is read as checking, with a warning when a row worded as a card payment reads as money in.`,
       required: true
     },
     { name: "windowDays", kind: "number", label: "Days a deposit may post after the payout date", description: `Optional. How many days after its payout date a bank row may be dated and still be its match, a whole number from 0 to ${EC_PAYOUT_BANK_MAX_DAYS}. Without it, 3.`, required: false },
     ...ledgerInputs("Payout report"),
     { ...columnsInput("Bank export", PAYOUT_BANK_COLUMNS, "bankColumns"), description: `${columnsInput("Bank export", PAYOUT_BANK_COLUMNS, "bankColumns").description} Without it, a recognised bank layout's own columns, or the guess from the header words.` },
-    { name: "bankFileIsChecking", kind: "boolean", label: "The bank export is from a checking account", description: `Optional. true when the bank export is in ${PAYOUT_SHARED_CARD.join(", ")}, which card and checking downloads share, and is from a checking account: it is then read as checking. Without it such a file is refused as a card export.`, required: false },
+    { name: "bankFileIsChecking", kind: "boolean", label: "The bank export is from a checking account", description: `Optional. true when the bank export is in ${PAYOUT_SHARED_CARD}, which card and checking downloads share, and is from a checking account: it is then read as checking. Without it such a file is refused as a card export.`, required: false },
     { name: "bankMoneyIn", kind: "choice", label: "Money in on the bank export is written as", description: 'Optional. "positive" (the default) or "negative" amounts, for a bank file with one amount column.', required: false, choices: ["positive", "negative"] }
   ],
   limits: "site",
@@ -3491,7 +3521,8 @@ var stripePayoutsToBank = {
     const bankMapping = payoutBankMapping(bank, values);
     const layout = bkRecognizeLayout(bank.rows);
     if (layout && ecPayoutSharedCardLayout(layout) && values.bankFileIsChecking !== true) {
-      throw new AgentInputError(`The bank export is the ${layout.layout.name}, which ${layout.layout.issuer}'s card accounts use too, so it is read only when it is said to be from a checking account ("${ecPayoutCheckingChoice(layout)}"): give "bankFileIsChecking": true if it is. ${EC_PAYOUT_CARD_FILE_REFUSAL}`);
+      const fileIs = layout.layout.sharedHeader ? `in ${bkLayoutOf(layout.layout)}` : `the ${layout.layout.name}`;
+      throw new AgentInputError(`The bank export is ${fileIs}, which ${layout.layout.issuer}'s card accounts use too, so it is read only when it is said to be from a checking account ("${ecPayoutCheckingChoice(layout)}"): give "bankFileIsChecking": true if it is. ${EC_PAYOUT_CARD_FILE_REFUSAL} Mathproven is not affiliated with ${layout.layout.issuer}.`);
     }
     const r = ecPayoutsToBank({ reportRows: report.rows, reportMapping, bankRows: bank.rows, ...bankMapping ? { bankMapping } : {}, ...windowDays !== void 0 ? { windowDays } : {}, bankIsChecking: values.bankFileIsChecking === true });
     const t = ecPayoutsToBankTables(r);

@@ -1,384 +1,19 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
-// packages/core/src/money.ts
-var AmountError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "AmountError";
-  }
-};
-function assertCents(value, label = "amount") {
-  if (!Number.isSafeInteger(value)) {
-    throw new AmountError(`${label} must be a whole number of cents, got ${value}`);
-  }
-  return value;
-}
-var NUMBER_BODY = /^(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d{1,2})?$/;
-function parseAmount(raw, options = {}) {
-  const crIsNegative = options.crIsNegative ?? true;
-  let s = raw.trim();
-  if (!s) throw new AmountError("empty amount");
-  let negative = false;
-  let signs = 0;
-  s = s.replace(/^\$\s*(?=\()/, "");
-  if (s.startsWith("(") && s.endsWith(")")) {
-    negative = !negative;
-    signs++;
-    s = s.slice(1, -1).trim();
-  }
-  const suffix = /\s*(CR|DR)$/i.exec(s);
-  if (suffix) {
-    const tag = suffix[1].toUpperCase();
-    if (tag === "CR" && crIsNegative) negative = !negative;
-    if (tag === "DR" && !crIsNegative) negative = !negative;
-    signs++;
-    s = s.slice(0, suffix.index).trim();
-  }
-  if (s.endsWith("-")) {
-    negative = !negative;
-    signs++;
-    s = s.slice(0, -1).trim();
-  }
-  if (s.startsWith("-") || s.startsWith("+")) {
-    if (s.startsWith("-")) negative = !negative;
-    signs++;
-    s = s.slice(1).trim();
-  }
-  if (s.startsWith("$")) s = s.slice(1).trim();
-  if (s.startsWith("-") || s.startsWith("+")) {
-    if (s.startsWith("-")) negative = !negative;
-    signs++;
-    s = s.slice(1).trim();
-  }
-  if (signs > 1) throw new AmountError(`conflicting signs in amount "${raw}"`);
-  if (!s || s === "." || !NUMBER_BODY.test(s)) {
-    throw new AmountError(`not a valid amount: "${raw}"`);
-  }
-  const [whole = "", frac = ""] = s.replace(/,/g, "").split(".");
-  const cents = Number(whole || "0") * 100 + Number((frac + "00").slice(0, 2));
-  assertCents(cents, `amount "${raw}"`);
-  return negative && cents !== 0 ? -cents : cents;
-}
-function decimalToCents(raw) {
-  const m = /^([+-])?(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw.trim());
-  if (!m || !m[2] && !m[3]) throw new AmountError(`not a valid number: "${raw}"`);
-  const negative = m[1] === "-";
-  const frac = m[3] ?? "";
-  const exponent = m[4] ? Number(m[4]) : 0;
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 30) throw new AmountError(`number out of range: "${raw}"`);
-  const digits = BigInt((m[2] ?? "") + frac || "0");
-  const scale = frac.length - exponent - 2;
-  let cents;
-  let clean = true;
-  if (scale <= 0) {
-    cents = digits * 10n ** BigInt(-scale);
-  } else {
-    const divisor = 10n ** BigInt(scale);
-    const rem = digits % divisor;
-    const roundsUp = 2n * rem >= divisor;
-    cents = digits / divisor + (roundsUp ? 1n : 0n);
-    clean = (roundsUp ? divisor - rem : rem) * 1000000n < divisor;
-  }
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new AmountError(`number out of range: "${raw}"`);
-  const n = Number(cents);
-  return { cents: negative && n !== 0 ? -n : n, clean };
-}
-function toDecimal(cents) {
-  assertCents(cents);
-  const sign = cents < 0 ? "-" : "";
-  const abs2 = Math.abs(cents);
-  const whole = Math.floor(abs2 / 100);
-  const frac = String(abs2 % 100).padStart(2, "0");
-  return `${sign}${whole}.${frac}`;
-}
-function formatUSD(cents) {
-  assertCents(cents);
-  const sign = cents < 0 ? "-" : "";
-  const abs2 = Math.abs(cents);
-  const whole = Math.floor(abs2 / 100).toLocaleString("en-US");
-  const frac = String(abs2 % 100).padStart(2, "0");
-  return `${sign}$${whole}.${frac}`;
-}
-function sum(values) {
-  let total = 0;
-  for (const v of values) {
-    assertCents(v);
-    total = assertCents(total + v, "running total");
-  }
-  return total;
-}
-
-// packages/core/src/verify.ts
-var CheckList = class {
-  items = [];
-  /** Two cent amounts must match exactly. */
-  cents(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({
-      id,
-      label,
-      passed,
-      severity,
-      expected: formatUSD(expected),
-      actual: formatUSD(actual),
-      ...passed ? {} : { detail: `off by ${formatUSD(actual - expected)}` }
-    });
-    return passed;
-  }
-  /** Two plain values must match exactly. */
-  equal(id, label, expected, actual, severity = "error") {
-    const passed = expected === actual;
-    this.items.push({ id, label, passed, severity, expected: String(expected), actual: String(actual) });
-    return passed;
-  }
-  /** A condition must hold. */
-  that(id, label, condition, detail, severity = "error") {
-    this.items.push({ id, label, passed: condition, severity, ...detail && !condition ? { detail } : {} });
-    return condition;
-  }
-  add(check) {
-    this.items.push(check);
-  }
-  addAll(checks) {
-    for (const c of checks) this.items.push(c);
-  }
-  get all() {
-    return [...this.items];
-  }
-  get passed() {
-    return passedAll(this.items);
-  }
-};
-function passedAll(checks) {
-  return checks.every((c) => c.passed || c.severity === "warning");
-}
-function failures(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "error");
-}
-function warnings(checks) {
-  return checks.filter((c) => !c.passed && c.severity === "warning");
-}
-async function sha256Hex(data) {
-  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function certify(tool, toolVersion, checks, output, now = /* @__PURE__ */ new Date()) {
-  const cert = {
-    tool,
-    toolVersion,
-    generatedAt: now.toISOString(),
-    passed: passedAll(checks),
-    checksRun: checks.length,
-    checksFailed: failures(checks).length,
-    warnings: warnings(checks).length,
-    checks: [...checks]
-  };
-  if (output !== void 0) cert.outputSha256 = await sha256Hex(output);
-  return cert;
-}
-function certificateText(cert) {
-  const lines = [
-    `Reconciliation certificate: ${cert.tool} v${cert.toolVersion}`,
-    `Generated: ${cert.generatedAt}`,
-    `Result: ${cert.passed ? "PASSED" : "FAILED"} (${cert.checksRun} checks, ${cert.checksFailed} failed, ${cert.warnings} warnings)`
-  ];
-  for (const c of cert.checks) {
-    const mark = c.passed ? "PASS" : c.severity === "warning" ? "WARN" : "FAIL";
-    let line = `  [${mark}] ${c.label}`;
-    if (c.expected !== void 0 || c.actual !== void 0) line += ` (expected ${c.expected}, got ${c.actual})`;
-    if (c.detail) line += ` — ${c.detail}`;
-    lines.push(line);
-  }
-  if (cert.outputSha256) lines.push(`Output SHA-256: ${cert.outputSha256}`);
-  return lines.join("\n");
-}
-
-// packages/core/src/statements/reconcile.ts
-var ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-function isIsoDate(value) {
-  if (!ISO_DATE.test(value)) return false;
-  const d = /* @__PURE__ */ new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
-}
-
-// packages/core/src/property/sheetCells.ts
-function pmCellToCents(raw, options = {}) {
-  const s = raw.trim().replace(/−/g, "-").replace(/^USD\s*/i, "").replace(/\s*USD$/i, "");
-  try {
-    return parseAmount(s, { crIsNegative: options.crIsNegative ?? true });
-  } catch {
-  }
-  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
-    const { cents, clean } = decimalToCents(s);
-    if (clean) return cents;
-  }
-  throw new AmountError(`not a valid amount: "${raw}"`);
-}
-var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-var DAY_MS = 864e5;
-function iso(year, month, day, raw) {
-  const value = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  if (!isIsoDate(value)) throw new Error(`not a real date: "${raw}"`);
-  return value;
-}
-function pmCellToIsoDate(raw, order = "mdy") {
-  const s = raw.trim();
-  let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
-  if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]), raw);
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:\s.*)?$/.exec(s);
-  if (m) {
-    const yy = Number(m[3]);
-    const year = m[3].length === 2 ? yy < 30 ? 2e3 + yy : 1900 + yy : yy;
-    return order === "dmy" ? iso(year, Number(m[2]), Number(m[1]), raw) : iso(year, Number(m[1]), Number(m[2]), raw);
-  }
-  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[2]), raw);
-  }
-  m = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(s);
-  if (m) {
-    const month = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
-    if (month >= 0) return iso(Number(m[3]), month + 1, Number(m[1]), raw);
-  }
-  m = /^(\d{5})(?:\.\d+)?$/.exec(s);
-  if (m) {
-    const serial = Number(m[1]);
-    if (serial >= 2e4 && serial <= 8e4) return new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
-  }
-  throw new Error(`not a recognizable date: "${raw}"`);
-}
-function pmNormalizeHeader(text) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-
-// packages/core/src/sheetInput.ts
-function sheetIsTotalWord(cell) {
-  return /^(?:grand|statement|report|page|sub)?[\s-]*totals?\b/i.test(cell.trim());
-}
-function sheetRowList(rows) {
-  const MAX_REASONS = 8;
-  const MAX_ROWS = 20;
-  const byReason = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    const list = byReason.get(r.reason);
-    if (list) list.push(r.rowNumber);
-    else byReason.set(r.reason, [r.rowNumber]);
-  }
-  const parts = [];
-  let shown = 0;
-  for (const [reason, numbers] of byReason) {
-    if (parts.length === MAX_REASONS) break;
-    const first = numbers.slice(0, MAX_ROWS);
-    parts.push(`${reason}: row(s) ${first.join(", ")}${numbers.length > first.length ? ` and ${numbers.length - first.length} more` : ""}`);
-    shown += numbers.length;
-  }
-  if (shown < rows.length) parts.push(`and ${rows.length - shown} more row(s) for other reasons`);
-  return parts.join("; ");
-}
-function sheetRowChecks(problems, leftOut) {
-  return [
-    {
-      id: "rows-read",
-      label: "Every row with data could be read",
-      passed: problems.length === 0,
-      severity: "error",
-      ...problems.length ? { detail: `${problems.length} row(s) could not be read and are not in the result. ${sheetRowList(problems)}` } : {}
-    },
-    {
-      id: "rows-left-out",
-      label: "No row with data was left out of the result",
-      passed: leftOut.length === 0,
-      severity: "warning",
-      ...leftOut.length ? { detail: `${leftOut.length} row(s) with data are not used. ${sheetRowList(leftOut)}` } : {}
-    }
-  ];
-}
-function sheetNormalizeHeader(text) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-function matchRow(header, roles, synonyms) {
-  const names = header.map(sheetNormalizeHeader);
-  const used = /* @__PURE__ */ new Set();
-  const columns = {};
-  let hits = 0;
-  for (const role of roles) columns[role] = -1;
-  for (const exact of [true, false]) {
-    for (const role of roles) {
-      if (columns[role] >= 0) continue;
-      for (const word of synonyms[role]) {
-        const col = names.findIndex((n, i) => !used.has(i) && n !== "" && (exact ? n === word : ` ${n} `.includes(` ${word} `)));
-        if (col >= 0) {
-          columns[role] = col;
-          used.add(col);
-          hits++;
-          break;
-        }
-      }
-    }
-  }
-  return { columns, hits };
-}
-function sheetGuessColumns(rows, roles, synonyms, atHeaderRow) {
-  if (atHeaderRow !== void 0) return { headerRow: atHeaderRow, columns: matchRow(rows[atHeaderRow] ?? [], roles, synonyms).columns };
-  let best = { headerRow: 0, ...matchRow(rows[0] ?? [], roles, synonyms) };
-  for (let i = 1; i < Math.min(rows.length, 20); i++) {
-    const m = matchRow(rows[i] ?? [], roles, synonyms);
-    if (m.hits > best.hits) best = { headerRow: i, ...m };
-  }
-  return { headerRow: best.headerRow, columns: best.columns };
-}
-function sheetDataRows(rows, headerRow) {
-  const out = [];
-  for (let i = headerRow + 1; i < rows.length; i++) {
-    const cells = rows[i] ?? [];
-    if (cells.some((c) => c.trim() !== "")) out.push({ rowNumber: i + 1, cells });
-  }
-  return out;
-}
-function sheetCell(cells, col) {
-  return col >= 0 ? (cells[col] ?? "").trim() : "";
-}
-function scaledParse(raw, places, label = "number") {
-  let s = raw.trim().replace(/−/g, "-");
-  let negative = false;
-  if (s.startsWith("(") && s.endsWith(")")) {
-    negative = true;
-    s = s.slice(1, -1).trim();
-  }
-  const m = /^([+-])?((?:\d{1,3}(?:,\d{3})+|\d*))(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
-  if (!m || !m[2] && !m[3]) throw new Error(`The ${label} "${raw}" is not a number.`);
-  if (negative && m[1]) throw new Error(`The ${label} "${raw}" has conflicting signs.`);
-  if (m[1] === "-") negative = !negative;
-  const whole = (m[2] ?? "").replace(/,/g, "");
-  const frac = m[3] ?? "";
-  const exponent = m[4] ? Number(m[4]) : 0;
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 40) throw new Error(`The ${label} "${raw}" is out of range.`);
-  const digits = BigInt(whole + frac || "0");
-  const scale = frac.length - exponent - places;
-  let value;
-  if (scale <= 0) {
-    value = digits * 10n ** BigInt(-scale);
-  } else {
-    const divisor = 10n ** BigInt(scale);
-    const rem = digits % divisor;
-    const roundsUp = 2n * rem >= divisor;
-    const noise = (roundsUp ? divisor - rem : rem) * 1000000n < divisor;
-    if (rem !== 0n && !noise) throw new Error(`The ${label} "${raw}" has more than ${places} decimal places.`);
-    value = digits / divisor + (roundsUp ? 1n : 0n);
-  }
-  return negative ? -value : value;
-}
-function scaledFormat(value, places, trim = false) {
-  const v = BigInt(value);
-  const abs2 = (v < 0n ? -v : v).toString().padStart(places + 1, "0");
-  let out = places === 0 ? abs2 : `${abs2.slice(0, abs2.length - places)}.${abs2.slice(abs2.length - places)}`;
-  if (trim && places > 0) out = out.replace(/\.?0+$/, "");
-  return (v < 0n ? "-" : "") + out;
-}
+import {
+  CheckList,
+  pmCellToCents,
+  pmCellToIsoDate,
+  scaledFormat,
+  scaledParse,
+  sheetCell,
+  sheetDataRows,
+  sheetGuessColumns,
+  sheetIsTotalWord,
+  sheetNormalizeHeader
+} from "./sheetInput.mjs";
 
 // packages/core/src/crypto/input.ts
 var CX_QUANTITY_PLACES = 8;
@@ -459,56 +94,69 @@ function cxTradeLayout(rows, headerRow) {
     }
   };
 }
+function cxQuantityByCoin(rows, headerRow) {
+  return cxExchangeLayout(rows, headerRow)?.id === "coin-columns";
+}
 var CX_APP_KINDS = {
   crypto_purchase: "buy",
   viban_purchase: "buy-to",
+  "trading.limit_order.cash_account.purchase_commit": "buy-to",
   crypto_viban_exchange: "sell",
   crypto_exchange: "swap",
   dust_conversion_debited: "swap",
-  dust_conversion_credited: "swap"
+  dust_conversion_credited: "swap",
+  dynamic_coin_swap_credited: "swap-leg",
+  dynamic_coin_swap_debited: "swap-leg",
+  lockup_swap_credited: "swap-leg",
+  lockup_swap_debited: "swap-leg",
+  crypto_wallet_swap_credited: "swap-leg",
+  crypto_wallet_swap_debited: "swap-leg",
+  crypto_payment: "payment",
+  crypto_payment_refund: "payment",
+  crypto_transfer: "transfer"
 };
-var CX_APP_LEFT_OUT_KINDS = [
-  "referral_card_cashback",
-  "card_cashback_reverted",
-  "referral_bonus",
-  "referral_gift",
-  "reimbursement",
-  "crypto_earn_interest_paid",
-  "crypto_earn_interest",
-  "staking_reward",
-  "mco_stake_reward",
-  "supercharger_reward_to_app_credited",
-  "crypto_earn_program_created",
-  "crypto_earn_program_withdrawn",
-  "crypto_earn_deposit",
-  "crypto_earn_withdrawal",
-  "lockup_lock",
-  "lockup_unlock",
-  "supercharger_deposit",
-  "supercharger_withdrawal",
-  "crypto_deposit",
-  "crypto_withdrawal",
-  "viban_deposit",
-  "viban_withdrawal"
-];
+var LEFT_OUT = /* @__PURE__ */ new Set();
+var leaveOut = (kinds) => kinds.split(" ").forEach((k) => LEFT_OUT.add(k));
+leaveOut("referral_card_cashback card_cashback_reverted referral_bonus referral_gift reimbursement reimbursement_reverted");
+leaveOut("crypto_earn_interest_paid crypto_earn_interest staking_reward mco_stake_reward supercharger_reward_to_app_credited");
+leaveOut("crypto_earn_program_created crypto_earn_program_withdrawn crypto_earn_deposit crypto_earn_withdrawal");
+leaveOut("lockup_lock lockup_unlock supercharger_deposit supercharger_withdrawal");
+leaveOut("crypto_deposit crypto_withdrawal viban_deposit viban_withdrawal");
+leaveOut("crypto_to_exchange_transfer exchange_to_crypto_transfer");
+leaveOut("transfer_cashback pay_checkout_reward lockup_swap_rebate dynamic_coin_swap_bonus_exchange_deposit");
+leaveOut("trading.limit_order.cash_account.purchase_lock trading.limit_order.cash_account.purchase_unlock");
+leaveOut("trading.limit_order.fiat_wallet.purchase_lock trading.limit_order.fiat_wallet.purchase_unlock");
+leaveOut("trading.limit_order.fiat_wallet.sell_lock trading.limit_order.crypto_wallet.fund_lock");
+var CX_APP_LEFT_OUT_KINDS = [...LEFT_OUT];
 function appKind(text) {
   const kind = text.trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(CX_APP_KINDS, kind)) return CX_APP_KINDS[kind];
-  return CX_APP_LEFT_OUT_KINDS.includes(kind) ? "left-out" : void 0;
+  return LEFT_OUT.has(kind) ? "left-out" : void 0;
 }
+var appReadKinds = () => Object.keys(CX_APP_KINDS).filter((k) => ["buy", "buy-to", "sell"].includes(CX_APP_KINDS[k]));
 var CX_LEDGER_REFUSAL = "This is a ledger export: each trade in it is two rows, one for each asset, paired by their refid, and this reader does not pair them. The trades export lists each trade on one row, with its pair, cost, fee and vol, and is read here.";
 function cxExchangeLayout(rows, headerRow) {
   const names = (rows[headerRow] ?? []).map(sheetNormalizeHeader);
   const at = (name) => names.indexOf(name);
   const all = (...list) => list.every((n) => names.includes(n));
-  const none = { price: -1, margin: -1, misc: -1, unit: -1, sizeUnit: -1, toCurrency: -1, toAmount: -1, nativeCurrency: -1 };
+  const none = { price: -1, margin: -1, misc: -1, unit: -1, sizeUnit: -1, toCurrency: -1, toAmount: -1, nativeCurrency: -1, time: -1 };
   if (all("txid", "ordertxid", "pair", "time", "type", "ordertype", "price", "cost", "fee", "vol", "margin")) {
     return {
       id: "pair-trades",
-      name: "a trades export with a trading pair on each row (pair, type, price, cost, fee, vol, margin)",
-      reading: "Each pair is split into the asset and the currency it is priced in; cost is the amount before the fee and vol the quantity. A pair priced in anything but US dollars, a pair whose currency cannot be told from its letters, and a margin trade are rows that could not be read.",
+      // (job 109) Named: US-dollar public samples from two owners pass (data/real-exports/README.md, 1 Dec 2026).
+      name: "Kraken's trades export (txid, ordertxid, pair, time, type, ordertype, price, cost, fee, vol, margin)",
+      reading: "Each pair is split into the asset and the currency it is priced in; cost is the amount before the fee and vol the quantity. A pair priced in anything but US dollars, a pair whose currency cannot be told from its letters, and a margin trade (a margin figure other than 0, a blank margin cell, or a misc of closing) are rows that could not be read. This tool is independent and is not affiliated with Kraken.",
       mapping: { date: at("time"), type: at("type"), asset: at("pair"), quantity: at("vol"), amount: at("cost"), fee: at("fee"), basis: -1, account: -1 },
       columns: { ...none, price: at("price"), margin: at("margin"), misc: at("misc") }
+    };
+  }
+  if (all("date", "time utc", "type", "symbol", "specification", "liquidity indicator", "trading fee rate bps", "usd amount usd", "fee usd usd", "usd balance usd", "trade id", "order id")) {
+    return {
+      id: "coin-columns",
+      name: "a transaction history with an Amount, Fee and Balance column for each currency (Date, Time (UTC), Type, Symbol, USD Amount USD, and the like for each coin)",
+      reading: `Buy and Sell rows are read: the Symbol (BTCUSD) is split into the coin and the currency it is priced in, the quantity is that coin's own Amount column ("BTC Amount BTC"), the cost or proceeds the USD Amount and the fee the Fee (USD), each without its sign, and the time the Date and Time (UTC) together. Credit and Debit rows (money or coins moved in or out) are listed and not used. Any other type, a symbol priced in anything but US dollars, and a coin with no Amount column are rows that could not be read.`,
+      mapping: { date: at("date"), type: at("type"), asset: at("symbol"), quantity: -1, amount: at("usd amount usd"), fee: at("fee usd usd"), basis: -1, account: -1 },
+      columns: { ...none, time: at("time utc") }
     };
   }
   if (all("portfolio", "trade id", "product", "side", "created at", "size", "size unit", "price", "fee", "total", "price fee total unit")) {
@@ -524,7 +172,7 @@ function cxExchangeLayout(rows, headerRow) {
     return {
       id: "app-kinds",
       name: "an app transaction export with a Transaction Kind on each row (Currency, Amount, To Currency, To Amount, Native Amount)",
-      reading: `Only rows of the kinds ${Object.keys(CX_APP_KINDS).filter((k) => CX_APP_KINDS[k] !== "swap").join(", ")} are read as buys and sales, at their Native Amount. Kinds whose names say they are neither (rewards, interest, cashback, deposits, withdrawals and moves between the app's own programs) are listed and not used. A swap of one coin for another, any other kind, and a row valued in anything but US dollars are rows that could not be read.`,
+      reading: `Only rows of the kinds ${appReadKinds().join(", ")} are read as buys and sales, at their Native Amount. Kinds whose names say they are neither (rewards, interest, cashback, deposits, withdrawals, transfers, moves between the app's own programs and money locked or unlocked for an order) are listed and not used. A swap of one coin for another, a payment made or refunded with a coin, a coin sent to another user, any other kind, and a row valued in anything but US dollars are rows that could not be read.`,
       mapping: { date: at("timestamp utc"), type: at("transaction kind"), asset: at("currency"), quantity: at("amount"), amount: at("native amount"), fee: -1, basis: -1, account: -1 },
       columns: { ...none, toCurrency: at("to currency"), toAmount: at("to amount"), nativeCurrency: at("native currency") }
     };
@@ -534,7 +182,7 @@ function cxExchangeLayout(rows, headerRow) {
   }
   return null;
 }
-var PAIR_QUOTES = ["EUR", "GBP", "CAD", "JPY", "CHF", "AUD", "AED", "ZEUR", "ZGBP", "ZCAD", "ZJPY", "ZCHF", "ZAUD", "USDT", "USDC", "DAI", "XBT", "XXBT", "ETH", "XETH", "DOT", "SOL", "TUSD", "FDUSD", "RLUSD", "PYUSD", "BUSD", "GUSD", "USDUSD", "SUSD", "LUSD", "AUSD", "USDE", "USDS", "USDG"];
+var PAIR_QUOTES = ["EUR", "GBP", "CAD", "JPY", "CHF", "AUD", "AED", "ZEUR", "ZGBP", "ZCAD", "ZJPY", "ZCHF", "ZAUD", "USDT", "USDC", "DAI", "BTC", "XBT", "XXBT", "ETH", "XETH", "DOT", "SOL", "TUSD", "FDUSD", "RLUSD", "PYUSD", "BUSD", "GUSD", "USDUSD", "SUSD", "LUSD", "AUSD", "USDE", "USDS", "USDG"];
 var CX_FIAT_CODES = /* @__PURE__ */ new Set(["USD", "EUR", "GBP", "CAD", "AUD", "CHF", "JPY", "AED"]);
 var PAIR_COINS = /* @__PURE__ */ new Set();
 var addPairCoins = (codes) => codes.split(" ").forEach((c) => PAIR_COINS.add(c));
@@ -620,8 +268,8 @@ function cxConvertNote(text) {
 }
 function cxTimestamp(raw) {
   const s = raw.trim();
-  const iso2 = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
-  if (iso2) return `${pmCellToIsoDate(iso2[1])}T${iso2[2]}:${iso2[3]}:${iso2[4] ?? "00"}`;
+  const iso = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (iso) return `${pmCellToIsoDate(iso[1])}T${iso[2]}:${iso[3]}:${iso[4] ?? "00"}`;
   const time = /\s(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*(?:UTC|Z)?$/.exec(s);
   if (!time) return `${pmCellToIsoDate(s)}T00:00:00`;
   let hour = Number(time[1]);
@@ -778,6 +426,19 @@ var decimalSum = (a, b) => {
 var negated = (a) => ({ units: -a.units, places: a.places });
 var exactSide = (text) => /^buy$/i.test(text) ? "buy" : /^sell$/i.test(text) ? "sell" : null;
 var LEVERAGED = "a margin trade (a leveraged position opened or closed), not a purchase or sale of the coin itself";
+function coinCell(text, coin) {
+  if (!text) throw new Error(`no ${coin} Amount`);
+  let s = text.trim();
+  let bracketed = false;
+  if (s.startsWith("(") && s.endsWith(")")) {
+    bracketed = true;
+    s = s.slice(1, -1).trim();
+  }
+  if (s.toUpperCase().endsWith(coin)) s = s.slice(0, s.length - coin.length).trim();
+  const v = scaledParse(s, CX_QUANTITY_PLACES, `${coin} Amount`);
+  if (bracketed && v < 0n) throw new Error(`the ${coin} Amount "${text.slice(0, 40)}" has conflicting signs`);
+  return bracketed ? -v : v;
+}
 function readExchange(rows, mapping, ex, options) {
   if (ex.id === "ledger") throw new Error(CX_LEDGER_REFUSAL);
   const c = mapping.columns;
@@ -790,6 +451,7 @@ function readExchange(rows, mapping, ex, options) {
   }
   const round = (options.subCent ?? "round") === "round";
   const k = ex.columns;
+  const headerNames = (rows[mapping.headerRow] ?? []).map(sheetNormalizeHeader);
   const out = { trades: [], problems: [], skipped: [], otherRows: 0, layout: null, exchange: ex, rounded: [], converts: 0, checks: [] };
   for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
     const cell = (col) => sheetCell(cells, col);
@@ -804,7 +466,14 @@ function readExchange(rows, mapping, ex, options) {
       continue;
     }
     const kind = ex.id === "app-kinds" ? appKind(typeText) : void 0;
-    if (kind === "left-out") {
+    const received = () => {
+      try {
+        return scaledParse(cell(c.quantity), CX_QUANTITY_PLACES, "quantity") > 0n;
+      } catch {
+        return false;
+      }
+    };
+    if (kind === "left-out" || kind === "transfer" && received() || ex.id === "coin-columns" && /^(?:credit|debit)$/i.test(typeText)) {
       out.skipped.push({ rowNumber, reason: `not a buy or a sale (${typeText.slice(0, 40)})` });
       out.otherRows++;
       continue;
@@ -835,7 +504,8 @@ function readExchange(rows, mapping, ex, options) {
     };
     const when = () => {
       if (!dateText) throw new Error("no date");
-      return cxTimestamp(dateText);
+      const timeText = cell(k.time).replace(/\.\d+$/, "");
+      return cxTimestamp(timeText ? `${dateText} ${timeText}` : dateText);
     };
     try {
       let trade;
@@ -858,6 +528,29 @@ function readExchange(rows, mapping, ex, options) {
         const cost = exact(costText, "cost");
         const fee = feeText ? exact(feeText, "fee") : ZERO;
         trade = { rowNumber, timestamp, side, asset: pair.asset, quantity, amount: money(cost, costText, "amount", "cost"), fee: money(fee, feeText, "fee", "fee"), basis: null, account: cell(c.account) };
+      } else if (ex.id === "coin-columns") {
+        const side = exactSide(typeText);
+        if (!side) throw new Error(typeText ? `a type that is neither Buy, Sell, Credit nor Debit (${typeText.slice(0, 40)})` : "no type");
+        const symbolText = cell(c.asset);
+        if (!symbolText) throw new Error("no symbol");
+        const pair = cxSplitPair(symbolText);
+        if (!pair) throw new Error(`a symbol whose coin and currency cannot be told apart ("${symbolText.slice(0, 40)}")`);
+        if (CX_FIAT_CODES.has(pair.asset)) throw new Error(`a currency trade (${pair.asset} priced in ${pair.quote}, symbol ${symbolText.slice(0, 40)}), not a purchase or sale of a coin`);
+        if (pair.quote !== "USD") throw new Error(`priced in ${pair.quote}, not US dollars (symbol ${symbolText.slice(0, 40)}): not added up as dollars`);
+        const coinColumn = headerNames.indexOf(`${pair.asset.toLowerCase()} amount ${pair.asset.toLowerCase()}`);
+        if (coinColumn < 0) throw new Error(`no "${pair.asset} Amount ${pair.asset}" column for the coin the symbol ${symbolText.slice(0, 40)} names, so its quantity cannot be read`);
+        const timestamp = when();
+        const coinText = cell(coinColumn);
+        const coin = coinCell(coinText, pair.asset);
+        if (side === "buy" ? coin <= 0n : coin >= 0n) throw new Error(`a ${side === "buy" ? "buy" : "sale"} whose ${pair.asset} Amount ("${coinText.slice(0, 40)}") is not written as ${side === "buy" ? "coming in" : "going out"}`);
+        const usdText = cell(c.amount);
+        const usd = exact(usdText, "USD Amount");
+        if (side === "buy" ? usd.units > 0n : usd.units < 0n) throw new Error(`a ${side === "buy" ? "buy" : "sale"} whose USD Amount ("${usdText.slice(0, 40)}") is not written as money ${side === "buy" ? "going out" : "coming in"}`);
+        const feeText = cell(c.fee);
+        const fee = feeText ? exact(feeText, "fee") : ZERO;
+        if (fee.units > 0n) throw new Error(`a fee ("${feeText.slice(0, 40)}") written as money coming in, not paid`);
+        const size = (d) => ({ units: abs(d.units), places: d.places });
+        trade = { rowNumber, timestamp, side, asset: pair.asset, quantity: abs(coin), amount: money(size(usd), usdText, "amount", "USD Amount"), fee: money(size(fee), feeText, "fee", "fee"), basis: null, account: "" };
       } else if (ex.id === "fills") {
         const side = exactSide(typeText);
         if (!side) throw new Error(typeText ? `a side that is neither buy nor sell (${typeText.slice(0, 40)})` : "no side");
@@ -894,12 +587,16 @@ function readExchange(rows, mapping, ex, options) {
             typeText.toLowerCase() === "crypto_exchange" ? `a swap of one coin for another (${typeText}): the file gives one value for it, its Native Amount, and does not say whether that is the value given up or the value received, so it is not read` : `a dust conversion (${typeText}): small balances turned into another coin, its sides on separate rows that are not paired here, so it is not read`
           );
         }
+        if (kind === "swap-leg") throw new Error(`one side of a swap of one coin for another (${typeText.slice(0, 60)}): its other side is on a row of its own, not paired here, so it is not read`);
+        if (kind === "transfer") throw new Error(`a transfer sent to another user (${typeText.slice(0, 60)}): the coins sent may have paid for something, and this reader reads only buys and sales, so the row is not read`);
+        if (kind === "payment") throw new Error(`a payment made or refunded with the coin (${typeText.slice(0, 60)}): paying with a coin parts with it and a refund brings it back, but this reader reads only buys and sales, so the row is not read`);
         const native = cell(k.nativeCurrency).toUpperCase();
         if (native !== "USD") throw new Error(`valued in ${native || "no currency"}, not US dollars (Native Currency): not added up as dollars`);
         const timestamp = when();
         const coin = (kind === "buy-to" ? cell(k.toCurrency) : cell(c.asset)).toUpperCase();
         const coinText = kind === "buy-to" ? cell(k.toAmount) : cell(c.quantity);
         if (!coin) throw new Error(kind === "buy-to" ? "no To Currency" : "no Currency");
+        if (CX_FIAT_CODES.has(coin)) throw new Error(`the ${kind === "buy-to" ? "To Currency" : "Currency"} is a currency (${coin}), not a coin bought or sold`);
         if (!coinText) throw new Error("no quantity");
         const signed = scaledParse(coinText, CX_QUANTITY_PLACES, "quantity");
         if (kind === "sell" ? signed >= 0n : signed <= 0n) {
@@ -1128,7 +825,7 @@ function cxExchangeReadChecks(rows, mapping, x, subCent) {
     };
     const off = bad((t) => {
       const kind = appKind(cellOf(t.rowNumber, c.type));
-      if (cellOf(t.rowNumber, k.nativeCurrency).toUpperCase() !== "USD" || !kind || kind === "swap") return false;
+      if (cellOf(t.rowNumber, k.nativeCurrency).toUpperCase() !== "USD" || kind !== "buy" && kind !== "buy-to" && kind !== "sell") return false;
       if (t.side !== (kind === "sell" ? "sell" : "buy") || t.fee !== 0) return false;
       const [coin, coinText] = kind === "buy-to" ? [cellOf(t.rowNumber, k.toCurrency), cellOf(t.rowNumber, k.toAmount)] : [cellOf(t.rowNumber, c.asset), cellOf(t.rowNumber, c.quantity)];
       if (coin.toUpperCase() !== t.asset || sizeOf(coinText) !== t.quantity || negative(coinText) !== (kind === "sell")) return false;
@@ -1148,46 +845,49 @@ function cxExchangeReadChecks(rows, mapping, x, subCent) {
       const kind = cellOf(s.rowNumber, c.type);
       if (kind) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
     }
-    const read = Object.keys(CX_APP_KINDS).filter((kind) => CX_APP_KINDS[kind] !== "swap");
     checks.that(
       "cx-read-app-kinds",
-      `Every row is of a kind read as a buy or a sale (${read.join(", ")})`,
+      `Every row is of a kind read as a buy or a sale (${appReadKinds().join(", ")})`,
       kinds.size === 0,
-      `Kinds whose names say they are neither a buy nor a sale, listed and not used: ${[...kinds].map(([kind, n]) => `${kind.slice(0, 40)} (${n} row${n === 1 ? "" : "s"})`).join(", ")}. Rewards, interest and cashback are not buys; a withdrawal is taken as a move to another wallet, so coins spent or paid away from the app by a withdrawal are not in these totals. Any other kind is a row that could not be read`,
+      `Kinds whose names say they are neither a buy nor a sale, listed and not used: ${[...kinds].map(([kind, n]) => `${kind.slice(0, 60)} (${n} row${n === 1 ? "" : "s"})`).join(", ")}. Rewards, interest, cashback and rebates are not buys; a withdrawal or a move to the exchange is taken as a move to another wallet, so coins spent or paid away from the app by one are not in these totals (a coin sent to another user is not left out: it is a row that could not be read); money locked for an order is not the order, which is read from its own row when it fills. Any other kind is a row that could not be read`,
       "warning"
+    );
+  } else if (id === "coin-columns") {
+    const header = (rows[mapping.headerRow] ?? []).map((h) => h.trim().toUpperCase().replace(/\s+/g, " "));
+    const wrong = bad((t) => {
+      const coinText = cellOf(t.rowNumber, header.indexOf(`${t.asset} AMOUNT ${t.asset}`));
+      const bare = coinText.replace(/[()\s+\-−]/g, "");
+      const digits = bare.toUpperCase().endsWith(t.asset) ? bare.slice(0, bare.length - t.asset.length) : bare;
+      const usdText = cellOf(t.rowNumber, c.amount);
+      const usdZero = exactSize(usdText)?.units === 0n;
+      return cellOf(t.rowNumber, c.asset).toUpperCase().replace("/", "") === `${t.asset}USD` && coinText !== "" && noteUnits(digits) === t.quantity && negative(coinText) === (t.side === "sell") && (usdZero || negative(usdText) === (t.side === "buy"));
+    });
+    checks.that(
+      "cx-read-coin-amount",
+      "Every trade read is priced in US dollars (its Symbol is its coin and USD), its quantity is its coin's own Amount cell, and that Amount comes in on a buy and goes out on a sale while the USD Amount goes the other way",
+      wrong.length === 0,
+      `Not so on ${rowsText(wrong)}`
+    );
+    const coinCells = header.map((h, i) => ({ i, m: /^([A-Z0-9.]+) AMOUNT \1$/.exec(h) ?? /^FEE \(?([A-Z0-9.]+)\)?(?: \1)?$/.exec(h), fee: h.startsWith("FEE") })).filter((x2) => x2.m && x2.m[1] !== "USD");
+    const nonZero = (text) => /[1-9]/.test(/\d[\d.,]*/.exec(text)?.[0] ?? "");
+    const moved = bad((t) => coinCells.every(({ i, m, fee }) => !fee && m[1] === t.asset || !nonZero(cellOf(t.rowNumber, i))));
+    checks.that(
+      "cx-read-coin-others",
+      "On every trade read, no other coin's Amount and no Fee in a coin is filled in: the trade moves only its own coin and dollars, as it is read",
+      moved.length === 0,
+      `On ${rowsText(moved)} another coin's Amount or a fee in a coin is not zero; that movement is not in the trade as read, so the row's quantity or cost may be wrong`
     );
   }
   return checks.all;
 }
 
 export {
-  assertCents,
-  parseAmount,
-  toDecimal,
-  formatUSD,
-  sum,
-  CheckList,
-  passedAll,
-  failures,
-  warnings,
-  certify,
-  certificateText,
-  pmCellToCents,
-  pmCellToIsoDate,
-  pmNormalizeHeader,
-  sheetIsTotalWord,
-  sheetRowChecks,
-  sheetNormalizeHeader,
-  sheetGuessColumns,
-  sheetDataRows,
-  sheetCell,
-  scaledParse,
-  scaledFormat,
   CX_QUANTITY_PLACES,
   CX_TRADE_ROLES,
   CX_TRADE_LABELS,
   cxGuessTradeColumns,
   cxTradeLayout,
+  cxQuantityByCoin,
   CX_APP_KINDS,
   CX_APP_LEFT_OUT_KINDS,
   CX_LEDGER_REFUSAL,

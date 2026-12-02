@@ -1,7 +1,21 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  NP_GIFT_ROLES,
+  NP_GIFT_ROLE_LABELS,
+  NP_NO_DONOR,
+  npAdjustGiftColumns,
+  npBigTotal,
+  npExtractGifts,
+  npGiftListChecks,
+  npGuessGiftColumns,
+  npIsFirstNameHeader,
+  npNormalizeEmail,
+  npNormalizeText,
+  npRowsLeftOut
+} from "./gifts.mjs";
 import {
   verifyTemplateWorkbook
 } from "./templates.mjs";
@@ -20,16 +34,9 @@ import {
   preferSheet
 } from "./sheets.mjs";
 import {
-  sheetCell,
-  sheetDataRows,
-  sheetIsTotalWord,
   sheetNormalizeHeader,
   sheetRowChecks
 } from "./sheetInput.mjs";
-import {
-  pmCellToCents,
-  pmCellToIsoDate
-} from "./sheetCells.mjs";
 import {
   CheckList,
   assertCents,
@@ -39,728 +46,6 @@ import {
   sum,
   toDecimal
 } from "./money.mjs";
-
-// packages/core/src/nonprofit/gifts.ts
-var NP_GIFT_ROLES = ["donorId", "donorName", "lastName", "email", "address", "date", "amount", "fund", "receivedDescription", "receivedValue"];
-var NP_GIFT_ROLE_LABELS = {
-  donorId: "Donor id or number",
-  donorName: "Donor name (or first name)",
-  lastName: "Last name (when in its own column)",
-  email: "Email",
-  address: "Mailing address",
-  date: "Gift date",
-  amount: "Gift amount",
-  fund: "Fund",
-  receivedDescription: "Description of anything received in return",
-  receivedValue: "Value of anything received in return"
-};
-var NP_GIFT_REQUIRED = ["donorName", "date", "amount"];
-var NP_NO_FUND = "(no fund)";
-var NO_ID = /^(n\/a|na|none|unknown|0|[-–—]+)$/i;
-var PERSON_WORDS = ["donor", "constituent", "person", "people", "member", "envelope", "giver", "customer", "contact", "supporter", "account", "profile", "household", "family"];
-var NUMBERED_PERSON_WORDS = ["donor", "constituent", "member", "envelope", "giver"];
-var NUMBER_WORDS = ["number", "no", "num", "nbr"];
-var NOT_DONOR_ID = [
-  "gift",
-  "gifts",
-  "donation",
-  "donations",
-  "receipt",
-  "receipts",
-  "payment",
-  "payments",
-  "transaction",
-  "transactions",
-  "txn",
-  "charge",
-  "order",
-  "reference",
-  "ref",
-  "confirmation",
-  "check",
-  "cheque",
-  "invoice",
-  "batch",
-  "deposit",
-  "pledge",
-  "recurring",
-  "subscription",
-  "plan",
-  "refund",
-  "card",
-  "bank",
-  "routing",
-  "gl",
-  "ledger",
-  "income",
-  "fund",
-  "campaign",
-  "appeal",
-  "tax",
-  "ein",
-  "employer",
-  "company",
-  "organization",
-  "organisation",
-  "fundraiser",
-  "team",
-  "tribute",
-  "matching",
-  "match",
-  "recipient",
-  "honoree",
-  "spouse",
-  "partner",
-  "email",
-  "phone"
-];
-var BARE_ID = ["id", "record id"];
-var DATE_WORDS = ["gift date", "date received", "received date", "date", "received", "contribution date", "deposit date"];
-var DATE_WORDS_ADDED = [
-  "date of gift",
-  "donation date",
-  "date of donation",
-  "date donated",
-  "donated at",
-  "donated on",
-  "received at",
-  "received on",
-  "transaction date",
-  "payment date",
-  "date paid",
-  "paid at",
-  "paid on",
-  "charge date",
-  "charged at"
-];
-var NOT_GIFT_DATE = [
-  "recurring",
-  "recurrence",
-  "start",
-  "starting",
-  "started",
-  "next",
-  "last",
-  "first",
-  "end",
-  "ending",
-  "ended",
-  "stop",
-  "stopped",
-  "birth",
-  "birthday",
-  "dob",
-  "born",
-  "created",
-  "updated",
-  "modified",
-  "changed",
-  "expiry",
-  "expiration",
-  "expires",
-  "exp",
-  "cancel",
-  "cancelled",
-  "canceled",
-  "refund",
-  "refunded",
-  "dispute",
-  "payout",
-  "settlement",
-  "anniversary",
-  "sent",
-  "thank",
-  "thanked",
-  "letter",
-  "pledge",
-  "value",
-  "return",
-  "benefit",
-  "goods",
-  "deadline",
-  "due",
-  "scheduled",
-  "schedule",
-  "upcoming",
-  "since",
-  "joined",
-  "added",
-  "imported",
-  "by",
-  "from",
-  "amount",
-  "total",
-  "id",
-  "number"
-];
-var NOT_GIFT_DATE_SOFT = ["created", "end", "ending", "ended", "start", "starting", "started"];
-var CREATED_DATE = ["created at", "created date", "date created", "created on", "created"];
-var NOT_AMOUNT_SOFT = ["net", "tax"];
-var RULES = {
-  email: {
-    words: ["email", "email address", "e mail"],
-    added: ["e mail address", "emailaddress", "donor email"],
-    never: [
-      "opt",
-      "optin",
-      "opted",
-      "consent",
-      "subscribed",
-      "unsubscribe",
-      "unsubscribed",
-      "subscription",
-      "permission",
-      "status",
-      "verified",
-      "bounced",
-      "bounce",
-      "preference",
-      "preferences",
-      "marketing",
-      "list",
-      "type",
-      "sent",
-      "honoree",
-      "tribute",
-      "recipient",
-      "notify",
-      "notification",
-      "ecard",
-      "fundraiser",
-      "team",
-      "employer",
-      "company",
-      "organization",
-      "organisation",
-      "spouse",
-      "partner"
-    ]
-  },
-  address: {
-    words: ["mailing address", "address", "street address", "street"],
-    added: ["address line 1", "address 1", "address1", "addr1", "addr 1", "addr"],
-    never: ["email", "e mail", "ip", "web", "website", "url", "2", "line 2", "honoree", "tribute", "recipient", "employer", "company", "organization", "organisation", "type", "verified", "status", "opt"]
-  },
-  amount: {
-    words: ["gift amount", "amount", "contribution", "contribution amount", "gift", "total"],
-    added: ["donation amount", "amount donated", "amount given", "total amount"],
-    never: [
-      "fee",
-      "fees",
-      "tip",
-      "tips",
-      "net",
-      "refund",
-      "refunded",
-      "payout",
-      "tax",
-      "value",
-      "fmv",
-      "pledge",
-      "pledged",
-      "goal",
-      "raised",
-      "balance",
-      "recurring",
-      "id",
-      "date",
-      "count",
-      "number",
-      "months",
-      "frequency",
-      "currency",
-      "matched",
-      "match",
-      "matching",
-      "eligible",
-      "outstanding",
-      "due",
-      "type",
-      "aid",
-      "method",
-      "note",
-      "notes",
-      "description",
-      "designation",
-      "category",
-      "fund",
-      "campaign",
-      "source",
-      "status"
-    ]
-  },
-  fund: {
-    words: ["fund", "fund name", "designation", "category", "account", "purpose"],
-    added: ["designation name", "campaign", "campaign name", "campaign title", "form title", "form name"],
-    // A card, a payment or a bank account is never the fund, and "Account Name" is the donor (a donor database's own word).
-    never: [
-      "card",
-      "payment",
-      "method",
-      "updater",
-      "bank",
-      "routing",
-      "holder",
-      "processor",
-      "gateway",
-      "stripe",
-      "paypal",
-      "fee",
-      "fees",
-      "amount",
-      "date",
-      "status",
-      "email",
-      "refund",
-      "recurring",
-      "frequency",
-      "goal",
-      "raised",
-      "url",
-      "link",
-      "type",
-      "balance",
-      "donor",
-      "note",
-      "notes",
-      "account name"
-    ]
-  },
-  receivedDescription: {
-    words: ["received in return", "goods or services", "benefit description", "benefit", "description of benefit", "premium"],
-    never: ["value", "amount", "fmv", "date"]
-  },
-  receivedValue: {
-    words: ["value received", "value of benefit", "benefit value", "goods or services value", "fair market value", "fmv", "value"],
-    never: ["id", "date", "lifetime"]
-  }
-};
-var RULE_ORDER = ["email", "address", "amount", "fund", "receivedDescription", "receivedValue"];
-var FULL_NAME = [
-  "donor name",
-  "full name",
-  "donor full name",
-  "donor s name",
-  "donors name",
-  "name of donor",
-  "name",
-  "donor",
-  "account name",
-  "giver name",
-  "giver",
-  "contributor name",
-  "contributor",
-  "constituent name",
-  "constituent",
-  "member name",
-  "member",
-  "supporter name"
-];
-var FULL_NAME_PHRASES = [
-  "donor name",
-  "full name",
-  "donor full name",
-  "donor s name",
-  "donors name",
-  "name of donor",
-  "account name",
-  "giver name",
-  "contributor name",
-  "constituent name",
-  "member name",
-  "supporter name"
-];
-var NAME_ORDER = ["last first", "first last"];
-var NOT_FULL_NAME = [
-  "first",
-  "last",
-  "middle",
-  "given",
-  "family",
-  "surname",
-  "maiden",
-  "nick",
-  "nickname",
-  "firstname",
-  "lastname",
-  "fname",
-  "lname",
-  "company",
-  "organization",
-  "organisation",
-  "business",
-  "employer",
-  "occupation",
-  "campaign",
-  "fund",
-  "form",
-  "event",
-  "project",
-  "designation",
-  "tribute",
-  "honor",
-  "honour",
-  "honoree",
-  "honored",
-  "memory",
-  "memorial",
-  "recipient",
-  "payment",
-  "method",
-  "file",
-  "user",
-  "account",
-  "product",
-  "item",
-  "page",
-  "team",
-  "fundraiser",
-  "fundraising",
-  "id",
-  "number",
-  "no",
-  "num",
-  "email",
-  "e mail",
-  "mail",
-  "address",
-  "addr",
-  "street",
-  "city",
-  "state",
-  "province",
-  "zip",
-  "postal",
-  "country",
-  "phone",
-  "mobile",
-  "date",
-  "since",
-  "amount",
-  "type",
-  "status",
-  "code",
-  "source",
-  "appeal",
-  "spouse",
-  "partner",
-  "salutation",
-  "prefix",
-  "suffix",
-  "comment",
-  "comments",
-  "note",
-  "notes",
-  "anonymous",
-  "category",
-  "level",
-  "segment",
-  "group",
-  "class",
-  "gift",
-  "donation",
-  "receipt",
-  "transaction"
-];
-var FIRST_NAME = ["first name", "firstname", "given name", "forename", "fname"];
-var LAST_NAME = ["last name", "lastname", "surname", "family name", "lname"];
-var NOT_DONOR = [
-  "honoree",
-  "honor",
-  "honour",
-  "honored",
-  "honoured",
-  "tribute",
-  "memory",
-  "memorial",
-  "recipient",
-  "notify",
-  "notification",
-  "ecard",
-  "spouse",
-  "partner",
-  "company",
-  "organization",
-  "organisation",
-  "business",
-  "employer",
-  "fundraiser",
-  "fundraising",
-  "team",
-  "beneficiary",
-  "student",
-  "child",
-  "emergency",
-  "referrer",
-  "matching",
-  "captain"
-];
-var FLAG = /^(yes|no|true|false|y|n|x|1|0)$/i;
-var holds = (header, phrase) => ` ${header} `.includes(` ${phrase} `);
-var holdsAny = (header, phrases) => phrases.some((p) => holds(header, p));
-var without = (header, phrase) => ` ${header} `.replace(` ${phrase} `, " ").trim();
-var isFirstNameText = (n) => n === "first" || holdsAny(n, FIRST_NAME);
-var isLastNameText = (n) => n === "last" || holdsAny(n, LAST_NAME);
-function npIsFirstNameHeader(header) {
-  return isFirstNameText(sheetNormalizeHeader(header));
-}
-function pairedLastName(names, first, isLastAt) {
-  const strip = (n, phrases) => phrases.reduce((s, p) => without(s, p), n);
-  const lasts = names.flatMap((n, i) => n !== "" && i !== first && isLastAt(i) ? [i] : []);
-  const qualifier = first >= 0 ? strip(names[first], [...FIRST_NAME, "first"]) : null;
-  return lasts.find((i) => strip(names[i], [...LAST_NAME, "last"]) === qualifier) ?? lasts.find((i) => holds(names[i], "donor")) ?? lasts[0] ?? -1;
-}
-function nameColumns(names, usable) {
-  const isFirstAt = (i) => isFirstNameText(names[i]) && !holdsAny(names[i], NOT_DONOR) && usable(i);
-  const isLastAt = (i) => isLastNameText(names[i]) && !holdsAny(names[i], NOT_DONOR) && usable(i);
-  const firsts = names.flatMap((n, i) => n !== "" && isFirstAt(i) ? [i] : []);
-  const first = firsts.find((i) => holds(names[i], "donor")) ?? firsts[0] ?? -1;
-  const last = pairedLastName(names, first, isLastAt);
-  const pair = first >= 0 && last >= 0;
-  const fullOk = (i, word) => {
-    if (names[i] === "" || i === first || i === last) return false;
-    return !holdsAny(NAME_ORDER.reduce((s, p) => without(s, p), without(names[i], word)), NOT_FULL_NAME) && usable(i);
-  };
-  let full = -1;
-  for (const word of FULL_NAME) {
-    full = names.findIndex((n, i) => n === word && fullOk(i, word));
-    if (full >= 0) break;
-  }
-  if (full < 0) {
-    for (const word of pair ? FULL_NAME_PHRASES : FULL_NAME) {
-      full = names.findIndex((n, i) => holds(n, word) && fullOk(i, word));
-      if (full >= 0) break;
-    }
-  }
-  const all = [full, first, last].filter((i) => i >= 0);
-  if (full >= 0) return { donorName: full, lastName: first < 0 ? last : -1, all };
-  if (pair) return { donorName: first, lastName: last, all };
-  return { donorName: first >= 0 ? first : last, lastName: -1, all };
-}
-function personIdColumn(names, free) {
-  const phrases = [...PERSON_WORDS.flatMap((w) => [`${w} id`, ...NUMBERED_PERSON_WORDS.includes(w) ? NUMBER_WORDS.map((s) => `${w} ${s}`) : []]), "envelope"];
-  for (const exact of [true, false]) {
-    for (const phrase of phrases) {
-      if (!exact && phrase === "envelope") continue;
-      const col = names.findIndex((n, i) => free(i) && (exact ? n === phrase : holds(n, phrase)) && !holdsAny(n, NOT_DONOR_ID));
-      if (col >= 0) return col;
-    }
-  }
-  return -1;
-}
-var MONTH_WORD = /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/i;
-function looksLikeDate(cell) {
-  try {
-    pmCellToIsoDate(cell);
-    return true;
-  } catch {
-    return /^\d{1,2}[-/.]\d{1,2}[-/.](\d{4}|\d{2})\b/.test(cell) || /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/.test(cell) || MONTH_WORD.test(cell) && /\b\d{4}\b/.test(cell);
-  }
-}
-var GIFT_DATE_PHRASES = ["gift date", "date of gift", "donation date", "date of donation", "date donated", "donated at", "donated on", "date received", "received date", "received at", "received on", "contribution date", "date of contribution", "date given"];
-var isGiftDateHeader = (n) => n === "date" || n === "received" || holdsAny(n, GIFT_DATE_PHRASES);
-function perGiftIds(data, idCol, columns) {
-  if (columns.email < 0) return false;
-  const lastCol = columns.lastName === columns.donorName ? -1 : columns.lastName;
-  const seen = /* @__PURE__ */ new Set();
-  const byPerson = /* @__PURE__ */ new Map();
-  let twoValues = false;
-  for (const cells of data) {
-    const raw = sheetCell(cells, idCol);
-    const id = raw === "" || NO_ID.test(raw) ? "" : npNormalizeText(raw);
-    if (id === "") continue;
-    if (seen.has(id)) return false;
-    seen.add(id);
-    const email = npNormalizeEmail(sheetCell(cells, columns.email));
-    const name = npNormalizeText(joinName(sheetCell(cells, columns.donorName), sheetCell(cells, lastCol)));
-    if (email === "" || name === "") continue;
-    const key = `${name}\0${email}`;
-    const ids = byPerson.get(key) ?? /* @__PURE__ */ new Set();
-    ids.add(id);
-    byPerson.set(key, ids);
-    if (ids.size > 1) twoValues = true;
-  }
-  return twoValues;
-}
-function matchGiftHeader(header, data) {
-  const names = header.map(sheetNormalizeHeader);
-  const columns = Object.fromEntries(NP_GIFT_ROLES.map((role) => [role, -1]));
-  const used = /* @__PURE__ */ new Set();
-  const take = (role, col) => {
-    columns[role] = col;
-    used.add(col);
-  };
-  const free = (i) => !used.has(i) && names[i] !== "";
-  const cellCache = /* @__PURE__ */ new Map();
-  const cellsOf = (col) => {
-    let cells = cellCache.get(col);
-    if (!cells) {
-      cells = (data ?? []).map((r) => (r[col] ?? "").trim()).filter((c) => c !== "");
-      cellCache.set(col, cells);
-    }
-    return cells;
-  };
-  const mostly = (col, test) => {
-    const cells = cellsOf(col);
-    return cells.length > 0 && cells.filter(test).length * 2 > cells.length;
-  };
-  const who = nameColumns(names, (i) => !data || !mostly(i, (c) => FLAG.test(c)));
-  for (const col of who.all) used.add(col);
-  columns.donorName = who.donorName;
-  columns.lastName = who.lastName;
-  const personId = personIdColumn(names, free);
-  if (personId >= 0) take("donorId", personId);
-  for (const added of [false, true]) {
-    for (const exact of [true, false]) {
-      for (const role of RULE_ORDER) {
-        if (columns[role] >= 0) continue;
-        const rule = RULES[role];
-        for (const word of (added ? rule.added : rule.words) ?? []) {
-          const col = names.findIndex((n, i) => free(i) && (exact ? n === word : holds(n, word)) && !holdsAny(n, rule.never ?? []));
-          if (col >= 0) {
-            take(role, col);
-            break;
-          }
-        }
-      }
-    }
-  }
-  if (columns.amount < 0) {
-    const hard = (RULES.amount.never ?? []).filter((w) => !NOT_AMOUNT_SOFT.includes(w));
-    const col = names.findIndex((n, i) => free(i) && holds(n, "amount") && !holdsAny(n, hard));
-    if (col >= 0) take("amount", col);
-  }
-  const dates = [];
-  const addWhere = (test) => {
-    names.forEach((n, i) => {
-      if (free(i) && !dates.includes(i) && test(n)) dates.push(i);
-    });
-  };
-  for (const words of [DATE_WORDS, DATE_WORDS_ADDED]) {
-    for (const exact of [true, false]) {
-      for (const word of words) addWhere((n) => (exact ? n === word : holds(n, word)) && !holdsAny(n, NOT_GIFT_DATE));
-    }
-  }
-  const hardDate = NOT_GIFT_DATE.filter((w) => !NOT_GIFT_DATE_SOFT.includes(w));
-  for (const word of CREATED_DATE) addWhere((n) => holds(n, word) && !holdsAny(n, hardDate));
-  addWhere((n) => holds(n, "date") && !holdsAny(n, hardDate));
-  const notDates = (i) => mostly(i, (c) => !looksLikeDate(c));
-  const first = dates[0];
-  const date = first !== void 0 && data && notDates(first) ? dates.slice(1).find((i) => isGiftDateHeader(names[i]) && !notDates(i)) ?? first : first;
-  if (date !== void 0) take("date", date);
-  if (columns.donorId < 0) {
-    for (const word of BARE_ID) {
-      const col = names.findIndex((n, i) => free(i) && n === word);
-      if (col >= 0 && !(data && perGiftIds(data, col, columns))) {
-        take("donorId", col);
-        break;
-      }
-    }
-  }
-  return { columns, hits: NP_GIFT_ROLES.filter((role) => columns[role] >= 0).length };
-}
-function joinName(name, last) {
-  if (name === "" || last === "") return name;
-  const l = npNormalizeText(last);
-  if (l !== "" && ` ${npNormalizeText(name)} `.includes(` ${l} `)) return name;
-  return `${name} ${last}`;
-}
-function npAdjustGiftColumns(header, mapping, changed) {
-  if (changed !== "donorName") return mapping;
-  const col = mapping.columns.donorName;
-  const guess = matchGiftHeader(header).columns;
-  let lastName = -1;
-  if (col >= 0 && col === guess.donorName) {
-    lastName = guess.lastName;
-  } else if (col >= 0 && npIsFirstNameHeader(header[col] ?? "")) {
-    const names = header.map(sheetNormalizeHeader);
-    const kept = mapping.columns.lastName;
-    lastName = kept >= 0 && kept !== col ? kept : pairedLastName(names, col, (i) => isLastNameText(names[i]));
-  }
-  return { ...mapping, columns: { ...mapping.columns, lastName } };
-}
-function npNormalizeText(text) {
-  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
-}
-function npNormalizeEmail(text) {
-  return text.toLowerCase().replace(/\s+/g, "");
-}
-function npGuessGiftColumns(rows, atHeaderRow) {
-  let headerRow = atHeaderRow ?? 0;
-  if (atHeaderRow === void 0) {
-    let best = matchGiftHeader(rows[0] ?? []).hits;
-    for (let i = 1; i < Math.min(rows.length, 20); i++) {
-      const hits = matchGiftHeader(rows[i] ?? []).hits;
-      if (hits > best) {
-        best = hits;
-        headerRow = i;
-      }
-    }
-  }
-  const data = sheetDataRows(rows, headerRow).map((r) => r.cells);
-  return { headerRow, columns: matchGiftHeader(rows[headerRow] ?? [], data).columns };
-}
-function npExtractGifts(rows, mapping) {
-  const c = mapping.columns;
-  for (const role of NP_GIFT_REQUIRED) {
-    if (c[role] < 0) throw new Error(`Choose the column that holds: ${NP_GIFT_ROLE_LABELS[role]}.`);
-  }
-  const headers = (rows[mapping.headerRow] ?? []).map((t, i) => t.trim() || `Column ${i + 1}`);
-  const out = { gifts: [], problems: [], skipped: [], ignoredRows: 0, headers };
-  const lastCol = c.lastName === c.donorName ? -1 : c.lastName ?? -1;
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const donorName = joinName(sheetCell(cells, c.donorName), sheetCell(cells, lastCol));
-    const idText = sheetCell(cells, c.donorId);
-    const donorId = NO_ID.test(idText) ? "" : idText;
-    const dateText = sheetCell(cells, c.date);
-    const amountText = sheetCell(cells, c.amount);
-    let dated = false;
-    try {
-      dated = dateText !== "" && pmCellToIsoDate(dateText) !== "";
-    } catch {
-      dated = false;
-    }
-    if (!dated && (!donorName && !donorId || !amountText)) {
-      out.skipped.push({ rowNumber, reason: cells.some(sheetIsTotalWord) ? "total line" : "no gift date and no donor or amount" });
-      out.ignoredRows++;
-      continue;
-    }
-    try {
-      if (!donorName && !donorId) throw new Error("no donor name or id");
-      if (!dateText) throw new Error("no gift date");
-      if (!amountText) throw new Error("no gift amount");
-      const keyText = npNormalizeText(donorId || donorName);
-      if (!keyText) throw new Error(donorId ? "donor id has no letters or digits" : "donor name has no letters or digits");
-      const valueText = sheetCell(cells, c.receivedValue);
-      const record = {};
-      headers.forEach((name, i) => {
-        if (!(name in record)) record[name] = (cells[i] ?? "").trim();
-      });
-      out.gifts.push({
-        rowNumber,
-        donorKey: donorId ? `id:${keyText}` : `name:${keyText}`,
-        donorId,
-        donorName: donorName || donorId,
-        email: sheetCell(cells, c.email),
-        address: sheetCell(cells, c.address),
-        date: pmCellToIsoDate(dateText),
-        amount: pmCellToCents(amountText),
-        fund: sheetCell(cells, c.fund) || NP_NO_FUND,
-        receivedDescription: sheetCell(cells, c.receivedDescription),
-        receivedValue: valueText ? pmCellToCents(valueText) : null,
-        cells: record
-      });
-    } catch (err) {
-      out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
-    }
-  }
-  return out;
-}
-function npBigTotal(amounts) {
-  let total = 0n;
-  for (const a of amounts) total += BigInt(a);
-  return total;
-}
 
 // packages/core/src/nonprofit/acknowledgments.ts
 function npCheckAcknowledgments(input) {
@@ -805,6 +90,7 @@ function npCheckAcknowledgments(input) {
   }
   checks.that("np-ack-rows-once", "Every gift was looked at once", repeated.size === 0, `row(s) ${[...repeated].sort((a, b) => a - b).join(", ")}`);
   checks.that("np-ack-nothing-missing", "No gift at or above the amount has a blank checklist element", incomplete.length === 0, `${incomplete.length} gift(s) with a blank element`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return {
     thresholdCents,
     required,
@@ -819,7 +105,19 @@ function npCheckAcknowledgments(input) {
   };
 }
 function npAckGiftsFrom(gifts) {
-  return gifts.map((g) => ({ rowNumber: g.rowNumber, donorName: g.donorName, date: g.date, amount: g.amount, elements: g.cells }));
+  return gifts.map((g) => ({
+    rowNumber: g.rowNumber,
+    donorName: g.donorName,
+    date: g.date,
+    amount: g.amount,
+    ...g.currency ? { currency: g.currency } : {},
+    ...g.dateFromUtc ? { dateFromUtc: g.dateFromUtc } : {},
+    ...g.utcDate !== void 0 ? { utcDate: g.utcDate } : {},
+    ...g.offlineMethodUnclear ? { offlineMethodUnclear: g.offlineMethodUnclear } : {},
+    ...g.dispute ? { dispute: g.dispute } : {},
+    ...g.feeCovered !== void 0 ? { feeCovered: g.feeCovered } : {},
+    elements: g.cells
+  }));
 }
 function npAckTables(r) {
   return {
@@ -1176,6 +474,7 @@ function npVerifyFundMonths(gifts, set) {
     `${nonPositive.length} gift(s) are zero or negative (a refund or a correction) and are added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`,
     "warning"
   );
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npGivingByFund(gifts) {
@@ -1190,7 +489,7 @@ function npFundMonthTables(set, gifts) {
       ...set.rows.map((r) => [r.fund, ...r.byMonth.map(toDecimal), toDecimal(r.total), r.count]),
       ["Total", ...set.monthTotals.map(toDecimal), toDecimal(set.grandTotal), set.giftCount]
     ],
-    gifts: [["Fund", "Month", "Gift date", "Donor", "Amount", "File row"], ...ordered.map((g) => [g.fund, g.date.slice(0, 7), g.date, g.donorName, toDecimal(g.amount), g.rowNumber])]
+    gifts: [["Fund", "Month", "Gift date", "Donor", "Amount", "File row"], ...ordered.map((g) => [g.fund, g.date.slice(0, 7), g.date, g.donorKey === "" ? NP_NO_DONOR : g.donorName, toDecimal(g.amount), g.rowNumber])]
   };
 }
 
@@ -1483,6 +782,7 @@ function npVerifyYearGroups(gifts, set) {
   checks.that("np-yr-last-year", `The list has gifts dated in ${year - 1}`, listRows[1] > 0, `No gift is dated in ${year - 1}, so no donor can be listed as having given that year. Check the year typed and that the list covers both years.`, "warning");
   checks.that("np-yr-later", `No gift is dated after ${year}`, listRows[3] === 0, `${listRows[3]} gift(s) totalling ${usd(listTotals[3])} are dated after ${year}. They are shown in their own column and do not change a donor's group, except that a donor with no other gifts is listed under "${npYearGroupLabel("later", year)}".`, "warning");
   checks.that("np-yr-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorsByYear(gifts, year) {
@@ -1850,6 +1150,7 @@ function npVerifyPartGiftSplit(input, set) {
     "warning"
   );
   checks.that("np-pg-nonpositive", "No payment is zero or negative", nonPositive.length === 0, `${nonPositive.length} payment(s) are zero or negative and are split as written: ${rowList2(nonPositive)}`, "warning");
+  checks.addAll(npGiftListChecks(input.gifts));
   return checks.all;
 }
 function npSplitPartGifts(input) {
@@ -2129,7 +1430,7 @@ function npVerifyRetention(gifts, set) {
   let lyProblems = [];
   try {
     const ly = npDonorsByYear(gifts, year);
-    const bad = failures(ly.checks);
+    const bad = failures(ly.checks).filter((c) => c.id !== "one-currency");
     if (bad.length) lyProblems.push(`the LYBUNT report's own checks fail: ${bad.map((c) => c.label).join("; ")}`);
     const keys = (pick) => ly.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
     const mine = (pick) => set.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
@@ -2143,6 +1444,7 @@ function npVerifyRetention(gifts, set) {
   checks.that("np-ret-history", `The list has gifts dated before ${year - 1}`, listRows[2] > 0, `No gift is dated before ${year - 1}, so every ${year - 1} donor counts as first-year and none as repeat. First-year means the donor's first gift in this list.`, "warning");
   checks.that("np-ret-later", `No gift is dated after ${year}`, listRows[3] === 0, `${listRows[3]} gift(s) totalling ${usd(listTotals[3])} are dated after ${year}. They change no rate.`, "warning");
   checks.that("np-ret-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorRetention(gifts, year) {
@@ -2193,7 +1495,7 @@ function npRetentionTables(set) {
 
 // packages/core/src/nonprofit/statementsCheck.ts
 var rowList3 = (rows) => `row(s) ${[...new Set(rows)].sort((a, b) => a - b).join(", ")}`;
-function npVerifyStatements(gifts, set, depositsByFund2) {
+function npVerifyStatements(gifts, set, depositsByFund2, anonymous = []) {
   const checks = new CheckList();
   let notWhole = 0;
   const B = (n) => {
@@ -2311,7 +1613,7 @@ function npVerifyStatements(gifts, set, depositsByFund2) {
   checks.that("np-stmt-summary", "Summary totals equal the statements", summaryOk);
   if (typedDeposits) {
     const lines = /* @__PURE__ */ new Map();
-    for (const g of gifts) {
+    for (const g of [...gifts, ...anonymous]) {
       const key = npNormalizeText(g.fund);
       const line = lines.get(key) ?? { name: g.fund, gifts: 0n, deposits: 0n };
       line.gifts += Number.isSafeInteger(g.amount) ? BigInt(g.amount) : 0n;
@@ -2326,6 +1628,20 @@ function npVerifyStatements(gifts, set, depositsByFund2) {
     const off = [...lines.values()].filter((l) => l.gifts !== l.deposits);
     checks.that("np-stmt-deposits", "Gift list ties to the typed deposits for every fund", off.length === 0, off.map((l) => `${l.name}: gifts ${formatUSD(cents(l.gifts))}, deposits ${formatUSD(cents(l.deposits))}`).join("; "));
   }
+  if (anonymous.length > 0) {
+    let noDonorTotal = 0n;
+    for (const g of anonymous) noDonorTotal += Number.isSafeInteger(g.amount) ? BigInt(g.amount) : 0n;
+    const onStatement = anonymous.filter((g) => stmtRowCount.has(g.rowNumber)).map((g) => g.rowNumber);
+    checks.that(
+      "np-stmt-no-donor",
+      "Every gift names its donor",
+      false,
+      `${anonymous.length} gift(s) totalling ${formatUSD(cents(noDonorTotal))} have no donor name, id or email (offline or anonymous gifts): they are on no statement${typedDeposits ? " and are counted in the deposit tie-out" : ""}. ${rowList3(anonymous.map((g) => g.rowNumber))}`,
+      "warning"
+    );
+    checks.that("np-stmt-no-donor-off", "No gift with no donor is on a statement", onStatement.length === 0, rowList3(onStatement));
+  }
+  checks.addAll(npGiftListChecks([...gifts, ...anonymous]));
   const nonPositive = gifts.filter((g) => !(g.amount > 0)).map((g) => g.rowNumber);
   checks.that("np-stmt-nonpositive", "No gift is zero or negative", nonPositive.length === 0, rowList3(nonPositive), "warning");
   const years = [...new Set(gifts.map((g) => g.date.slice(0, 4)))].sort();
@@ -2436,7 +1752,7 @@ function npBuildStatements(gifts) {
 }
 function npYearEndStatements(input) {
   const set = npBuildStatements(input.gifts);
-  return { ...set, checks: npVerifyStatements(input.gifts, set, input.depositsByFund) };
+  return { ...set, checks: npVerifyStatements(input.gifts, set, input.depositsByFund, input.anonymous) };
 }
 function npStatementTables(set) {
   return {
@@ -2702,7 +2018,7 @@ function npVerifyUpgrades(gifts, set) {
     let lyProblems = [];
     try {
       const ly = npDonorsByYear(gifts, year);
-      const bad = failures(ly.checks);
+      const bad = failures(ly.checks).filter((c) => c.id !== "one-currency");
       if (bad.length) lyProblems.push(`the LYBUNT report's own checks fail: ${bad.map((c) => c.label).join("; ")}`);
       const keys = (pick) => ly.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
       const mine = (pick) => set.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
@@ -2724,6 +2040,7 @@ function npVerifyUpgrades(gifts, set) {
   );
   checks.that("np-up-later", `No gift is dated after ${nowName}`, laterRows === 0, `${laterRows} gift(s) totalling ${usd(laterTotal)} are dated after ${nowName}. They are left out of the comparison.`, "warning");
   checks.that("np-up-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorUpgrades(gifts, year, startMonth = 1) {
@@ -2882,7 +2199,7 @@ function readGiftList(args, preferGifts) {
 function giftListInput(description) {
   return { name: "giftList", kind: "file", label: "Gift list", description, required: true };
 }
-var GIFT_LIST_BASICS = "A .csv or .xlsx file (a path, or the CSV text) with one row per gift: donor name, gift date and gift amount are needed; a donor id (an envelope number works) keeps two spellings of one name together.";
+var GIFT_LIST_BASICS = "A .csv or .xlsx file (a path, or the CSV text), one row per gift: donor name, gift date and amount are needed; a donor id (an envelope number works) keeps one donor together. A payment status column (Status Friendly, Payment, Donation, Transaction, Gift or Charge Status, or Status; outside Givebutter, of mostly payment words) is read: only Succeeded, Completed or Paid gifts are added; failed, declined, canceled, refunded, authorized, pending, processing, abandoned, revoked or voided ones, a refund date and a lost dispute are listed, never added; others cannot be read. Mixed currencies fail. In a Givebutter export, in-kind, stock and property gifts are listed, never added, and a gift naming no donor is listed under no donor (Mathproven is not affiliated with Givebutter).";
 function listWords(items) {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -3039,7 +2356,8 @@ var donorDeduplication = {
         { name: "Donors after merging", rows: t.donors },
         { name: "Gifts", rows: t.gifts }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      // One currency over the gifts read, when the list has a currency column (a record's total adds its gifts).
+      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped), ...npGiftListChecks(x.gifts)]
     };
   },
   examples: [
@@ -3194,8 +2512,9 @@ var givingByFund = {
     const opened = oneFile(args.files, "giftList");
     const mapping = mapGiftColumns(opened, args.values.columns);
     const x = npExtractGifts(opened.rows, mapping);
-    const r = npGivingByFund(x.gifts);
-    const t = npFundMonthTables(r, x.gifts);
+    const counted = [...x.gifts, ...x.anonymous];
+    const r = npGivingByFund(counted);
+    const t = npFundMonthTables(r, counted);
     const funds = r.rows.map((row) => `${row.fund} ${formatUSD(row.total)}`).join(", ");
     const noFund = mapping.columns.fund < 0 ? " No fund column was found or named, so every gift is in one row named (no fund)." : "";
     return {
@@ -3204,7 +2523,7 @@ var givingByFund = {
         { name: "By fund and month", rows: t.table },
         { name: "Gifts", rows: t.gifts }
       ],
-      checks: [...r.checks, ...sheetRowChecks(x.problems, x.skipped)]
+      checks: [...r.checks, ...sheetRowChecks(x.problems, npRowsLeftOut(x, true))]
     };
   },
   examples: [
@@ -3404,12 +2723,13 @@ var yearEndStatements = {
   notAdvice: "Mathproven arranges and adds up the gifts in the list; it does not decide what a statement has to say, and the wording is the organization's own.",
   run(args) {
     const x = readGiftList(args, true);
-    const r = npYearEndStatements({ gifts: x.gifts, depositsByFund: depositsByFund(args.values.deposits) });
+    const r = npYearEndStatements({ gifts: x.gifts, anonymous: x.anonymous, depositsByFund: depositsByFund(args.values.deposits) });
     const t = npStatementTables(r);
     const byFundRows = [["Donor", "Donor id", "Fund", "Gifts", "Total given"], ...r.statements.flatMap((s) => s.byFund.map((f) => [s.donorName, s.gifts[s.gifts.length - 1]?.donorId ?? "", f.fund, f.count, toDecimal(f.total)]))];
     const received = sum(r.statements.map((s) => s.receivedValueTotal));
     const funds = r.fundTotals.map((f) => `${f.fund} ${formatUSD(f.total)}`).join(", ");
-    const left = x.skipped.length ? ` ${x.skipped.length} row(s) with no gift date and no donor or amount (totals or notes) are not gifts and are left out.` : "";
+    const noDonor = x.anonymous.length ? ` ${x.anonymous.length} of them ${x.anonymous.length === 1 ? "is a gift" : "are gifts"} with no donor name, id or email (offline or anonymous gifts, ${formatUSD(sum(x.anonymous.map((g) => g.amount)))}), on no statement and counted in the deposit tie-out.` : "";
+    const left = x.skipped.length ? ` ${x.skipped.length} row(s) are on no statement and are listed: a total line or a note, a payment the list marks as not received (failed, canceled, authorized, pending, refunded, or a lost dispute), a non-cash gift (in-kind, stock or property), or a gift with no donor.${noDonor}` : "";
     return {
       summary: `${r.statements.length} statement(s), one per donor, holding ${r.giftCount} gift(s) and ${formatUSD(r.grandTotal)}, the same as the gift list. By fund: ${funds}. Value recorded as received in return: ${formatUSD(received)} on the statements and in the list.${left}`,
       tables: [

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -6,6 +6,7 @@ import {
   CheckList,
   failures,
   formatUSD,
+  npGiftListChecks,
   npNormalizeText,
   sum,
   toDecimal
@@ -193,6 +194,7 @@ function npVerifyYearGroups(gifts, set) {
   checks.that("np-yr-last-year", `The list has gifts dated in ${year - 1}`, listRows[1] > 0, `No gift is dated in ${year - 1}, so no donor can be listed as having given that year. Check the year typed and that the list covers both years.`, "warning");
   checks.that("np-yr-later", `No gift is dated after ${year}`, listRows[3] === 0, `${listRows[3]} gift(s) totalling ${usd(listTotals[3])} are dated after ${year}. They are shown in their own column and do not change a donor's group, except that a donor with no other gifts is listed under "${npYearGroupLabel("later", year)}".`, "warning");
   checks.that("np-yr-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorsByYear(gifts, year) {
@@ -471,7 +473,7 @@ function npVerifyUpgrades(gifts, set) {
     let lyProblems = [];
     try {
       const ly = npDonorsByYear(gifts, year);
-      const bad = failures(ly.checks);
+      const bad = failures(ly.checks).filter((c) => c.id !== "one-currency");
       if (bad.length) lyProblems.push(`the LYBUNT report's own checks fail: ${bad.map((c) => c.label).join("; ")}`);
       const keys = (pick) => ly.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
       const mine = (pick) => set.donors.filter((d) => pick(d.group)).map((d) => d.donorKey).sort().join("\n");
@@ -493,6 +495,7 @@ function npVerifyUpgrades(gifts, set) {
   );
   checks.that("np-up-later", `No gift is dated after ${nowName}`, laterRows === 0, `${laterRows} gift(s) totalling ${usd(laterTotal)} are dated after ${nowName}. They are left out of the comparison.`, "warning");
   checks.that("np-up-nonpositive", "No gift is zero or negative", nonPositive.length === 0, `${nonPositive.length} gift(s) are zero or negative. Each still counts as a gift in its year and is added in as written: row(s) ${nonPositive.slice(0, 20).join(", ")}`, "warning");
+  checks.addAll(npGiftListChecks(gifts));
   return checks.all;
 }
 function npDonorUpgrades(gifts, year, startMonth = 1) {

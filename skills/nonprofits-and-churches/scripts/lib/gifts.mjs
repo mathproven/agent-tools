@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -328,6 +328,7 @@ var NP_GIFT_ROLE_LABELS = {
 };
 var NP_GIFT_REQUIRED = ["donorName", "date", "amount"];
 var NP_NO_FUND = "(no fund)";
+var NP_NO_DONOR = "(no donor)";
 var NO_ID = /^(n\/a|na|none|unknown|0|[-–—]+)$/i;
 var PERSON_WORDS = ["donor", "constituent", "person", "people", "member", "envelope", "giver", "customer", "contact", "supporter", "account", "profile", "household", "family"];
 var NUMBERED_PERSON_WORDS = ["donor", "constituent", "member", "envelope", "giver"];
@@ -951,6 +952,171 @@ function npAdjustGiftColumns(header, mapping, changed) {
   }
   return { ...mapping, columns: { ...mapping.columns, lastName } };
 }
+var STATUS_NAMED = ["status friendly", "payment status", "donation status", "transaction status", "gift status", "charge status"];
+var STATUS_BARE = "status";
+var STATUS_RECEIVED = /* @__PURE__ */ new Set(["succeeded", "completed", "complete", "paid"]);
+var STATUS_NOT_RECEIVED = /* @__PURE__ */ new Map([
+  ["failed", "the payment failed"],
+  ["declined", "the payment was declined"],
+  ["canceled", "the gift was canceled"],
+  ["cancelled", "the gift was canceled"],
+  ["refunded", "the gift was refunded"],
+  ["authorized", "the payment was authorized and never captured"],
+  ["pending", "the payment had not gone through"],
+  ["processing", "the payment had not gone through"],
+  ["abandoned", "the gift was left before it was paid"],
+  ["revoked", "the payment was revoked"],
+  ["voided", "the payment was voided"],
+  ["void", "the payment was voided"]
+]);
+var REFUND_DATE_HEADERS = ["refund date utc", "refund date", "refunded at", "refunded on", "date refunded", "refunded date"];
+var DISPUTE_HEADERS = ["dispute status"];
+var CURRENCY_HEADERS = ["currency", "currency code", "donation currency", "gift currency", "payment currency", "transaction currency"];
+var AMOUNT_CURRENCY_WORDS = ["usd", "eur", "gbp", "cad", "aud", "nzd", "chf", "jpy", "mxn", "brl", "inr"];
+var NO_DONOR_REASON = "a gift with no donor name, id or email (an offline or anonymous gift): counted under no donor";
+var GIVEBUTTER_COLUMNS = [
+  "Campaign Title",
+  "Reference Number",
+  "First Name",
+  "Last Name",
+  "Email",
+  "Status Friendly",
+  "Fund Name",
+  "Method",
+  "Amount",
+  "Fee Covered",
+  "Givebutter Fee Covered",
+  "Currency",
+  "Dispute Status",
+  "Refund Date (UTC)",
+  "Transaction Date (UTC)",
+  "Payment Captured (Donor's Local Timezone)",
+  "Contact ID",
+  "Contact First Name",
+  "Contact Last Name",
+  "Contact Email"
+];
+var GIVEBUTTER_UTC_DATE = "Transaction Date (UTC)";
+var GIVEBUTTER_LOCAL_DATE = "Payment Captured (Donor's Local Timezone)";
+var NON_CASH_METHODS = /* @__PURE__ */ new Set(["in kind", "inkind", "stock", "property"]);
+function paymentColumns(header, data, mapping) {
+  const names = header.map(sheetNormalizeHeader);
+  const mapped = new Set(NP_GIFT_ROLES.map((role) => mapping.columns[role]).filter((i) => i >= 0));
+  const find = (words, ok = () => true) => {
+    for (const word of words) {
+      const col = names.findIndex((n, i) => n === word && !mapped.has(i) && ok(i));
+      if (col >= 0) return col;
+    }
+    return -1;
+  };
+  const statusCells = (i) => {
+    const cells = data.map((r) => sheetNormalizeHeader(r[i] ?? "")).filter((s) => s !== "");
+    return cells.length > 0 && cells.filter((s) => STATUS_RECEIVED.has(s) || STATUS_NOT_RECEIVED.has(s)).length * 2 > cells.length;
+  };
+  const amountWords = mapping.columns.amount >= 0 ? (names[mapping.columns.amount] ?? "").split(" ") : [];
+  const exact = header.map((h) => h.trim());
+  const givebutter = GIVEBUTTER_COLUMNS.every((name) => exact.includes(name));
+  const own = (name) => givebutter ? exact.findIndex((h, i) => h === name && !mapped.has(i)) : -1;
+  const named = givebutter ? find(STATUS_NAMED) : -1;
+  return {
+    status: named >= 0 ? named : find([...STATUS_NAMED, STATUS_BARE], statusCells),
+    refundDate: find(REFUND_DATE_HEADERS),
+    dispute: find(DISPUTE_HEADERS),
+    currency: amountWords.some((w) => AMOUNT_CURRENCY_WORDS.includes(w)) ? -1 : find(CURRENCY_HEADERS),
+    givebutter,
+    utcDate: givebutter ? exact.indexOf(GIVEBUTTER_UTC_DATE) : -1,
+    localDate: own(GIVEBUTTER_LOCAL_DATE),
+    method: own("Method"),
+    offline: own("Offline"),
+    feeCovered: own("Fee Covered"),
+    recordFirst: own("Contact First Name"),
+    recordLast: own("Contact Last Name"),
+    recordEmail: own("Contact Email")
+  };
+}
+function notReceived(cells, p) {
+  const statusText = sheetCell(cells, p.status);
+  const status = sheetNormalizeHeader(statusText);
+  const meaning = STATUS_NOT_RECEIVED.get(status);
+  if (p.status >= 0 && meaning) return `payment status "${statusText}": ${meaning}, so it is not a gift received`;
+  const refund = sheetCell(cells, p.refundDate);
+  if (refund !== "" && !NO_ID.test(refund)) return "a refund date is filled in: the gift went back to the donor";
+  if (sheetNormalizeHeader(sheetCell(cells, p.dispute)) === "lost") return "a card dispute was lost: the payment went back to the donor";
+  const method = sheetCell(cells, p.method);
+  if (NON_CASH_METHODS.has(sheetNormalizeHeader(method))) return `a non-cash gift (method "${method}"): its value is not added to any money total`;
+  if (p.status >= 0 && statusText === "") throw new Error("no payment status, so whether the gift was received cannot be told");
+  if (p.status >= 0 && !STATUS_RECEIVED.has(status)) throw new Error(`payment status "${statusText}" is not one the tool knows; only Succeeded, Completed or Paid is read as a gift received`);
+  return "";
+}
+var GIVER_ORGANIZATION = ["company", "company name", "organization", "organization name", "organisation", "organisation name", "business", "business name", "contact company name"];
+function donorColumns(header) {
+  const names = header.map(sheetNormalizeHeader);
+  const email = (n) => holdsAny(n, ["email", "e mail", "email address", "emailaddress"]) && !holdsAny(n, RULES.email.never ?? []);
+  return names.flatMap((n, i) => n !== "" && (GIVER_ORGANIZATION.includes(n) || !holdsAny(n, NOT_DONOR) && (isFirstNameText(n) || isLastNameText(n) || FULL_NAME.includes(n) || email(n))) ? [i] : []);
+}
+function currencyCode(raw) {
+  const s = raw.trim().toUpperCase();
+  return s === "$" || s === "US$" ? "USD" : s;
+}
+function npCurrencyChecks(gifts) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const g of gifts) if (g.currency) counts.set(g.currency, (counts.get(g.currency) ?? 0) + 1);
+  if (counts.size === 0) return [];
+  const list = [...counts.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  if (list.length > 1) {
+    const named = list.map(([code2, n]) => `${code2} (${n} gift${n === 1 ? "" : "s"})`).join(", ");
+    return [{ id: "one-currency", label: "Every gift with a currency is in one currency", passed: false, severity: "error", detail: `The gifts are in ${list.length} currencies, so their amounts cannot be added together: ${named}. Open one currency's gifts at a time (a copy of the list with the other currencies' rows deleted).` }];
+  }
+  const code = list[0][0];
+  const checks = [{ id: "one-currency", label: `Every gift with a currency is in one currency: ${code}`, passed: true, severity: "error" }];
+  if (code !== "USD") checks.push({ id: "currency-shown", label: "The figures are in US dollars", passed: false, severity: "warning", detail: `Every gift in this list is in ${code}. The figures are ${code} amounts, although they are shown with a $ sign.` });
+  return checks;
+}
+var rowsText = (rows) => `row(s) ${[...new Set(rows)].sort((a, b) => a - b).join(", ")}`;
+var dayNumber = (iso2) => {
+  const [y, m, d] = iso2.split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 864e5;
+};
+function npGiftListChecks(gifts) {
+  const checks = npCurrencyChecks(gifts);
+  const local = gifts.filter((g) => g.utcDate !== void 0);
+  if (local.length) {
+    const far = local.filter((g) => g.utcDate === "" || Math.abs(dayNumber(g.date) - dayNumber(g.utcDate)) > 1).map((g) => g.rowNumber);
+    checks.push({
+      id: "np-gift-local-date",
+      label: "Each gift's local date is within one day of its UTC date",
+      passed: far.length === 0,
+      severity: "error",
+      ...far.length ? { detail: `${far.length} gift(s) have a local date more than one day from their UTC date, or a UTC date that cannot be read; the local date may be written in another order: ${rowsText(far)}` } : {}
+    });
+  }
+  const unclear = gifts.filter((g) => g.offlineMethodUnclear).map((g) => g.rowNumber);
+  if (unclear.length) checks.push({ id: "np-gift-offline-method", label: "Every offline gift says whether it was cash or in-kind", passed: false, severity: "warning", detail: `${unclear.length} offline gift(s) have a Method of other or none, so the export does not say whether each was cash or in-kind; each is added as cash: ${rowsText(unclear)}` });
+  if (gifts.some((g) => g.dateFromUtc)) {
+    const edge = gifts.filter((g) => g.dateFromUtc && (g.date.endsWith("-01-01") || g.date.endsWith("-12-31"))).map((g) => g.rowNumber);
+    checks.push({
+      id: "np-gift-utc-date",
+      label: "No gift is dated by its UTC time on the first or last day of a year",
+      passed: edge.length === 0,
+      severity: "warning",
+      ...edge.length ? { detail: `${edge.length} gift(s) are dated by their UTC time on 1 January or 31 December; in the donor's own time zone the date may be in the other year: ${rowsText(edge)}` } : {}
+    });
+  }
+  const disputed = gifts.filter((g) => g.dispute).map((g) => g.rowNumber);
+  if (disputed.length) checks.push({ id: "np-gift-dispute", label: "No gift added has a card dispute", passed: false, severity: "warning", detail: `${disputed.length} gift(s) have a dispute status other than lost (won, open or closed) and are added as written: ${rowsText(disputed)}` });
+  const covered = gifts.filter((g) => (g.feeCovered ?? 0) !== 0);
+  if (covered.length) {
+    let total = 0n;
+    for (const g of covered) total += BigInt(g.feeCovered);
+    checks.push({ id: "np-gift-fee-covered", label: `Donors covered ${formatUSD(Number(total))} of fees on ${covered.length} gift(s); the amounts shown are each gift's Amount, which leaves those fees out`, passed: true, severity: "warning" });
+  }
+  return checks;
+}
+function npRowsLeftOut(x, countsNoDonor) {
+  if (!countsNoDonor) return [...x.skipped];
+  const counted = new Set(x.anonymous.map((g) => g.rowNumber));
+  return x.skipped.filter((s) => !(counted.has(s.rowNumber) && s.reason === NO_DONOR_REASON));
+}
 function npNormalizeText(text) {
   return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
 }
@@ -978,13 +1144,42 @@ function npExtractGifts(rows, mapping) {
     if (c[role] < 0) throw new Error(`Choose the column that holds: ${NP_GIFT_ROLE_LABELS[role]}.`);
   }
   const headers = (rows[mapping.headerRow] ?? []).map((t, i) => t.trim() || `Column ${i + 1}`);
-  const out = { gifts: [], problems: [], skipped: [], ignoredRows: 0, headers };
+  const out = { gifts: [], anonymous: [], problems: [], skipped: [], ignoredRows: 0, headers };
+  const dataRows = sheetDataRows(rows, mapping.headerRow);
+  const pay = paymentColumns(rows[mapping.headerRow] ?? [], dataRows.map((r) => r.cells), mapping);
+  const whoCols = donorColumns(rows[mapping.headerRow] ?? []);
   const lastCol = c.lastName === c.donorName ? -1 : c.lastName ?? -1;
-  for (const { rowNumber, cells } of sheetDataRows(rows, mapping.headerRow)) {
-    const donorName = joinName(sheetCell(cells, c.donorName), sheetCell(cells, lastCol));
+  const utcHeader = holds(sheetNormalizeHeader(rows[mapping.headerRow]?.[c.date] ?? ""), "utc");
+  const localForUtc = pay.localDate >= 0 && c.date === pay.utcDate;
+  for (const { rowNumber, cells } of dataRows) {
+    const nameCell = sheetCell(cells, c.donorName);
+    const lastCell = sheetCell(cells, lastCol);
+    const ownName = joinName(nameCell, lastCell);
+    const recordFirst = sheetCell(cells, pay.recordFirst);
+    const recordLast = sheetCell(cells, pay.recordLast);
+    const fromRecord = ownName === "" && (recordFirst !== "" || recordLast !== "");
+    const donorName = !fromRecord ? ownName : pay.recordFirst >= 0 ? joinName(recordFirst, recordLast) : recordLast;
+    const email = sheetCell(cells, c.email) || (ownName === "" ? sheetCell(cells, pay.recordEmail) : "");
     const idText = sheetCell(cells, c.donorId);
     const donorId = NO_ID.test(idText) ? "" : idText;
-    const dateText = sheetCell(cells, c.date);
+    const noDonor = pay.givebutter && [nameCell, lastCell, donorId, email, recordFirst, recordLast].every((t) => t === "") && whoCols.every((i) => sheetCell(cells, i) === "");
+    const localText = localForUtc ? sheetCell(cells, pay.localDate) : "";
+    let localDate = "";
+    try {
+      localDate = localText === "" ? "" : pmCellToIsoDate(localText);
+    } catch {
+      localDate = "";
+    }
+    const utcText = sheetCell(cells, c.date);
+    const dateText = localDate !== "" ? localText : utcText;
+    const dateFromUtc = utcHeader && localDate === "";
+    let utcDate = "";
+    try {
+      utcDate = localDate !== "" && utcText !== "" ? pmCellToIsoDate(utcText) : "";
+    } catch {
+      utcDate = "";
+    }
+    const offlineMethodUnclear = pay.offline >= 0 && ["true", "yes", "1"].includes(sheetNormalizeHeader(sheetCell(cells, pay.offline))) && ["", "other"].includes(sheetNormalizeHeader(sheetCell(cells, pay.method)));
     const amountText = sheetCell(cells, c.amount);
     let dated = false;
     try {
@@ -994,38 +1189,66 @@ function npExtractGifts(rows, mapping) {
     }
     if (!dated && (!donorName && !donorId || !amountText)) {
       out.skipped.push({ rowNumber, reason: cells.some(sheetIsTotalWord) ? "total line" : "no gift date and no donor or amount" });
-      out.ignoredRows++;
       continue;
     }
     try {
-      if (!donorName && !donorId) throw new Error("no donor name or id");
+      const held = notReceived(cells, pay);
+      if (held) {
+        out.skipped.push({ rowNumber, reason: held });
+        continue;
+      }
+      if (!donorName && !donorId && !noDonor) throw new Error("no donor name or id");
       if (!dateText) throw new Error("no gift date");
       if (!amountText) throw new Error("no gift amount");
-      const keyText = npNormalizeText(donorId || donorName);
-      if (!keyText) throw new Error(donorId ? "donor id has no letters or digits" : "donor name has no letters or digits");
+      const keyText = noDonor ? "" : npNormalizeText(donorId || donorName);
+      if (!noDonor && !keyText) throw new Error(donorId ? "donor id has no letters or digits" : "donor name has no letters or digits");
       const valueText = sheetCell(cells, c.receivedValue);
       const record = {};
       headers.forEach((name, i) => {
         if (!(name in record)) record[name] = (cells[i] ?? "").trim();
       });
-      out.gifts.push({
+      const currency = currencyCode(sheetCell(cells, pay.currency));
+      const disputeText = sheetCell(cells, pay.dispute);
+      const feeText = sheetCell(cells, pay.feeCovered);
+      let feeCovered = null;
+      if (feeText !== "") {
+        try {
+          feeCovered = pmCellToCents(feeText);
+        } catch {
+          throw new Error(`the Fee Covered cell "${feeText}" is not an amount`);
+        }
+      }
+      const gift = {
         rowNumber,
-        donorKey: donorId ? `id:${keyText}` : `name:${keyText}`,
+        donorKey: noDonor ? "" : donorId ? `id:${keyText}` : `name:${keyText}`,
         donorId,
         donorName: donorName || donorId,
-        email: sheetCell(cells, c.email),
+        email,
         address: sheetCell(cells, c.address),
         date: pmCellToIsoDate(dateText),
         amount: pmCellToCents(amountText),
         fund: sheetCell(cells, c.fund) || NP_NO_FUND,
         receivedDescription: sheetCell(cells, c.receivedDescription),
         receivedValue: valueText ? pmCellToCents(valueText) : null,
+        ...currency ? { currency } : {},
+        ...dateFromUtc ? { dateFromUtc } : {},
+        ...localDate !== "" ? { utcDate } : {},
+        ...offlineMethodUnclear ? { offlineMethodUnclear } : {},
+        ...disputeText !== "" ? { dispute: disputeText } : {},
+        ...feeCovered !== null ? { feeCovered } : {},
         cells: record
-      });
+      };
+      if (noDonor) {
+        out.anonymous.push(gift);
+        out.skipped.push({ rowNumber, reason: NO_DONOR_REASON });
+      } else {
+        out.gifts.push(gift);
+      }
     } catch (err) {
       out.problems.push({ rowNumber, reason: err instanceof Error ? err.message : "could not be read" });
     }
   }
+  out.ignoredRows = out.skipped.length;
   return out;
 }
 function npBigTotal(amounts) {
@@ -1053,8 +1276,12 @@ export {
   NP_GIFT_ROLE_LABELS,
   NP_GIFT_REQUIRED,
   NP_NO_FUND,
+  NP_NO_DONOR,
   npIsFirstNameHeader,
   npAdjustGiftColumns,
+  npCurrencyChecks,
+  npGiftListChecks,
+  npRowsLeftOut,
   npNormalizeText,
   npNormalizeEmail,
   npGuessGiftColumns,

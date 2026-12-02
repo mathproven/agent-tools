@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -28,6 +28,16 @@ import {
   bkGroupTotalsTable
 } from "./groupTotals.mjs";
 import {
+  BK_ESCHEAT_LABELS,
+  BK_ESCHEAT_REQUIRED,
+  BK_ESCHEAT_ROLES,
+  bkEscheatGroupsTable,
+  bkEscheatGuessColumns,
+  bkEscheatLinesTable,
+  bkEscheatList,
+  bkReadOutstandingChecks
+} from "./escheatList.mjs";
+import {
   bkVerifyDuplicates
 } from "./duplicatesCheck.mjs";
 import {
@@ -48,6 +58,9 @@ import {
   bkPlainColumns,
   bkWorkbookReadBack
 } from "./bankExport.mjs";
+import {
+  DORMANCY_TABLE
+} from "./dormancyPeriods.mjs";
 import {
   BK_REC_DIFF_BOOK_LABELS,
   BK_REC_DIFF_OLD_DAYS,
@@ -86,21 +99,9 @@ import {
   bkBankRecTables
 } from "./bankRec.mjs";
 import {
-  BK_ESCHEAT_LABELS,
-  BK_ESCHEAT_REQUIRED,
-  BK_ESCHEAT_ROLES,
-  bkEscheatGroupsTable,
-  bkEscheatGuessColumns,
-  bkEscheatLinesTable,
-  bkEscheatList,
-  bkReadOutstandingChecks
-} from "./escheatList.mjs";
-import {
-  DORMANCY_TABLE
-} from "./dormancyPeriods.mjs";
-import {
   bkLayoutChecks,
   bkLayoutPageMapping,
+  bkLayoutSaid,
   bkLayoutWithStatus,
   bkPendingNote,
   bkReadStatementRows,
@@ -1298,7 +1299,7 @@ var STATEMENT_BALANCE_INPUTS = [
 ];
 var ORDERS = { auto: "auto", "oldest first": "asWritten", "newest first": "reverse" };
 var STATEMENT_COMPARISONS = ["balance", "second-pass", "export-closing", "deposits-total", "deposits-count", "withdrawals-total", "withdrawals-count", "summary-formula"];
-var CHECKING_LAYOUTS = ["chase-checking", "bofa-checking", "wells-fargo-checking", "ally-checking", "usaa-checking"];
+var CHECKING_LAYOUTS = ["chase-checking", "bofa-checking", "wells-fargo-checking", "ally-checking", "usaa-checking", "us-bank", "pnc-checking", "capital-one-checking", "mercury-checking", "schwab-checking"];
 var CARD_LAYOUTS = ["chase-card", "capital-one-card", "amex-card", "discover-card", "citi-card", "apple-card"];
 var BK_AGENT_LAYOUTS = {
   "statement-to-excel": [...CHECKING_LAYOUTS, ...CARD_LAYOUTS],
@@ -1311,14 +1312,24 @@ function layoutRead(file, kind, chosen, hand, allowed, dateOrder, flipSigns) {
   const found = bkRecognizeLayout(file.rows);
   const match = found && allowed.includes(found.layout.id) ? found : null;
   if (!match) return { match, mapping: hand(), line: "" };
-  if (chosen) return { match, mapping: bkLayoutWithStatus(match, hand()), line: `Recognised: ${match.layout.name}, read with the columns given.` };
+  const said = bkLayoutSaid(match);
+  const notAffiliated = ` Mathproven is not affiliated with ${match.layout.issuer}.`;
+  if (chosen) {
+    const given = hand();
+    const status = match.extra?.status;
+    if (status !== void 0 && given.headerRow === match.mapping.headerRow && (Object.values(given.columns).includes(status) || given.direction === status)) {
+      const header = (file.rows[given.headerRow]?.[status] ?? "").trim();
+      throw new AgentInputError(`The same column is chosen for two different parts. Each column can be used once: "${header}" is this export's Status column, which says which rows are read, so it cannot be chosen for another part.`);
+    }
+    return { match, mapping: bkLayoutWithStatus(match, given), line: `Recognised: ${said}, read with the columns given.${notAffiliated}` };
+  }
   const own = bkLayoutPageMapping(match, kind);
   const signed = flipSigns === void 0 || own.columns.amount < 0 ? own : { ...own, flipSigns };
   const turned = signed.flipSigns !== own.flipSigns;
   return {
     match,
     mapping: dateOrder === void 0 ? signed : { ...signed, dateOrder: dateOrderOf(dateOrder) },
-    line: `Recognised: ${match.layout.name}, read with its own columns and ${turned ? "the sign choice given" : "sign rule"}.`
+    line: `Recognised: ${said}, read with its own columns and ${turned ? "the sign choice given" : "sign rule"}.${notAffiliated}`
   };
 }
 function buildStatement(file, values, label, options, allowed) {
@@ -1584,7 +1595,7 @@ var statementMerge = {
       }
     });
     const r = bkMergeStatements(built.map((b, i) => ({ name: names[i] ?? `Statement ${i + 1}`, statement: b.statement })));
-    const own = built.flatMap((b, i) => b.checks.filter((c) => !c.passed && c.severity === "error").map((c) => ({ ...c, id: `part-${i + 1}-${c.id}`, label: `${names[i]}: ${c.label}` })));
+    const own = built.flatMap((b, i) => b.checks.filter((c) => !c.passed).map((c) => ({ ...c, id: `part-${i + 1}-${c.id}`, label: `${names[i]}: ${c.label}` })));
     const total = sum(r.merged.transactions.map((t) => t.amount));
     return {
       summary: `${plural2(r.parts.length, "statement", "statements")} from ${r.merged.periodStart ?? ""} to ${r.merged.periodEnd ?? ""}, in this order: ${r.parts.map((p) => `${p.name} (${formatUSD(p.openingBalance)} to ${formatUSD(p.closingBalance)}, ${plural2(p.count, "transaction", "transactions")})`).join("; ")}. The merged ledger opens at ${formatUSD(r.merged.openingBalance)}, has ${plural2(r.merged.transactions.length, "transaction", "transactions")} totaling ${formatUSD(total)}, and closes at ${formatUSD(r.merged.closingBalance)}. ${r.duplicates.length === 0 ? "No transaction appears in more than one statement." : `${plural2(r.duplicates.length, "transaction appears", "transactions appear")} in more than one statement; they are listed and kept.`}${recognised.length ? ` ${recognised.join(" ")}` : ""}`,

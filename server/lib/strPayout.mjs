@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -136,10 +136,12 @@ var HISTORY_WORDS = [
     language: "",
     required: { date: "date", arrival: "arriving by date", type: "type", code: "confirmation code", reference: "reference code", currency: "currency", amount: "amount", paidOut: "paid out" },
     gross: ["gross earnings"],
-    serviceFee: ["service fee", "host fee"],
+    serviceFee: ["service fee", "host fee", "host service fee"],
     payoutFee: ["fast pay fee"],
     cleaning: ["cleaning fee"],
-    taxes: ["occupancy taxes"]
+    fee: /(^| )fees?$/,
+    taxes: ["occupancy taxes"],
+    renamedTaxes: /(^| )remitted tax(es)?$/
   },
   {
     language: ", with French headers",
@@ -148,7 +150,9 @@ var HISTORY_WORDS = [
     serviceFee: ["frais de service"],
     payoutFee: ["frais de versement sur carte bancaire"],
     cleaning: ["frais de menage", "frais pour le linge de maison"],
-    taxes: ["taxes de sejour"]
+    fee: /^frais( |$)/,
+    taxes: ["taxes de sejour"],
+    renamedTaxes: null
   }
 ];
 var DISBURSEMENT_REQUIRED = ["payout id", "reservation id", "payment date", "disbursement date", "your revenue", "payable to you", "commission", "payment processing fee", "payout"];
@@ -189,12 +193,22 @@ function strRecognizePayoutLayout(rows, headerRow) {
       columns.hostFee = at(w.serviceFee);
       columns.processingFee = at(w.payoutFee);
       const fees = [columns.hostFee, columns.processingFee].filter((c) => c >= 0).map((c) => ` − ${text(c)}`).join("");
-      const cleaning = w.cleaning.map((c) => at([c])).filter((c) => c >= 0);
-      const outside = [...cleaning, at(w.taxes)].filter((c) => c >= 0);
-      notes.push(`Each of those rows is tied as ${text(gross)}${fees} = ${text(columns.payoutAmount)}${outside.length ? `, with ${listOf(outside.map(text))} left out` : ""}: that is how the public sample files this layout was tested on add up.`);
-      untested.push(...[columns.processingFee, ...cleaning].filter((c) => c >= 0));
-      const note = untestedNote(untested, "shown by one of those files at most");
+      const taken = new Set(Object.values(columns).filter((c) => c >= 0));
+      const cleaning = names.flatMap((n, i) => !taken.has(i) && w.cleaning.includes(n) ? [i] : []);
+      const tax = at(w.taxes);
+      const otherFees = names.flatMap((n, i) => n && !taken.has(i) && !cleaning.includes(i) && w.fee.test(n) ? [i] : []);
+      const renamed = w.renamedTaxes ? names.flatMap((n, i) => i !== tax && !taken.has(i) && w.renamedTaxes.test(n) ? [i] : []) : [];
+      const shown = [...cleaning, ...tax >= 0 ? [tax] : []];
+      notes.push(`Each of those rows is tied as ${text(gross)}${fees} = ${text(columns.payoutAmount)}${shown.length ? `, with ${listOf(shown.map(text))} left out` : ""}: that is how the public sample files this layout was tested on add up.`);
+      const tested = [columns.processingFee, ...cleaning].filter((c) => c >= 0);
+      const note = untestedNote(tested, "shown by one of those files at most");
       if (note) notes.push(note);
+      const extra = [...otherFees, ...renamed];
+      if (extra.length) {
+        const many = extra.length > 1;
+        notes.push(`${listOf(extra.map(text))} ${many ? "are" : "is"} left out too, as untested: none of those files had ${many ? "such columns" : "such a column"}, so a row where ${many ? "one is" : "it is"} not zero is named in a warning, and its row check decides whether it was read right.`);
+      }
+      untested.push(...tested, ...extra);
     } else {
       notes.push(`The file has no gross earnings column, so each row is checked only through its payout row's total.`);
     }

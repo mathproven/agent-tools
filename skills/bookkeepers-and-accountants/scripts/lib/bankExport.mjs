@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.7. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.8. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -711,6 +711,9 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
   const statusCol = mapping.status ?? -1;
   const readWords = mapping.statusWord ? [mapping.statusWord.toLowerCase()] : ["cleared", "posted"];
   const readSaid = mapping.statusWord ?? "Cleared, Posted";
+  const listed = statusCol >= 0 ? mapping.statusListed ?? [] : [];
+  const listedLower = listed.map((w) => w.toLowerCase());
+  const knownSaid = listed.length === 0 ? `${readSaid} or Pending` : `${readSaid}, Pending, ${listed.slice(0, -1).join(", ")}${listed.length > 1 ? " or " : ""}${listed[listed.length - 1]}`;
   const used = [...BK_STATEMENT_ROLES.map((role) => col[role]), wordCol, statusCol].filter((index) => index >= 0);
   if (new Set(used).size !== used.length) throw new Error("The same column is chosen for two different parts. Each column can be used once.");
   const out = { transactions: [], problems: [], ignoredRows: 0 };
@@ -758,7 +761,13 @@ function bkReadStatementRows(rows, mapping, kind = "bank") {
       (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description) });
       continue;
     }
-    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${readSaid} or Pending`);
+    const listedAt = listedLower.indexOf(statusText.toLowerCase());
+    if (statusCol >= 0 && statusText !== "" && listedAt >= 0) {
+      out.ignoredRows += 1;
+      (out.pending ??= []).push({ rowNumber: i + 1, description: cell(col.description), status: listed[listedAt] });
+      continue;
+    }
+    if (statusCol >= 0 && !readWords.includes(statusText.toLowerCase())) reasons.push(statusText === "" ? "no Status" : `the Status "${statusText}" is not ${knownSaid}`);
     const balanceCell = money(cell(col.balance), "balance");
     let date = "";
     if (dateText === "") reasons.push("no date");
