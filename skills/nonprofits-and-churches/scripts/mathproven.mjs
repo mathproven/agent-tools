@@ -1,15 +1,19 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  NP_EX_STATUS_WORDS,
+  NP_REGISTRATION_EXEMPTIONS,
+  checkNpExemptionTable,
+  npThresholdWords
+} from "./lib/registrationExemptions.mjs";
 import {
   AgentInputError,
   NONPROFITS,
   beginColumnLog,
   checkValue,
-  daysInMonth,
   isVerified,
-  parseCivilDate,
   present,
   readXlsx,
   takeColumnLog,
@@ -17,15 +21,33 @@ import {
 } from "./lib/nonprofits.mjs";
 import "./lib/upgrades.mjs";
 import {
+  pmNormalizeHeader
+} from "./lib/gifts.mjs";
+import {
+  NP_AUDIT_THRESHOLDS,
+  NP_STATEMENT_LEVELS,
+  checkNpAuditThresholdTable,
+  npAuditThresholdsFindings,
+  npBandText
+} from "./lib/auditThresholds.mjs";
+import {
+  REF_US_STATES_DC,
+  refCheckTable,
+  refIsDay,
+  refSourceProblem
+} from "./lib/sourced.mjs";
+import {
+  daysInMonth
+} from "./lib/calendarDays.mjs";
+import {
   CheckList,
   certificateText,
   certify,
   failures,
   formatUSD,
   parseAmount,
-  passedAll,
-  pmNormalizeHeader
-} from "./lib/gifts.mjs";
+  passedAll
+} from "./lib/money.mjs";
 
 // packages/agents/src/cli.ts
 import { webcrypto } from "node:crypto";
@@ -105,11 +127,11 @@ function encodeCell(cell, formulaGuard) {
 function toCsv(rows, options = {}) {
   const guard = options.formulaGuard ?? true;
   const eol = options.lineEnding ?? "\r\n";
-  return rows.map((row2) => row2.map((c) => encodeCell(c, guard)).join(",")).join(eol) + eol;
+  return rows.map((row) => row.map((c) => encodeCell(c, guard)).join(",")).join(eol) + eol;
 }
 function parseCsv(text) {
   const rows = [];
-  let row2 = [];
+  let row = [];
   let field = "";
   let inQuotes = false;
   let i = 0;
@@ -138,15 +160,15 @@ function parseCsv(text) {
       continue;
     }
     if (ch === ",") {
-      row2.push(field);
+      row.push(field);
       field = "";
       i++;
       continue;
     }
     if (ch === "\r" || ch === "\n") {
-      row2.push(field);
-      rows.push(row2);
-      row2 = [];
+      row.push(field);
+      rows.push(row);
+      row = [];
       field = "";
       if (ch === "\r" && src[i + 1] === "\n") i++;
       i++;
@@ -156,9 +178,9 @@ function parseCsv(text) {
     i++;
   }
   if (inQuotes) throw new Error("CSV ends inside a quoted field");
-  if (field !== "" || row2.length > 0) {
-    row2.push(field);
-    rows.push(row2);
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
   }
   return rows;
 }
@@ -731,742 +753,8 @@ async function runCliProcess(options) {
   process.exitCode = result.code;
 }
 
-// packages/core/src/reference/sourced.ts
-var STATES = [
-  ["AL", "Alabama"],
-  ["AK", "Alaska"],
-  ["AZ", "Arizona"],
-  ["AR", "Arkansas"],
-  ["CA", "California"],
-  ["CO", "Colorado"],
-  ["CT", "Connecticut"],
-  ["DE", "Delaware"],
-  ["FL", "Florida"],
-  ["GA", "Georgia"],
-  ["HI", "Hawaii"],
-  ["ID", "Idaho"],
-  ["IL", "Illinois"],
-  ["IN", "Indiana"],
-  ["IA", "Iowa"],
-  ["KS", "Kansas"],
-  ["KY", "Kentucky"],
-  ["LA", "Louisiana"],
-  ["ME", "Maine"],
-  ["MD", "Maryland"],
-  ["MA", "Massachusetts"],
-  ["MI", "Michigan"],
-  ["MN", "Minnesota"],
-  ["MS", "Mississippi"],
-  ["MO", "Missouri"],
-  ["MT", "Montana"],
-  ["NE", "Nebraska"],
-  ["NV", "Nevada"],
-  ["NH", "New Hampshire"],
-  ["NJ", "New Jersey"],
-  ["NM", "New Mexico"],
-  ["NY", "New York"],
-  ["NC", "North Carolina"],
-  ["ND", "North Dakota"],
-  ["OH", "Ohio"],
-  ["OK", "Oklahoma"],
-  ["OR", "Oregon"],
-  ["PA", "Pennsylvania"],
-  ["RI", "Rhode Island"],
-  ["SC", "South Carolina"],
-  ["SD", "South Dakota"],
-  ["TN", "Tennessee"],
-  ["TX", "Texas"],
-  ["UT", "Utah"],
-  ["VT", "Vermont"],
-  ["VA", "Virginia"],
-  ["WA", "Washington"],
-  ["WV", "West Virginia"],
-  ["WI", "Wisconsin"],
-  ["WY", "Wyoming"]
-];
-var REF_US_STATES = STATES.map(([code, name]) => ({ code, name }));
-var REF_US_STATES_DC = [...REF_US_STATES, { code: "DC", name: "District of Columbia" }].sort((a, b) => a.name.localeCompare(b.name));
-function refMemberName(members, code) {
-  return members.find((m) => m.code === code)?.name ?? code;
-}
-function refIsDay(text) {
-  if (typeof text !== "string") return false;
-  try {
-    parseCivilDate(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function refIsOfficialUrl(url, officialHosts = []) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase();
-  return host.endsWith(".gov") || host.endsWith(".us") || officialHosts.some((h) => host === h || host.endsWith(`.${h}`));
-}
-function refSourceProblem(s, latest, officialHosts = []) {
-  if (!s) return "no source";
-  if (typeof s.citation !== "string" || s.citation.trim().length < 6) return "no citation";
-  if (typeof s.sourceUrl !== "string" || !refIsOfficialUrl(s.sourceUrl, officialHosts)) return "no official https source address";
-  if (!refIsDay(s.checkedOn)) return "no checked date";
-  if (s.checkedOn > latest) return `checked ${s.checkedOn}, after the table's date ${latest}`;
-  return "";
-}
-var listed = (items) => [...new Set(items)].sort().join(", ");
-function refCheckTable(table, keyOf = (r) => r.code, moreSources = () => []) {
-  const checks = new CheckList();
-  const rows = Array.isArray(table.rows) ? table.rows : [];
-  const gaps = Array.isArray(table.notCovered) ? table.notCovered : [];
-  const members = new Set(table.members.map((m) => m.code));
-  const strangers = [...rows.map((r) => r.code), ...gaps.map((g) => g.code)].filter((code) => !members.has(code));
-  const keys = /* @__PURE__ */ new Map();
-  for (const r of rows) keys.set(keyOf(r), (keys.get(keyOf(r)) ?? 0) + 1);
-  const twice = [...keys.entries()].filter(([, n]) => n > 1).map(([k]) => k);
-  const gapCount = /* @__PURE__ */ new Map();
-  for (const g of gaps) gapCount.set(g.code, (gapCount.get(g.code) ?? 0) + 1);
-  const gapTwice = [...gapCount.entries()].filter(([, n]) => n > 1).map(([k]) => k);
-  const covered = new Set(rows.map((r) => r.code));
-  const both = gaps.map((g) => g.code).filter((code) => covered.has(code));
-  const unaccounted = [...members].filter((code) => !covered.has(code) && !gapCount.has(code));
-  checks.that(
-    "ref-members",
-    "Every member is in the table or listed once as not yet covered, and no row appears twice",
-    strangers.length + twice.length + gapTwice.length + both.length + unaccounted.length === 0,
-    [
-      strangers.length ? `not a member: ${listed(strangers)}` : "",
-      twice.length ? `row more than once: ${listed(twice)}` : "",
-      gapTwice.length ? `not-covered more than once: ${listed(gapTwice)}` : "",
-      both.length ? `both covered and not covered: ${listed(both)}` : "",
-      unaccounted.length ? `missing from both lists: ${listed(unaccounted)}` : ""
-    ].filter(Boolean).join("; ")
-  );
-  const unsourced = [];
-  const hosts = table.officialHosts ?? [];
-  if (!refIsDay(table.checkedOn)) unsourced.push(`the table (its date ${table.checkedOn} is not a real day)`);
-  for (const r of rows) {
-    const own = refSourceProblem(r, table.checkedOn, hosts);
-    if (own) unsourced.push(`${keyOf(r)} (${own})`);
-    for (const more of moreSources(r)) {
-      const extra = refSourceProblem(more, table.checkedOn, hosts);
-      if (extra) unsourced.push(`${keyOf(r)} further source (${extra})`);
-    }
-  }
-  for (const g of gaps) if (typeof g.reason !== "string" || g.reason.trim().length < 10) unsourced.push(`${g.code} (no reason given for leaving it out)`);
-  checks.that("ref-sourced", "Every row names the official source it was read from, links it, and carries the date it was checked", unsourced.length === 0, unsourced.slice(0, 12).join("; "));
-  checks.that("ref-coverage", "Every member has a row", gaps.length === 0, `${gaps.length} not yet covered: ${listed(gaps.map((g) => g.code))}`, "warning");
-  return checks.all;
-}
-
-// packages/core/src/reference/findings.ts
-function refNameList(codes, members) {
-  const names2 = [...new Set(codes)].map((c) => refMemberName(members, c)).sort((a, b) => a.localeCompare(b));
-  if (names2.length <= 1) return names2[0] ?? "";
-  return `${names2.slice(0, -1).join(", ")} and ${names2[names2.length - 1]}`;
-}
-function refCount(n, one, many) {
-  return `${n} ${n === 1 ? one : many}`;
-}
-function refTally(items) {
-  const by = /* @__PURE__ */ new Map();
-  for (const it of items) by.set(it.value, [...by.get(it.value) ?? [], it.code]);
-  return [...by].map(([value, codes]) => ({ value, codes })).sort((a, b) => b.codes.length - a.codes.length || (typeof a.value === "number" && typeof b.value === "number" ? a.value - b.value : String(a.value).localeCompare(String(b.value))));
-}
-function refExtremes(items) {
-  if (items.length === 0) return null;
-  for (const it of items) if (!Number.isSafeInteger(it.value)) throw new Error(`Not a whole number: ${it.value} (${it.code})`);
-  const min = Math.min(...items.map((i) => i.value));
-  const max = Math.max(...items.map((i) => i.value));
-  return { min, minCodes: items.filter((i) => i.value === min).map((i) => i.code), max, maxCodes: items.filter((i) => i.value === max).map((i) => i.code) };
-}
-
-// packages/core/src/nonprofit/auditThresholds.ts
-var NP_STATEMENT_LEVELS = {
-  statement: { rank: 1, label: "Financial statement (no accountant’s report named)" },
-  compilation: { rank: 2, label: "Compiled statements" },
-  review: { rank: 3, label: "Reviewed statements" },
-  audit: { rank: 4, label: "Audited statements" }
-};
-var CHECKED = "2026-10-20";
-var FIRST_READ = "2026-10-19";
-var dollars = (n) => n * 100;
-var atLeast = (n) => ({ cents: dollars(n), inclusive: true });
-var moreThan = (n) => ({ cents: dollars(n), inclusive: false });
-var notMoreThan = (n) => ({ cents: dollars(n), inclusive: true });
-var lessThan = (n) => ({ cents: dollars(n), inclusive: false });
-var tier = (level, accepts, from, to) => to ? { level, accepts, from, to } : { level, accepts, from };
-function row(code, citation, sourceUrl, measure, tiers, hasConditions, notes) {
-  return { code, citation, sourceUrl, checkedOn: FIRST_READ, measure, tiers, hasConditions, notes };
-}
-var readOn = (day, r) => ({ ...r, checkedOn: day });
-var CPA = "an independent CPA";
-var ROWS = [
-  row(
-    "AR",
-    "Ark. Code § 4-28-403(b), as amended by Act 338 of 2023",
-    "https://arkleg.state.ar.us/Acts/FTPDocument?path=%2FACTS%2F2023R%2FPublic%2F&file=338.pdf&ddBienniumSession=2023%2F2023R",
-    "Contributions in the preceding fiscal year",
-    [tier("review", `Statement reviewed by ${CPA}`, moreThan(5e5), lessThan(1e6)), tier("audit", `Audited statement prepared by ${CPA}`, moreThan(1e6))],
-    false,
-    "Read in the act that amended the section (approved March 21, 2023). As the act words the two bands, a figure of exactly $1,000,000 is in neither of them. Later amendments, if any, were not read."
-  ),
-  row(
-    "CA",
-    "Form RRF-1 instructions (Rev. 01/2024), Part B, Question 8 (Gov. Code §§ 12586, 12587)",
-    "https://oag.ca.gov/sites/all/files/agweb/pdfs/charities/charitable/rrf1_form.pdf",
-    "Total revenue as reported on the Form 990, 990-EZ, or 990-PF",
-    [tier("audit", `Audited statements under GAAP, audited by ${CPA}`, moreThan(2e6))],
-    true,
-    "Read in the Attorney General’s annual renewal form instructions. Government grants and service contracts for which the government requires an accounting of the funds may be deducted from total revenue first."
-  ),
-  row(
-    "CT",
-    "Conn. Gen. Stat. § 21a-190c(b)(2)",
-    "https://www.cga.ct.gov/current/pub/chap_419d.htm",
-    "Gross revenue in the year the report covers, not counting government grants or fees or revenue from funds held in trust for the charity",
-    [tier("review", "Attestation that an audit or review report by a CPA has been completed", moreThan(5e5), notMoreThan(1e6)), tier("audit", "Attestation that an audit report by a CPA has been completed", moreThan(1e6))],
-    true,
-    "For financial statements first due after July 1, 2023 (the section keeps the earlier $500,000 audit rule for statements due on or before that day). The charity attests that the report was completed. The commissioner may waive the requirement for good cause on written request."
-  ),
-  row(
-    "FL",
-    "Fla. Stat. § 496.407(1)(b)",
-    "https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0400-0499/0496/Sections/0496.407.html",
-    "Annual contributions",
-    [tier("review", `Reviewed or audited by ${CPA}`, atLeast(5e5), lessThan(1e6)), tier("audit", `Audited by ${CPA}`, atLeast(1e6))],
-    true,
-    "Below $500,000 a compilation, review, or audit is optional. Subsection (2) lets a charity file its Form 990 or 990-EZ in place of the financial statement; at $500,000 or more that form must be prepared by a CPA or another professional who prepares such forms. The department may require an audit or review when it finds discrepancies."
-  ),
-  readOn(
-    CHECKED,
-    row(
-      "GA",
-      "Georgia Secretary of State, How-To Guide: Charities, “Financial Statements” (O.C.G.A. § 43-17-5; Ga. Comp. R. & Regs. 590-9-4-.06)",
-      "https://sos.ga.gov/how-to-guide/how-guide-charities",
-      "What the charity received or collected in the fiscal year, not counting interest, dividends, or other income from investing charitable funds (Rule 590-9-4-.06)",
-      [
-        tier("review", `Financial statements under GAAP reviewed by ${CPA}`, moreThan(5e5), notMoreThan(1e6)),
-        tier("audit", `Certified financial statement under GAAP: audited by ${CPA}, with the auditor’s report`, moreThan(1e6))
-      ],
-      true,
-      "Read in the Secretary of State’s how-to guide for charities (registration, renewal, and reinstatement); the rule read on the Secretary of State’s rules site says what “received or collected” leaves out. O.C.G.A. § 43-17-5(a)(4), read on October 20, 2026 in Georgia’s public access code (opened from the General Assembly’s link), sets the same two bands: a review by a CPA above $500,000 up to $1,000,000, and an audited statement under GAAP above $1,000,000. Below the review band the guide asks for financial statements that need not be certified or reviewed. A renewal covers each of the two preceding fiscal years, each year at its own band. A newly formed charity that has received no contributions files an officer’s signed statement in place of financial statements."
-    )
-  ),
-  row(
-    "IL",
-    "225 ILCS 460/4(a) and (b)(3)",
-    "https://www.ilga.gov/legislation/ilcs/fulltext.asp?DocName=022504600K4",
-    "Contributions in the 12-month fiscal or calendar year",
-    [tier("review", `Reviewed statements with a report signed by ${CPA}`, moreThan(3e5), notMoreThan(5e5)), tier("audit", `Opinion signed by ${CPA} on the financial statement`, moreThan(5e5))],
-    true,
-    "A charity whose fundraising is not done only by staff employees or unpaid persons files the report with the accountant’s opinion once contributions are more than $25,000. Smaller charities file simpler reports set out in the same section."
-  ),
-  row(
-    "KS",
-    "K.S.A. 17-1763(c)",
-    "https://www.ksrevisor.gov/statutes/chapters/ch17/017_017_0063.html",
-    "Contributions received in the most recently completed fiscal year",
-    [tier("audit", `Audited statement under GAAP with the opinion of ${CPA}`, moreThan(5e5))],
-    false,
-    "Filed in addition to the federal tax return or the financial statement the section otherwise asks for."
-  ),
-  row(
-    "MD",
-    "Md. Code, Bus. Reg. § 6-402(b)(7)",
-    "https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gbr&section=6-402&enactments=false",
-    "Gross income from charitable contributions in the most recently completed fiscal year",
-    [tier("review", `Review by ${CPA}`, atLeast(3e5), lessThan(75e4)), tier("audit", `Audit by ${CPA}`, atLeast(75e4))],
-    true,
-    "Set for the registration statement; the annual report under § 6-408 carries the audit or review the Secretary of State requires. The Secretary may require an audit or review below $750,000, and may accept other documents in place of it from some charities that mainly collect donated goods."
-  ),
-  row(
-    "MA",
-    "Mass. Gen. Laws ch. 12, § 8F",
-    "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleII/Chapter12/Section8F",
-    "Gross support and revenue in the fiscal year the report covers, not counting gains or losses on the sale of capital assets",
-    [tier("review", `Audited, or reviewed by ${CPA} in place of the audit`, moreThan(5e5), notMoreThan(1e6)), tier("audit", `Audited by ${CPA}`, moreThan(1e6))],
-    true,
-    "For public charities filing the annual report (not those that file a probate account instead). The director may exempt types or classes of organizations from the audit or review report by regulation."
-  ),
-  row(
-    "MI",
-    "MCL 400.273(2)(j) and (3)",
-    "https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-400-273",
-    "Contributions in the preceding tax year as reported on the Form 990-series return, including special event receipts net of direct costs, not counting government grants",
-    [tier("review", `Reviewed or audited by ${CPA}`, atLeast(325e3), lessThan(575e3)), tier("audit", `Audited by ${CPA}`, atLeast(575e3))],
-    true,
-    "The section sets $250,000 and $500,000 and raises both by $25,000 for statements submitted from 2015 through 2019 and by another $25,000 for each later 5-year period starting January 1, 2020. The row’s figures are that arithmetic for registration statements submitted from January 1, 2025 through December 31, 2029. The Attorney General may waive the requirement once for a charity."
-  ),
-  row(
-    "MN",
-    "Minn. Stat. § 309.53, subd. 3",
-    "https://www.revisor.mn.gov/statutes/cite/309.53",
-    "Total revenue for the 12 months the financial statement covers",
-    [tier("audit", `Audited statement under GAAP, examined by ${CPA}`, moreThan(75e4))],
-    false,
-    "Donated food that a nonprofit food shelf gives away free is not counted toward the total revenue figure."
-  ),
-  row(
-    "MS",
-    "Miss. Code § 79-11-507(1)-(4), in the Secretary of State’s compilation effective July 1, 2024",
-    "https://www.sos.ms.gov/sites/default/files/charities/MS%20Regulation%20of%20Charitable%20Solicitations7_2024.pdf",
-    "Contributions received as monetary donations in the fiscal year",
-    [tier("review", `Statement reviewed by ${CPA}`, atLeast(25e4), notMoreThan(75e4)), tier("audit", `Statement with an opinion signed by ${CPA}`, moreThan(75e4))],
-    true,
-    "The bands are for charities whose fundraising is done only by unpaid persons; a charity whose fundraising is not done only by unpaid persons files the statement with the accountant’s opinion at any amount. The Secretary of State may ask a charity with more than $25,000 and less than $750,000 for an audited statement."
-  ),
-  row(
-    "NH",
-    "RSA 7:28, III-a and III-b",
-    "https://gc.nh.gov/rsa/html/I/7/7-28.htm",
-    "Revenue, gains, and other support",
-    [tier("statement", "Latest financial statement prepared under GAAP", atLeast(5e5), lessThan(2e6)), tier("audit", "Latest audited financial statement prepared under GAAP", atLeast(2e6))],
-    true,
-    "For charities that file a Form 990 with the Attorney General. The GAAP statement from $500,000 continues to apply above $2,000,000, where the audited one is named. The director of charitable trusts may grant an exemption for financial burden, good for 3 years."
-  ),
-  readOn(
-    CHECKED,
-    row(
-      "NJ",
-      "N.J.S.A. 45:17A-24(d)(2), as amended by P.L.2021, c.381",
-      "https://pub.njleg.gov/bills/2020/AL21/381_.HTM",
-      "Gross revenue in monetary donations in the most recently completed fiscal year, not counting in-kind contributions directly related to the charity’s stated purposes",
-      [tier("audit", `Statement under GAAP (or another basis the Attorney General approves) audited by ${CPA}, with any management letters`, moreThan(1e6))],
-      true,
-      "Read in the chapter law that amended the section (approved January 18, 2022, effective at once); the compiled statute did not open for this check. The Attorney General may set a greater figure by regulation and may accept a substantially similar report prepared for another state agency. From more than $25,000 to less than $1,000,000 the annual financial report is certified by the president or another authorized officer, and the Attorney General may ask for the audited statement. Regulations and later amendments were not read."
-    )
-  ),
-  row(
-    "NM",
-    "NMDOJ, Charitable Organization Auditor and Auditor’s Report Requirements (effective 1/1/2024), under NMSA 1978, ch. 57, art. 22",
-    "https://nmdoj.gov/wp-content/uploads/NM-Charitable-Organization-Auditor-and-Auditor-Changes-2024.pdf",
-    "Total annual expenses as reported to the IRS, for fiscal periods beginning on or after January 1, 2024",
-    [tier("audit", "Independent auditor’s report covering the period", moreThan(75e4))],
-    true,
-    "Read in the Department of Justice’s guide to the 2023 change (SB 240). For fiscal periods that began before January 1, 2024 the guide uses total revenue of more than $500,000 instead."
-  ),
-  readOn(
-    CHECKED,
-    row(
-      "NY",
-      "N.Y. Exec. Law § 172-b(1), (2), and (2-a)",
-      "https://www.nysenate.gov/legislation/laws/EXC/172-B",
-      "Gross revenue and support in the fiscal year",
-      [
-        tier("review", `Annual financial report with a review report by ${CPA}`, atLeast(25e4), notMoreThan(1e6)),
-        tier("audit", `Annual financial report with an audit report by ${CPA}`, moreThan(1e6))
-      ],
-      true,
-      "After reading a review report the Attorney General may ask for an audit report, due within 120 days of the request. Subdivision 2-a asks for an unaudited report when gross revenue and support is not in excess of $250,000, so a figure of exactly $250,000 is named there and in the review band. A parent may file a combined report with its affiliates under subdivision 4."
-    )
-  ),
-  row(
-    "PA",
-    "10 P.S. § 162.5(f) (Solicitation of Funds for Charitable Purposes Act, § 5(f))",
-    "https://www.palegis.us/statutes/unconsolidated/law-information/view-statute?txtType=PDF&SessYr=1990&SessInd=0&ActNum=0202.",
-    "Annual contributions",
-    [
-      tier("compilation", "Compilation, review, or audit by an independent CPA or public accountant", atLeast(1e5), lessThan(25e4)),
-      tier("review", "Review or audit by an independent CPA or public accountant", atLeast(25e4), lessThan(75e4)),
-      tier("audit", "Audit by an independent CPA or public accountant", atLeast(75e4))
-    ],
-    true,
-    "Below $100,000 a compilation, review, or audit is optional. The department may require an audit or review from any registrant, and may accept the charity’s own statement in place of one when special facts are shown. Government audits of government grants are accepted as part of the statements."
-  ),
-  row(
-    "RI",
-    "R.I. Gen. Laws § 5-53.1-4(a)",
-    "https://webserver.rilegislature.gov/Statutes/TITLE5/5-53.1/5-53.1-4.htm",
-    "Annual gross income",
-    [tier("audit", `Annual financial statement audited by ${CPA}`, moreThan(1e6))],
-    true,
-    "As amended effective July 1, 2025. At $1,000,000 or less, a Form 990 or statements compiled by an independent public or certified accountant count as meeting the section. The director may require audited statements below that when there is reasonable cause to believe the chapter was violated."
-  ),
-  row(
-    "TN",
-    "Tennessee Secretary of State, Charities FAQs, “How does an organization register as a charity?”",
-    "https://sos.tn.gov/charities/faqs",
-    "Revenues, not counting government grants and grants from private foundations",
-    [tier("audit", "Audited financial statement", moreThan(1e6))],
-    false,
-    "Read in the Secretary of State’s answer on registering a charity, which lists the audited statement with the registration filings once an accounting year is complete. The statute itself was not read for this row."
-  ),
-  row(
-    "WV",
-    "W. Va. Code § 29-19-5(a)(6)",
-    "https://code.wvlegislature.gov/29-19-5/",
-    "Contributions raised per year, not counting grants from government agencies or private foundations",
-    [tier("review", `Statement of financial review by ${CPA}`, moreThan(2e5), lessThan(5e5)), tier("audit", `Report of an audit by ${CPA}`, moreThan(5e5))],
-    false,
-    "Filed with the registration statement, in addition to the balance sheet and income statement the section asks for. As the section words the two bands, a figure of exactly $500,000 is in neither of them."
-  ),
-  row(
-    "WI",
-    "Wis. Stat. § 202.12(3)(b) and (bm)",
-    "https://docs.legis.wisconsin.gov/statutes/statutes/202/ii/12",
-    "Contributions in the most recently completed fiscal year",
-    [tier("review", `Statement under GAAP reviewed by ${CPA}`, moreThan(5e5), notMoreThan(1e6)), tier("audit", `Audited statement under GAAP with the opinion of ${CPA}`, moreThan(1e6))],
-    true,
-    "The same figures apply to the registration under § 202.12(1)(b). Each figure is subject to adjustment by the department under § 202.12(8). A charity may apply for a waiver under § 202.12(3)(d) when its contributions were under $300,000 in each of the past 3 fiscal years and one contributor gave more than the amount set there in the year."
-  )
-];
-var NOT_READ = "Not yet read from an official source for this table.";
-var BLOCKED = "The official site did not open for this check (it refuses automated reading), so no figure was read.";
-var BLOCKED_CODES = [];
-var READ_NO_FIGURE = {
-  // https://law.alaska.gov/department/civil/consumer/charityreg.html (the statute site, akleg.gov, refused the check on
-  // October 19 and timed out in a browser on October 20, four tries over about 20 minutes, Cloudflare error 522)
-  AK: `Read on ${CHECKED}: the Department of Law’s charity registration page (AS 45.68) says Form 990s and audited statements are not sent with registration and are given only when the department asks. It names no dollar figure for audited, reviewed, or compiled statements. The statute itself did not open for this check.`,
-  // https://alison.legislature.state.al.us/code-of-alabama?section=13A-9-71
-  AL: `Read on ${CHECKED}: Ala. Code § 13A-9-71(g) has a registered charity file a sworn annual report with a financial statement (gross income, expenses, and net income), a balance sheet, and a schedule of its activities, or a copy of its Form 990. The section names no audited, reviewed, or compiled statement or dollar figure for one.`,
-  // https://www.azleg.gov/ars/44/06551.htm and https://www.azleg.gov/ars/44/06561.htm
-  AZ: `Read on ${CHECKED}: A.R.S. title 44, chapter 19 (solicitation of funds for charitable purposes) has two sections, § 44-6551 (definitions) and § 44-6561 (unlawful acts or practices); neither sets a charity registration or financial filing. No dollar figure for audited, reviewed, or compiled statements is named.`,
-  // https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-06.pdf (the legislature's 2024 printout of title 6)
-  CO: `Read on ${CHECKED}: C.R.S. § 6-16-104(2)(f) and (5)(a) have a registered charity file a financial report each year on the Secretary of State’s form, or, at the Secretary of State’s discretion, a copy of its Form 990; article 16 names no audited, reviewed, or compiled statement or dollar figure for one. The Secretary of State’s rules were not read.`,
-  // https://code.dccouncil.gov/us/dc/council/code/sections/44-1703 (and 44-1704, 44-1706)
-  DC: `Read on ${CHECKED}: D.C. Code §§ 44-1703, 44-1704, and 44-1706 set a certificate of registration and a report of contributions and expenses, and name no audited, reviewed, or compiled statement or dollar figure for one. The District’s regulations were not read.`,
-  // https://delcode.delaware.gov/title6/c025/sc10/index.html and https://revenue.delaware.gov/business-tax-forms/fundraisers-and-charitable-solicitations/
-  DE: `Read on ${CHECKED}: 6 Del. C. §§ 2591 to 2597 (the charitable/fraternal solicitation subchapter) set disclosure rules and records for professional solicitors and no charity registration, and the Division of Revenue’s page says no state statute requires charitable solicitations to be registered. No dollar figure for audited, reviewed, or compiled statements is named.`,
-  // https://data.capitol.hawaii.gov/hrscurrent/Vol10_Ch0436-0474/HRS0467B/HRS_0467B-0006_0005.htm
-  HI: `Read on ${CHECKED}: HRS § 467B-6.5 sets the annual financial report and a fee scale by total revenue; an audit report by a CPA goes with the report only when a government body or a third party required the charity to obtain one. No dollar figure is set for audited, reviewed, or compiled statements.`,
-  // https://www.legis.iowa.gov/docs/code/13C.pdf
-  IA: `Read on ${CHECKED}: Iowa Code chapter 13C registers paid fund-raisers; a charity gives its financial information on request, and files it with the Attorney General only after failing to give it. No audited, reviewed, or compiled statement or dollar figure for one is named.`,
-  // https://legislature.idaho.gov/statutesrules/idstat/title48/t48ch12/ and its sections SECT48-1201 to SECT48-1206
-  ID: `Read on ${CHECKED}: the Idaho Charitable Solicitation Act (Idaho Code §§ 48-1201 to 48-1206: findings, definitions, unlawful acts, the Attorney General’s authority, private actions, and the limit on actions) sets no charity registration or financial filing. No dollar figure for audited, reviewed, or compiled statements is named.`,
-  // https://iga.in.gov/ic/2025/Title_23.html (IC 23-7-8) and https://www.in.gov/attorneygeneral/consumer-protection-division/charities-and-donors/charitable-fundraising/
-  IN: `Read on ${CHECKED}: IC 23-7-8 registers professional fundraiser consultants and professional solicitors, and the Attorney General’s charitable fundraisers page says charities that solicit through their own employees or volunteers do not register or report their campaigns to the state. No audited, reviewed, or compiled statement or dollar figure for one is named.`,
-  // https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=35030 (and id=35031 for KRS 367.658)
-  KY: `Read on ${CHECKED}: KRS 367.657 has a soliciting charity file a copy of its most recent Form 990 with the Attorney General, or a notice of intent when it has none. No audited, reviewed, or compiled statement or dollar figure for one is named; the audit on request in KRS 367.658 is for a paid solicitor’s campaign report.`,
-  // https://www.ag.state.la.us/Charities and its checklist, /Files/Article/70/Documents/CharitableOrganizationRegistrationChecklist.pdf;
-  // the statutes at https://legis.la.gov/legis/Law.aspx?d=104159 (R.S. 51:1901) through d=104172 (R.S. 51:1909.1)
-  LA: `Read on ${CHECKED}: La. R.S. 51:1901 to 51:1909.1 register professional solicitors (§ 1901.1) and set rules for commercial co-venturers and solicitations, and none of those sections names a financial statement for a charity to file. The Attorney General’s charities page has charities that use a professional solicitor register each year, and its checklist names no financial statement and says no Form 990 is needed. No dollar figure for audited, reviewed, or compiled statements is named. The Attorney General’s rules were not read.`,
-  // https://legislature.maine.gov/statutes/9/title9sec5004.html and title9sec5005-B.html
-  ME: `Read on ${CHECKED}: 9 M.R.S. §§ 5004 and 5005-B (licensing and the annual fund-raising activity report) name no audited, reviewed, or compiled statement or dollar figure for one. The department’s rules were not read.`,
-  // https://revisor.mo.gov/main/OneSection.aspx?section=407.456 and section=407.462
-  MO: `Read on ${CHECKED}: RSMo §§ 407.456 and 407.462 (registration, and the annual report on the Attorney General’s form) name no audited, reviewed, or compiled statement or dollar figure for one. The Attorney General’s rules were not read.`,
-  // https://mca.legmt.gov/bills/mca/title_0300/chapter_0140/parts_index.html and https://dojmt.gov/office-of-consumer-protection/donations-to-charities/
-  MT: `Read on ${CHECKED}: the parts of Montana Code Annotated 2025, title 30, chapter 14 (unfair trade practices and consumer protection) include telemarketing registration and no charitable solicitation part, and the Department of Justice’s page on donations to charities names no charity registration or financial filing. No dollar figure for audited, reviewed, or compiled statements was found. The rest of the code was not searched.`,
-  // https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_131F/GS_131F-6.html
-  NC: `Read on ${CHECKED}: G.S. 131F-6 asks for a financial report on the Department’s form (a Form 990 may stand in for parts of it) and makes a report audited by a CPA optional. No dollar figure is set for audited, reviewed, or compiled statements.`,
-  // https://ndlegis.gov/cencode/t50c22.pdf
-  ND: `Read on ${CHECKED}: N.D.C.C. § 50-22-04 asks for a GAAP financial statement signed by an officer with the annual report, and says it need not be certified. No dollar figure is set for audited, reviewed, or compiled statements.`,
-  // https://sos.nebraska.gov/licensing/information-charitable-solicitors (the Attorney General's
-  // protectthegoodlife.nebraska.gov/charity-fundraising asked for a sign-in on October 20 and was not read)
-  NE: `Read on ${CHECKED}: the Secretary of State’s page on charitable solicitors says the law under which that office registered charitable solicitors before 1996 was repealed and charities are no longer required to register with it. With no registration, no dollar figure for audited, reviewed, or compiled statements is set. The statutes were not read.`,
-  // https://www.leg.state.nv.us/NRS/NRS-082A.html
-  NV: `Read on ${CHECKED}: NRS 82A.100 asks for a financial report for the latest fiscal year, which the Secretary of State may accept as a copy of the Form 990, and names no audited, reviewed, or compiled statement or dollar figure for one.`,
-  // https://codes.ohio.gov/ohio-revised-code/section-1716.04
-  OH: `Read on ${CHECKED}: R.C. 1716.04 asks for an annual financial report on the Attorney General’s form, and the Attorney General must accept a copy of the federal filing. No audited, reviewed, or compiled statement or dollar figure for one is named.`,
-  // https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=66919 (18 O.S. § 552.3) and CiteID=488923 (§ 552.23),
-  // on the Oklahoma State Courts Network, the Oklahoma Supreme Court's site; https://www.sos.ok.gov/forms/FM0101.PDF
-  OK: `Read on ${CHECKED}: 18 O.S. § 552.3 has a charity register each year on the Secretary of State’s forms and give its gross contributions and its program, management and general, and fundraising expense totals, and § 552.23 bars any state filing requirement beyond what the laws set. The Secretary of State’s packet (SOS Form 101-01/13) asks for the same totals. Neither names an audited, reviewed, or compiled statement; no dollar figure for one is set.`,
-  // https://secure.sos.state.or.us/oard/view.action?ruleNumber=137-010-0020 and https://www.oregonlegislature.gov/bills_laws/ors/ors128.html
-  OR: `Read on ${CHECKED}: OAR 137-010-0020 asks for the independent auditor’s report only if an audit was prepared, and the reporting sections of ORS chapter 128 read name no audited or reviewed statement. No dollar figure is set for audited, reviewed, or compiled statements.`,
-  // https://www.scstatehouse.gov/code/t33c056.php
-  SC: `Read on ${CHECKED}: S.C. Code chapter 33-56 asks for an annual financial report certified by the chief executive and chief financial officers, and names no audited, reviewed, or compiled statement or dollar figure for one.`,
-  // https://sdlegislature.gov/api/Statutes/37-30.html?all=true
-  SD: `Read on ${CHECKED}: SDCL chapter 37-30 registers paid solicitors and has them file campaign financial reports; no section has a charity file its own statement, and no audited, reviewed, or compiled statement or dollar figure for one is named.`,
-  // https://www.texasattorneygeneral.gov/divisions/charitable-trusts/registration-and-filings
-  TX: `Read on ${CHECKED}: the Attorney General’s registration and filings page says most charities are not required to register with the state; registration is for certain law enforcement, public safety, and veterans organizations and their solicitors, and private foundations send the Attorney General a copy of their Form 990-PF. It names no audited, reviewed, or compiled statement or dollar figure for one. The statutes for those registrations were not read.`,
-  // https://le.utah.gov/xcode/Title13/Chapter22/13-22-S110.html?v=C13-22-S110_2026050620260506 (and the other sections of
-  // chapter 22, part 1, as renumbered effective May 6, 2026); https://commerce.utah.gov/dcp/for-businesses/charities/
-  UT: `Read on ${CHECKED}: Utah Code § 13-22-110 (effective May 6, 2026) has a charity that is a nonprofit corporation file its most recent Form 990-series return with the Division of Corporations and Commercial Code each year, and § 13-22-104 registers professional fundraisers and fundraising consultants only. Chapter 22, part 1 names no audited, reviewed, or compiled statement or dollar figure for one.`,
-  // https://law.lis.virginia.gov/vacode/title57/chapter5/section57-49/
-  VA: `Read on ${CHECKED}: Va. Code § 57-49 accepts a balance sheet and income statement with an independent public accountant’s opinion, a certified statement, or a copy of the Form 990, and sets no dollar figure for audited, reviewed, or compiled statements.`,
-  // https://legislature.vermont.gov/statutes/chapter/09/063 and sections 02471 to 02479
-  VT: `Read on ${CHECKED}: the charitable solicitations subchapter (9 V.S.A. §§ 2471 to 2479) has paid fundraisers file a notice of solicitation with a bond (§ 2473) and a campaign financial report (§ 2477); no section has a charity register or file its own financial statement. No dollar figure is set for audited, reviewed, or compiled statements.`,
-  // https://app.leg.wa.gov/RCW/default.aspx?cite=19.09.075
-  WA: `Read on ${CHECKED}: RCW 19.09.075 asks for a solicitation report and the name of whoever prepares, reviews, or audits the financial statement, and sets no dollar figure for audited, reviewed, or compiled statements.`,
-  // https://sos.wyo.gov/faqs.aspx?root=BUS (Business Entities, "Do I need to register my out-of-state nonprofit corporation in Wyoming?")
-  WY: `Read on ${CHECKED}: the Secretary of State’s business entities questions and answers say Wyoming has no state requirements for charities and fund raisers (a nonprofit corporation from another state may still have to qualify as a foreign corporation). With no charity registration, no dollar figure for audited, reviewed, or compiled statements is set. The statutes were not read.`
-};
-function gap(code) {
-  const read = READ_NO_FIGURE[code];
-  if (read !== void 0) return { code, kind: "no-figure", reason: read };
-  if (BLOCKED_CODES.includes(code)) return { code, kind: "blocked", reason: BLOCKED };
-  return { code, kind: "not-read", reason: NOT_READ };
-}
-var NP_AUDIT_THRESHOLDS = {
-  id: "charity-audit-thresholds",
-  label: "state charity financial statement thresholds",
-  checkedOn: CHECKED,
-  members: REF_US_STATES_DC,
-  rows: ROWS,
-  notCovered: REF_US_STATES_DC.filter((m) => !ROWS.some((r) => r.code === m.code)).map((m) => gap(m.code))
-};
-function npDollars(c) {
-  const text = formatUSD(c);
-  return text.endsWith(".00") ? text.slice(0, -3) : text;
-}
-function npBandText(t) {
-  const from = `${t.from.inclusive ? "at least" : "more than"} ${npDollars(t.from.cents)}`;
-  if (!t.to) return from;
-  return `${from} and ${t.to.inclusive ? "not more than" : "less than"} ${npDollars(t.to.cents)}`;
-}
-function npTierProblems(given) {
-  const out = [];
-  const tiers = Array.isArray(given) ? given : [];
-  if (tiers.length === 0) return ["no bands"];
-  tiers.forEach((t, i) => {
-    const n = i + 1;
-    if (!NP_STATEMENT_LEVELS[t.level]) out.push(`band ${n} names an unknown kind of statement`);
-    if (!Number.isSafeInteger(t.from?.cents) || t.from.cents <= 0) out.push(`band ${n} has no lower figure above zero`);
-    if (t.to && (!Number.isSafeInteger(t.to.cents) || t.to.cents <= t.from.cents)) out.push(`band ${n}'s upper figure is not above its lower figure`);
-    const next = tiers[i + 1];
-    if (!next) return;
-    if ((NP_STATEMENT_LEVELS[next.level]?.rank ?? 0) <= (NP_STATEMENT_LEVELS[t.level]?.rank ?? 0)) out.push(`band ${n + 1} does not name a fuller statement than band ${n}`);
-    if (next.from.cents <= t.from.cents) out.push(`band ${n + 1} does not start above band ${n}`);
-    if (!t.to) out.push(`band ${n} has no upper figure but band ${n + 1} follows it`);
-    else if (t.to.cents > next.from.cents || t.to.cents === next.from.cents && t.to.inclusive && next.from.inclusive) out.push(`bands ${n} and ${n + 1} overlap`);
-  });
-  return out;
-}
-var LOWEST = dollars(1e4);
-var HIGHEST = dollars(1e7);
-function checkNpAuditThresholdTable(table = NP_AUDIT_THRESHOLDS) {
-  const checks = new CheckList();
-  checks.addAll(refCheckTable(table));
-  const rows = Array.isArray(table.rows) ? table.rows : [];
-  const badFigures = [];
-  const badOrder = [];
-  const badText = [];
-  for (const r of rows) {
-    const tiers = Array.isArray(r.tiers) ? r.tiers : [];
-    const figures = tiers.flatMap((t) => [t.from?.cents, ...t.to ? [t.to.cents] : []]);
-    const off = figures.filter((c) => !Number.isSafeInteger(c) || c % 100 !== 0 || c < LOWEST || c > HIGHEST);
-    if (off.length) badFigures.push(`${r.code} (${off.map((c) => Number.isSafeInteger(c) ? npDollars(c) : String(c)).join(", ")})`);
-    const order = npTierProblems(tiers);
-    if (order.length) badOrder.push(`${r.code}: ${order.join("; ")}`);
-    const text = [
-      typeof r.measure === "string" && r.measure.trim().length >= 6 ? "" : "what it is measured on",
-      typeof r.notes === "string" && r.notes.trim().length >= 20 ? "" : "notes",
-      typeof r.hasConditions === "boolean" ? "" : "the conditions flag",
-      tiers.every((t) => typeof t.accepts === "string" && t.accepts.trim().length >= 6) ? "" : "what each band names"
-    ].filter(Boolean);
-    if (text.length) badText.push(`${r.code} (no ${text.join(", ")})`);
-  }
-  checks.that("np-table-figures", "Every figure in the table is a whole-dollar amount between $10,000 and $10,000,000", badFigures.length === 0, `Out of range or not whole dollars: ${badFigures.join("; ")}`);
-  checks.that("np-table-bands", "Every row has at least one band, its bands go up in order, and no figure falls in two bands", badOrder.length === 0, badOrder.slice(0, 8).join(" | "));
-  checks.that("np-table-text", "Every row says what its figures are measured on, what each band names, and its conditions in a note", badText.length === 0, badText.join("; "));
-  return checks.all;
-}
-var BAND_PHRASE = {
-  statement: "a band for a financial statement with no accountant’s report named",
-  compilation: "a compilation band",
-  review: "a review band",
-  audit: "an audit band"
-};
-var LEVEL_ORDER = Object.keys(NP_STATEMENT_LEVELS).sort((a, b) => NP_STATEMENT_LEVELS[a].rank - NP_STATEMENT_LEVELS[b].rank);
-var tiersOf = (r) => Array.isArray(r.tiers) ? r.tiers : [];
-var inCodeOrder = (codes) => [...codes].sort();
-var GAP_KINDS = ["no-figure", "blocked", "not-read"];
-function startsFirstWay(rows, level) {
-  const starts = [];
-  for (const r of rows) {
-    const t = tiersOf(r).find((x) => x.level === level);
-    if (t && Number.isSafeInteger(t.from?.cents)) starts.push({ code: r.code, cents: t.from.cents, inclusive: t.from.inclusive === true });
-  }
-  const at = (cents) => ({
-    cents,
-    moreThan: inCodeOrder(starts.filter((s) => s.cents === cents && !s.inclusive).map((s) => s.code)),
-    atLeast: inCodeOrder(starts.filter((s) => s.cents === cents && s.inclusive).map((s) => s.code))
-  });
-  const figures = starts.map((s) => ({ code: s.code, value: s.cents }));
-  const tally = refTally(figures);
-  const topCount = tally[0]?.codes.length ?? 0;
-  const ends = refExtremes(figures);
-  return {
-    count: starts.length,
-    topCount,
-    common: tally.filter((g) => g.codes.length === topCount).map((g) => at(g.value)),
-    lowest: ends ? at(ends.min) : null,
-    highest: ends ? at(ends.max) : null
-  };
-}
-function startsSecondWay(rows, level) {
-  const found = [];
-  for (const r of rows) for (const t of tiersOf(r)) if (t.level === level) found.push({ code: r.code, cents: t.from?.cents, inclusive: t.from?.inclusive === true });
-  found.sort((a, b) => a.cents < b.cents ? -1 : a.cents > b.cents ? 1 : 0);
-  const runs = [];
-  for (const s of found) {
-    let run = runs[runs.length - 1];
-    if (!run || run.cents !== s.cents) {
-      run = { cents: s.cents, moreThan: [], atLeast: [] };
-      runs.push(run);
-    }
-    (s.inclusive ? run.atLeast : run.moreThan).push(s.code);
-  }
-  const size = (g) => g.moreThan.length + g.atLeast.length;
-  let topCount = 0;
-  for (const g of runs) {
-    g.moreThan.sort();
-    g.atLeast.sort();
-    topCount = Math.max(topCount, size(g));
-  }
-  return { count: found.length, topCount, common: runs.filter((g) => size(g) === topCount), lowest: runs[0] ?? null, highest: runs[runs.length - 1] ?? null };
-}
-function factsFirstWay(table, rows) {
-  const gaps = Array.isArray(table.notCovered) ? table.notCovered : [];
-  const ofKind = (k) => gaps.filter((g) => g.kind === k).length;
-  return {
-    coverage: { members: table.members.length, rows: rows.length, noFigure: ofKind("no-figure"), blocked: ofKind("blocked"), notRead: ofKind("not-read"), other: gaps.filter((g) => !GAP_KINDS.includes(g.kind)).length },
-    audit: startsFirstWay(rows, "audit"),
-    review: startsFirstWay(rows, "review"),
-    bands: refTally(rows.map((r) => ({ code: r.code, value: tiersOf(r).map((t) => t.level).join("+") }))).map((g) => ({ levels: g.value, codes: inCodeOrder(g.codes) })),
-    conditions: { with: inCodeOrder(rows.filter((r) => r.hasConditions === true).map((r) => r.code)), without: inCodeOrder(rows.filter((r) => r.hasConditions === false).map((r) => r.code)) }
-  };
-}
-function factsSecondWay(table, rows) {
-  const gaps = Array.isArray(table.notCovered) ? table.notCovered : [];
-  const coverage = { members: 0, rows: 0, noFigure: 0, blocked: 0, notRead: 0, other: 0 };
-  for (const m of table.members) {
-    coverage.members += 1;
-    if (rows.some((r) => r.code === m.code)) {
-      coverage.rows += 1;
-      continue;
-    }
-    switch (gaps.find((g) => g.code === m.code)?.kind) {
-      case "no-figure":
-        coverage.noFigure += 1;
-        break;
-      case "blocked":
-        coverage.blocked += 1;
-        break;
-      case "not-read":
-        coverage.notRead += 1;
-        break;
-      default:
-        coverage.other += 1;
-    }
-  }
-  const groups = {};
-  const withConditions = [];
-  const withoutConditions = [];
-  for (const r of rows) {
-    const levels = LEVEL_ORDER.filter((l) => tiersOf(r).some((t) => t.level === l)).join("+");
-    (groups[levels] ??= []).push(r.code);
-    (r.hasConditions ? withConditions : withoutConditions).push(r.code);
-  }
-  const bands = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length || a.localeCompare(b)).map((levels) => ({ levels, codes: inCodeOrder(groups[levels]) }));
-  return { coverage, audit: startsSecondWay(rows, "audit"), review: startsSecondWay(rows, "review"), bands, conditions: { with: inCodeOrder(withConditions), without: inCodeOrder(withoutConditions) } };
-}
-function clauses(parts, sep) {
-  if (parts.length <= 1) return parts[0] ?? "";
-  return `${parts.slice(0, -1).join(`${sep} `)}${sep} and ${parts[parts.length - 1]}`;
-}
-function who(codes, members) {
-  return codes.length <= 5 ? refNameList(codes, members) : refCount(codes.length, "state", "states");
-}
-function subject(codes, members, one, many) {
-  if (codes.length <= 5) return `${refNameList(codes, members)} ${codes.length === 1 ? one : many}`;
-  return `${codes.length} ${many}`;
-}
-function startParts(g, members) {
-  const money = npDollars(g.cents);
-  return [
-    { word: "more than", codes: g.moreThan },
-    { word: "at least", codes: g.atLeast }
-  ].filter((p) => p.codes.length > 0).sort((a, b) => b.codes.length - a.codes.length).map((p) => `${p.word} ${money} in ${who(p.codes, members)}`).join("; ");
-}
-var startText = (g, members) => `${npDollars(g.cents)} (${startParts(g, members)})`;
-function coverageText(c, members) {
-  const states = members.filter((m) => m.code !== "DC").length;
-  const whole = states === members.length ? `the ${states} states` : `the ${states} states and the District of Columbia`;
-  const without = c.noFigure + c.blocked + c.notRead + c.other;
-  if (without === 0) return `Of ${whole}, all ${c.rows} have a row.`;
-  const kinds = [
-    // Some of these were read on an agency page or a list of section titles, not the statute itself; each reason says which.
-    [c.noFigure, `${c.noFigure === 1 ? "was" : "were"} looked up on an official source where no dollar figure for audited, reviewed or compiled statements was found (each reason below says what was read)`],
-    [c.blocked, `could not be read because ${c.blocked === 1 ? "its official site" : "their official sites"} did not open for the check`],
-    [c.notRead, `${c.notRead === 1 ? "has" : "have"} not been read yet`],
-    [c.other, `${c.other === 1 ? "has" : "have"} no kind of reason recorded`]
-  ];
-  const present2 = kinds.filter(([n]) => n > 0);
-  const rowsPart = `Of ${whole}, ${c.rows} ${c.rows === 1 ? "has" : "have"} a row`;
-  const [only] = present2;
-  if (present2.length === 1 && only) return `${rowsPart}; the other ${without === 1 ? "one" : without} ${only[1]}.`;
-  return `${rowsPart}; of the other ${without}, ${clauses(present2.map(([n, words]) => `${n} ${words}`), ",")}.`;
-}
-function auditCommonText(rowCount, a, members) {
-  if (rowCount === 0) return "";
-  if (a.count === 0) return `None of the ${rowCount} states with a row has an audit band.`;
-  const lead = a.count === rowCount ? `All ${rowCount} states with a row have an audit band` : `${a.count} of the ${rowCount} states with a row ${a.count === 1 ? "has" : "have"} an audit band`;
-  if (a.count === 1 && a.lowest) return `${lead}; it starts from ${startText(a.lowest, members)}.`;
-  if (a.topCount === 1) return `${lead}; no two of them start it from the same figure.`;
-  if (a.common.length === 1) {
-    const g = a.common[0];
-    return `${lead}; the most common figure it starts from is ${npDollars(g.cents)}, in ${a.topCount} of them (${startParts(g, members)}).`;
-  }
-  return `${lead}; the most common figures it starts from are ${a.common.map((g) => startText(g, members)).join(" and ")}, in ${a.topCount} of them each.`;
-}
-function rangeText(level, s, members) {
-  const band = BAND_PHRASE[level];
-  if (s.count === 0 || !s.lowest || !s.highest) return "";
-  if (s.count === 1) return `1 state with a row has ${band}, starting from ${startText(s.lowest, members)}.`;
-  if (s.lowest.cents === s.highest.cents) return `Of the ${s.count} states with ${band}, every one starts it from ${startText(s.lowest, members)}.`;
-  return `Of the ${s.count} states with ${band}, the lowest figure it starts from is ${startText(s.lowest, members)} and the highest is ${startText(s.highest, members)}.`;
-}
-function bandsText(rowCount, bands, members) {
-  const describe = (levels) => {
-    const phrases = (levels ? levels.split("+") : []).map((k) => BAND_PHRASE[k] ?? "a band of an unknown kind");
-    if (phrases.length === 0) return "no band";
-    return phrases.length === 1 ? `${phrases[0]} only` : `${phrases.slice(0, -1).join(", ")} and ${phrases[phrases.length - 1]}`;
-  };
-  if (bands.length === 0) return "";
-  if (bands.length === 1) return `All ${rowCount} states with a row have ${describe(bands[0].levels)}.`;
-  return `Of the ${rowCount} states with a row, ${clauses(
-    bands.map((g) => `${subject(g.codes, members, "has", "have")} ${describe(g.levels)}`),
-    ";"
-  )}.`;
-}
-function conditionsText(rowCount, c, members) {
-  const parts = [
-    c.with.length ? `${subject(c.with, members, "has", "have")} conditions in the source that the bands alone do not show (each row’s note says which)` : "",
-    c.without.length ? `${subject(c.without, members, "sets its", "set their")} bands with no further condition` : ""
-  ].filter(Boolean);
-  return parts.length ? `Of the ${rowCount} states with a row, ${parts.join("; ")}.` : "";
-}
-function npAuditThresholdsFindings(table = NP_AUDIT_THRESHOLDS) {
-  const rows = Array.isArray(table.rows) ? table.rows : [];
-  const members = table.members;
-  const one = factsFirstWay(table, rows);
-  const two = factsSecondWay(table, rows);
-  const id = (name) => `${table.id}-${name}`;
-  const findings = [
-    { id: id("coverage"), text: coverageText(one.coverage, members) },
-    { id: id("audit-common"), text: auditCommonText(rows.length, one.audit, members) },
-    { id: id("audit-range"), text: rangeText("audit", one.audit, members) },
-    { id: id("bands"), text: bandsText(rows.length, one.bands, members) },
-    { id: id("review-range"), text: rangeText("review", one.review, members) },
-    { id: id("conditions"), text: conditionsText(rows.length, one.conditions, members) }
-  ].filter((f) => f.text !== "");
-  const checks = new CheckList();
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const differ = (a, b) => `First way ${JSON.stringify(a)}; second way ${JSON.stringify(b)}`;
-  const range = (s) => ({ count: s.count, lowest: s.lowest, highest: s.highest });
-  const common = (s) => ({ count: s.count, topCount: s.topCount, common: s.common });
-  const c = one.coverage;
-  checks.that(id("coverage"), "The rows and the not-covered entries of each kind, counted again member by member", same(one.coverage, two.coverage), differ(one.coverage, two.coverage));
-  const covered = c.rows + c.noFigure + c.blocked + c.notRead;
-  checks.that(id("coverage-groups"), "The rows and the three kinds of not-covered entry add up to every member, once each", covered === c.members && c.other === 0, `${c.rows} rows, ${c.noFigure} read with no figure, ${c.blocked} blocked, ${c.notRead} not read and ${c.other} of no known kind, for ${c.members} members`);
-  checks.that(id("audit-common"), "The most common figure the audit band starts from, counted again by sorting the figures into runs", same(common(one.audit), common(two.audit)), differ(common(one.audit), common(two.audit)));
-  checks.that(id("audit-range"), "The lowest and highest figures the audit band starts from, found again by sorting", same(range(one.audit), range(two.audit)), differ(range(one.audit), range(two.audit)));
-  checks.that(id("bands"), "Each row's kinds of band, grouped again by looking for each kind in rank order", same(one.bands, two.bands), differ(one.bands, two.bands));
-  const inBands = one.bands.reduce((n, g) => n + g.codes.length, 0);
-  checks.that(id("bands-groups"), "The groups of bands add up to the rows", inBands === rows.length, `${inBands} in the groups, ${rows.length} rows`);
-  checks.that(id("review-range"), "The lowest and highest figures the review band starts from, found again by sorting", same(range(one.review), range(two.review)), differ(range(one.review), range(two.review)));
-  checks.that(id("conditions"), "The rows with and without conditions, sorted again one row at a time", same(one.conditions, two.conditions), differ(one.conditions, two.conditions));
-  const sorted = one.conditions.with.length + one.conditions.without.length;
-  checks.that(id("conditions-groups"), "The rows with and without conditions add up to the rows", sorted === rows.length, `${one.conditions.with.length} with and ${one.conditions.without.length} without, ${rows.length} rows`);
-  return { findings, checks: checks.all };
-}
-
 // packages/core/src/nonprofit/renewalDates.ts
-var CHECKED2 = "2026-11-12";
+var CHECKED = "2026-11-12";
 var months = (n, d = 0) => ({ kind: "months", months: n, days: d });
 var monthDay = (m, d) => ({ kind: "month-day", month: m, day: d });
 var days = (n) => ({ kind: "days", days: n });
@@ -1476,15 +764,15 @@ var noExt = (text = "None stated on the source read.") => ({ how: "none", count:
 var ext = (how, count, text) => ({ how, count, text });
 var plus = (m, d = 0) => ({ from: "due", months: m, days: d });
 function ruled(code, citation, sourceUrl, rule, ruleText, extension, notes) {
-  return { code, citation, sourceUrl, checkedOn: CHECKED2, status: "rule", rule, ruleText, extension, notes };
+  return { code, citation, sourceUrl, checkedOn: CHECKED, status: "rule", rule, ruleText, extension, notes };
 }
 function notCounted(code, citation, sourceUrl, ruleText, extension, notes) {
-  return { code, citation, sourceUrl, checkedOn: CHECKED2, status: "not-counted", ruleText, extension, notes };
+  return { code, citation, sourceUrl, checkedOn: CHECKED, status: "not-counted", ruleText, extension, notes };
 }
 function noRegistration(code, citation, sourceUrl, notes) {
-  return { code, citation, sourceUrl, checkedOn: CHECKED2, status: "none", ruleText: "No charity registration in the source read, so no renewal date.", extension: noExt("Not applicable."), notes };
+  return { code, citation, sourceUrl, checkedOn: CHECKED, status: "none", ruleText: "No charity registration in the source read, so no renewal date.", extension: noExt("Not applicable."), notes };
 }
-var ROWS2 = [
+var ROWS = [
   ruled("AK", "AS 45.68.010(d); Department of Law, Charitable Organization Registration", "https://law.alaska.gov/department/civil/consumer/charityreg.html", fixed(9, 1), "Registration expires September 1 each year; the renewal statement is filed by then.", noExt("None: the department’s page says it grants no extensions for charity registration."), "The statute was also read in the legislature’s print view (akleg.gov). The page says there are no late fees."),
   ruled("AL", "Code of Ala. § 13A-9-71(g)", "https://www.alabamaag.gov/wp-content/uploads/2026/05/File-Consumer-Alabama-Charitable-Code.pdf", days(90), "The annual report is due within 90 days after the close of the fiscal year.", ext("on-request", plus(0, 180), "The Attorney General may extend the time by up to 180 days; counted here from the due date, as the Attorney General’s due-date table counts it."), "Read in the Attorney General’s copy of the Code (the legislature’s code site did not open). The Attorney General’s page calls the annual report the renewal."),
   ruled("AR", "Ark. Code § 4-28-403(a)(1)(A) and (d), as amended by Act 137 of 2019 and Act 338 of 2023", "https://arkleg.state.ar.us/Home/FTPDocument?path=/ACTS/2019R/Public/ACT137.pdf", days(180), "The annual financial report is due no later than 180 days after the last day of the fiscal year.", ext("on-request", plus(6), "The Secretary of State may grant up to six months when the organization files a notice of the need, and three more months on written request (the three are not counted here)."), "Read in the session laws that amended the section; the Secretary of State’s charitable entities page gives the same 180 days."),
@@ -1542,7 +830,7 @@ var ROWS2 = [
   noRegistration("VT", "9 V.S.A. § 2473", "https://legislature.vermont.gov/statutes/section/09/063/02473", "A paid fundraiser files a notice of solicitation; no section has the charity register."),
   noRegistration("WY", "Secretary of State, Business FAQs", "https://sos.wyo.gov/faqs.aspx?root=BUS", "The page says Wyoming has no state requirements for charities and fund raisers.")
 ];
-var NOT_READ2 = {
+var NOT_READ = {
   GA: "Not read: the Secretary of State’s charity pages refused the check twice on November 12, 2026, so no rule was read.",
   MT: "Not read: no official Montana page or code section on charity registration opened on November 12, 2026 (tried twice), and the code’s parts index read has no charitable solicitation part."
 };
@@ -1550,7 +838,7 @@ var WA_HOLIDAYS = {
   code: "WA",
   citation: "RCW 1.16.050(1) and (5)",
   sourceUrl: "https://app.leg.wa.gov/RCW/default.aspx?cite=1.16.050",
-  checkedOn: CHECKED2,
+  checkedOn: CHECKED,
   holidays: [
     { kind: "fixed", name: "New Year’s Day", month: 1, day: 1 },
     { kind: "nth-weekday", name: "Martin Luther King, Jr. Day", month: 1, weekday: 1, nth: 3 },
@@ -1571,17 +859,17 @@ var WA_HOLIDAYS = {
 var NP_RENEWAL_DATES = {
   id: "charity-registration-renewal-dates",
   label: "state charity registration renewal due dates",
-  checkedOn: CHECKED2,
+  checkedOn: CHECKED,
   members: REF_US_STATES_DC,
-  rows: ROWS2,
-  notCovered: REF_US_STATES_DC.filter((m) => !ROWS2.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ2[m.code] ?? "Not yet read from an official source for this table." })),
+  rows: ROWS,
+  notCovered: REF_US_STATES_DC.filter((m) => !ROWS.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ[m.code] ?? "Not yet read from an official source for this table." })),
   // oscn.net is the Oklahoma State Courts Network, the Oklahoma Supreme Court's own site, which publishes the statutes.
   officialHosts: ["oscn.net"],
   holidays: [WA_HOLIDAYS]
 };
-function npHolidayListFor(table, row2) {
-  if (row2.rule?.kind !== "month-day" || row2.rule.day !== "last-business") return null;
-  return (table.holidays ?? []).find((l) => l.code === row2.code) ?? null;
+function npHolidayListFor(table, row) {
+  if (row.rule?.kind !== "month-day" || row.rule.day !== "last-business") return null;
+  return (table.holidays ?? []).find((l) => l.code === row.code) ?? null;
 }
 function npRenewalRuleProblem(rule) {
   if (!rule || typeof rule !== "object") return "no rule";
@@ -1699,8 +987,8 @@ var NP_FEE_BASIS_LABELS = {
   assets: "Total assets",
   netAssets: "Net assets"
 };
-var CHECKED3 = "2026-11-30";
-var flat = (label, dollars2) => ({ label, schedule: { kind: "flat", fee: parseAmount(dollars2) } });
+var CHECKED2 = "2026-11-30";
+var flat = (label, dollars) => ({ label, schedule: { kind: "flat", fee: parseAmount(dollars) } });
 var tiered = (label, basis, basisText, list) => {
   const tiers = [];
   let from = 0;
@@ -1711,13 +999,13 @@ var tiered = (label, basis, basisText, list) => {
   }
   return { label, schedule: { kind: "tiered", basis, basisText, tiers } };
 };
-function fee(code, citation, sourceUrl, initial, renewal, feeText, otherFees, notes, checkedOn = CHECKED3) {
+function fee(code, citation, sourceUrl, initial, renewal, feeText, otherFees, notes, checkedOn = CHECKED2) {
   return { code, citation, sourceUrl, checkedOn, status: "fee", initial, renewal, feeText, otherFees, notes };
 }
-function noFee(code, citation, sourceUrl, feeText, notes, checkedOn = CHECKED3) {
+function noFee(code, citation, sourceUrl, feeText, notes, checkedOn = CHECKED2) {
   return { code, citation, sourceUrl, checkedOn, status: "no-fee", initial: [], renewal: [], feeText, otherFees: "", notes };
 }
-function notCounted2(code, citation, sourceUrl, feeText, otherFees, notes, checkedOn = CHECKED3) {
+function notCounted2(code, citation, sourceUrl, feeText, otherFees, notes, checkedOn = CHECKED2) {
   return { code, citation, sourceUrl, checkedOn, status: "not-counted", initial: [], renewal: [], feeText, otherFees, notes };
 }
 function noRegistration2(code, citation, sourceUrl, notes) {
@@ -1764,7 +1052,7 @@ var PA_TIERS = (label) => tiered(label, "contributions", "contributions received
   ["500000", "150", "in excess of $100,000 but not exceeding $500,000"],
   [null, "250", "in excess of $500,000"]
 ]);
-var ROWS3 = [
+var ROWS2 = [
   fee("AK", "AS 45.68.010; Department of Law, Charitable Organization Registration", "https://law.alaska.gov/department/civil/consumer/charityreg.html", [flat("Registration", "40")], [flat("Renewal", "40")], "A $40 fee with the registration, which is filed each year.", "", "The page lists one $40 fee and says Alaska charges no late fees; the statute did not open, so the fee rests on the department’s page. Exempt groups file a one-time notice of exemption, with no fee stated."),
   fee("AL", "Code of Ala. § 13A-9-71(d) and (g)", "https://www.alabamaag.gov/wp-content/uploads/2026/05/File-Consumer-Alabama-Charitable-Code.pdf", [flat("Registration", "25")], [flat("Annual report", "25")], "A $25 fee with the registration and $25 with each annual report.", "", "Read in the Attorney General’s copy of the Code (the legislature’s code site did not open)."),
   noFee("AR", "Ark. Code §§ 4-28-401 to 4-28-416; Secretary of State, Charitable Registration in Arkansas", "https://www.sos.arkansas.gov/uploads/SoS_-CharitableRegistrationInArkansas.pdf", "The Secretary of State’s guide says there is no fee to register a charitable organization, and shows none for the annual financial report.", "Paid solicitors, telemarketers, and fund-raising counsel pay their own fees. The statute text was not read for this table."),
@@ -1908,7 +1196,7 @@ var ROWS3 = [
   notCounted2("OK", "18 O.S. § 552.3; Secretary of State, Form 101 and fee page", "https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=66919", "The statute and the Secretary of State’s form give $15 when contributions do not exceed $10,000 and $65 otherwise; the Secretary of State’s fee page gives $15 for every charitable organization filing.", "Name or address change $25 (the statute).", "Not counted: the statute and the Secretary of State’s fee page disagree, so no fee is given until they agree."),
   fee("RI", "R.I. Gen. Laws § 5-53.1-2(d) and (e); Department of State, Register a Charitable Organization", "https://webserver.rilegislature.gov/Statutes/TITLE5/5-53.1/5-53.1-2.htm", [flat("Registration", "90")], [flat("Re-registration", "90")], "A $90 fee for filing the registration; the Department of State’s page says the same $90 is paid each year.", "", "The statute names no separate renewal amount; the yearly $90 rests on the Department of State’s page (https://www.sos.ri.gov/divisions/business-services/non-profit/register-charitable-organization)."),
   fee("SC", "S.C. Code § 33-56-30(A); Secretary of State, Charities", "https://www.scstatehouse.gov/code/t33c056.php", [flat("Registration", "50")], [flat("Yearly registration", "50")], "A $50 fee with the registration, which the Secretary of State’s page says is filed each year.", "Late annual financial report: $10 a day, up to $2,000 (§ 33-56-60(E)). The exemption filing and the annual report have no fee.", "The section does not itself say the fee is yearly; that rests on the Secretary of State’s page."),
-  { code: "UT", citation: "Utah Code §§ 13-22-104 and 13-22-110 (effective May 6, 2026)", sourceUrl: "https://le.utah.gov/xcode/Title13/Chapter22/C13-22-S110_2026050620260506.html", checkedOn: CHECKED3, status: "none", initial: [], renewal: [], feeText: "No charity registration in the source read, so no registration fee.", otherFees: "", notes: "Registration is for professional fundraisers and consultants; a nonprofit corporation files its latest federal annual return each year, with no fee stated in the section." },
+  { code: "UT", citation: "Utah Code §§ 13-22-104 and 13-22-110 (effective May 6, 2026)", sourceUrl: "https://le.utah.gov/xcode/Title13/Chapter22/C13-22-S110_2026050620260506.html", checkedOn: CHECKED2, status: "none", initial: [], renewal: [], feeText: "No charity registration in the source read, so no registration fee.", otherFees: "", notes: "Registration is for professional fundraisers and consultants; a nonprofit corporation files its latest federal annual return each year, with no fee stated in the section." },
   notCounted2("WV", "W. Va. Code § 29-19-5; Secretary of State, Form CHR-1 (rev. October 3, 2022)", "https://sos.wv.gov/media/325/download", "The form gives $15 a year if the organization raised less than $1,000,000 and $50 if it raised more.", "Late fee of $25 for each month or part of a month late (the form).", 'Not counted: the form does not say which figure or year "raised" means, an amount of exactly $1,000,000 falls in neither tier, and the statute’s site refused every connection.'),
   fee("GA", "O.C.G.A. § 43-17-5; Ga. Comp. R. & Regs. 590-9-4-.04; Secretary of State, How-to Guide: Charities", "https://sos.ga.gov/how-to-guide/how-guide-charities", [flat("Registration", "35")], [flat("Renewal (every two years)", "20")], "A $35 fee for the first registration and $20 for each renewal. A registration lasts 24 months, so the renewal comes every two years, not yearly.", "Reinstatement $35. A renewal more than 30 days after expiry may be charged the first registration fee again (the rule).", "The renewal is every second year; the page’s sums count it as one renewal."),
   fee("ND", "N.D.C.C. ch. 50-22; Secretary of State, Charitable Organizations", "https://sos.nd.gov/business/nonprofit-services/charitable-organizations.html", [flat("Registration", "25")], [flat("Annual report", "10")], "A $25 registration fee and a $10 fee with each annual report.", "An inactive registration is reinstated with the annual report ($10) and a reregistration statement ($25).", "Read on the Secretary of State’s pages; the statute’s text could not be read from its file."),
@@ -1984,17 +1272,17 @@ var ROWS3 = [
   noRegistration2("VT", "9 V.S.A. § 2473", "https://legislature.vermont.gov/statutes/section/09/063/02473", "A paid fundraiser files a notice; no section has the charity register."),
   noRegistration2("WY", "Secretary of State, Business FAQs", "https://sos.wyo.gov/faqs.aspx?root=BUS", "The page says Wyoming has no state requirements for charities and fund raisers.")
 ];
-for (const r of ROWS3) if (r.code === "IL" || r.code === "MA") r.initialNotRead = true;
-var NOT_READ3 = {
+for (const r of ROWS2) if (r.code === "IL" || r.code === "MA") r.initialNotRead = true;
+var NOT_READ2 = {
   MT: "Not read: no Montana statute on charity registration was found on November 30, 2026, and the only official page that opened was a 2015 legislative staff report relying on outside sources."
 };
 var NP_REGISTRATION_FEES = {
   id: "charity-registration-fees",
   label: "state charity registration fees",
-  checkedOn: CHECKED3,
+  checkedOn: CHECKED2,
   members: REF_US_STATES_DC,
-  rows: ROWS3,
-  notCovered: REF_US_STATES_DC.filter((m) => !ROWS3.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ3[m.code] ?? "Not yet read from an official source for this table." })),
+  rows: ROWS2,
+  notCovered: REF_US_STATES_DC.filter((m) => !ROWS2.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ2[m.code] ?? "Not yet read from an official source for this table." })),
   // oscn.net is the Oklahoma State Courts Network, the Oklahoma Supreme Court's own site, which publishes the statutes.
   officialHosts: ["oscn.net"]
 };
@@ -2064,6 +1352,496 @@ var NP_FEE_STATUS_WORDS = {
   "not-counted": "Read, not counted",
   none: "No registration"
 };
+
+// packages/core/src/construction/lienWaiver.ts
+var K = [
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+];
+function sha256HexSync(text) {
+  const data = new TextEncoder().encode(text);
+  const bitLen = data.length * 8;
+  const padded = new Uint8Array(data.length + 9 + 63 >> 6 << 6);
+  padded.set(data);
+  padded[data.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bitLen / 4294967296));
+  view.setUint32(padded.length - 4, bitLen >>> 0);
+  const hash = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225];
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => x >>> n | x << 32 - n;
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a2 = w[i - 15];
+      const b2 = w[i - 2];
+      const s0 = rotr(a2, 7) ^ rotr(a2, 18) ^ a2 >>> 3;
+      const s1 = rotr(b2, 17) ^ rotr(b2, 19) ^ b2 >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = hash;
+    for (let i = 0; i < 64; i++) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = e & f ^ ~e & g;
+      const t1 = h + s1 + ch + K[i] + w[i] >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = a & b ^ a & c ^ b & c;
+      const t2 = s0 + maj >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = d + t1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = t1 + t2 >>> 0;
+    }
+    [a, b, c, d, e, f, g, h].forEach((v, i) => {
+      hash[i] = hash[i] + v >>> 0;
+    });
+  }
+  return hash.map((v) => v.toString(16).padStart(8, "0")).join("");
+}
+var HEADER = [
+  "Project: {{projectName}}",
+  "Project address: {{projectAddress}}",
+  "Property owner: {{owner}}",
+  "Claimant (the party signing this waiver): {{claimant}}",
+  "Customer (the party that hired the claimant): {{customer}}"
+];
+var SIGNATURE = ["Claimant: {{claimant}}", "Signature: ______________________________", "Printed name and title: ______________________________", "Date signed: ______________________________"];
+var NOT_WAIVED_PROGRESS = "3. What is not waived. This waiver does not cover: (a) retainage that has not been paid; (b) labor, services, equipment, or materials furnished after the through date; (c) change orders, extras, and claims that are pending or disputed and have not been paid; and (d) anything listed under Exceptions.";
+var GENERIC_TEMPLATES = {
+  "conditional-progress": [
+    "CONDITIONAL WAIVER AND RELEASE ON PROGRESS PAYMENT",
+    ...HEADER,
+    "Through date: {{throughDate}}",
+    "Payment amount: {{amountUSD}}",
+    "1. Condition. This waiver takes effect only when the claimant has actually received payment of {{amountUSD}}{{makerClause}}. A payment made by check is received when the check has cleared the bank it is drawn on. Until then this document waives nothing.",
+    "2. What is waived. Once that payment is received, the claimant gives up its lien rights, payment bond rights, and other rights to make a claim against the project or the property for labor, services, equipment, and materials it furnished to the customer for this project through the through date, up to the payment amount.",
+    NOT_WAIVED_PROGRESS,
+    "4. Exceptions: {{exceptions}}",
+    ...SIGNATURE
+  ].join("\n"),
+  "unconditional-progress": [
+    "UNCONDITIONAL WAIVER AND RELEASE ON PROGRESS PAYMENT",
+    ...HEADER,
+    "Through date: {{throughDate}}",
+    "Payment amount: {{amountUSD}}",
+    "1. Payment received. The claimant states that it has received payment of {{amountUSD}} for labor, services, equipment, and materials it furnished to the customer for this project through the through date.",
+    "2. What is waived. This waiver takes effect when it is signed and does not depend on any later event. The claimant gives up its lien rights, payment bond rights, and other rights to make a claim against the project or the property for labor, services, equipment, and materials it furnished to the customer for this project through the through date, up to the payment amount.",
+    NOT_WAIVED_PROGRESS,
+    "4. Exceptions: {{exceptions}}",
+    "This document says payment has already been received, and it takes effect on signing.",
+    ...SIGNATURE
+  ].join("\n"),
+  "conditional-final": [
+    "CONDITIONAL WAIVER AND RELEASE ON FINAL PAYMENT",
+    ...HEADER,
+    "Work furnished through: {{throughDate}}",
+    "Final payment amount: {{amountUSD}}",
+    "1. Condition. This waiver takes effect only when the claimant has actually received final payment of {{amountUSD}}{{makerClause}}. A payment made by check is received when the check has cleared the bank it is drawn on. Until then this document waives nothing.",
+    "2. What is waived. Once that payment is received, the claimant gives up all of its lien rights, payment bond rights, and other rights to make a claim against the project or the property for labor, services, equipment, and materials it furnished to the customer for this project, including retainage.",
+    "3. What is not waived. This waiver does not cover anything listed under Exceptions.",
+    "4. Exceptions: {{exceptions}}",
+    ...SIGNATURE
+  ].join("\n"),
+  "unconditional-final": [
+    "UNCONDITIONAL WAIVER AND RELEASE ON FINAL PAYMENT",
+    ...HEADER,
+    "Work furnished through: {{throughDate}}",
+    "Final payment amount: {{amountUSD}}",
+    "1. Payment received. The claimant states that it has received final payment of {{amountUSD}} and has been paid in full for labor, services, equipment, and materials it furnished to the customer for this project, including retainage.",
+    "2. What is waived. This waiver takes effect when it is signed and does not depend on any later event. The claimant gives up all of its lien rights, payment bond rights, and other rights to make a claim against the project or the property for labor, services, equipment, and materials it furnished to the customer for this project.",
+    "3. What is not waived. This waiver does not cover anything listed under Exceptions.",
+    "4. Exceptions: {{exceptions}}",
+    "This document says final payment has already been received, and it takes effect on signing.",
+    ...SIGNATURE
+  ].join("\n")
+};
+var SIGN3 = ["sign", "sign", "sign"];
+var STATUTORY_SLOT_MAPS = {
+  // Arizona: project, job no., then the blanks in the body, then date, company name, signature, title.
+  "AZ:conditional-progress": { style: "runs", slots: ["projectName", "reference", "makerOfCheck", "amountNoSign", "payee", "owner", "projectAddress", "customer", "throughDate", "sign", "claimant", "sign", "sign"] },
+  "AZ:unconditional-progress": { style: "runs", slots: ["projectName", "reference", "amountNoSign", "customer", "owner", "projectAddress", "customer", "throughDate", "sign", "claimant", "sign", "sign"] },
+  "AZ:conditional-final": { style: "runs", slots: ["projectName", "reference", "makerOfCheck", "amountNoSign", "payee", "owner", "projectAddress", "customer", "disputedNoSign", "sign", "claimant", "sign", "sign"] },
+  "AZ:unconditional-final": { style: "runs", slots: ["projectName", "reference", "customer", "owner", "projectAddress", "disputedNoSign", "sign", "claimant", "sign", "sign"] },
+  // California: label lines in order. 'none' marks a sentence that ends in a colon and is not a blank.
+  // (The two California progress-payment forms are not stored yet; see lienWaiverStatutes.ts.)
+  "CA:conditional-final": { style: "labels", slots: ["claimant", "customer", "jobLocation", "owner", "none", "makerOfCheck", "amountNoSign", "payee", "none", "disputedNoSign", ...SIGN3] },
+  "CA:unconditional-final": { style: "labels", slots: ["claimant", "customer", "jobLocation", "owner", "none", "disputedNoSign", ...SIGN3] },
+  // Nevada: the header lines, then date, company name, by, its.
+  "NV:conditional-progress": { style: "runs", slots: ["projectName", "projectAddress", "customer", "reference", "amountUSD", "sign", "claimant", "sign", "sign"] },
+  "NV:unconditional-progress": { style: "runs", slots: ["projectName", "projectAddress", "customer", "reference", "amountUSD", "sign", "claimant", "sign", "sign"] },
+  "NV:conditional-final": { style: "runs", slots: ["projectName", "projectAddress", "customer", "reference", "amountUSD", "paymentPeriod", "disputedUSD", "sign", "claimant", "sign", "sign"] },
+  "NV:unconditional-final": { style: "runs", slots: ["projectName", "projectAddress", "customer", "reference", "amountUSD", "disputedUSD", "sign", "claimant", "sign", "sign"] }
+};
+
+// packages/core/src/nonprofit/disclosureStatements.ts
+var CHECKED3 = "2026-12-09";
+function worded(status, code, citation, sourceUrl, w, notes) {
+  return { code, citation, sourceUrl, checkedOn: CHECKED3, status, text: w.text, sha256: w.sha256, where: w.where, format: w.format ?? "", blanks: w.blanks ?? [], alsoNeeds: w.alsoNeeds ?? "", notes };
+}
+function plain(status, code, citation, sourceUrl, notes) {
+  return { code, citation, sourceUrl, checkedOn: CHECKED3, status, text: "", sha256: "", where: "", format: "", blanks: [], alsoNeeds: "", notes };
+}
+var NAME_BLANK = (marker) => ({ marker, label: "the organization’s legal name, as registered", isName: true });
+var ROWS3 = [
+  plain(
+    "unsettled",
+    "CO",
+    "C.R.S. § 6-16-105(1)(c), (1)(h), (3)",
+    "https://www.sos.state.co.us/pubs/charities/files/2026Title6Article16.pdf",
+    "The section is about a paid solicitor’s written confirmation; its subsection (3) says a written solicitation carries the same information, without naming who solicits, and its endorsement sentence names “the paid solicitor”. Whether it reaches an organization’s own appeals is not clear on the text, so no wording is shown. Read in the Secretary of State’s uncertified copy of the 2026 statutes; its questions page (https://www.coloradosos.gov/pubs/charities/FAQ/disclosure.html) was read too."
+  ),
+  plain(
+    "solicitor-only",
+    "CT",
+    "Conn. Gen. Stat. § 21a-190f(e), (f)",
+    "https://www.cga.ct.gov/current/pub/chap_419d.htm",
+    "The disclosure in the section read is the paid solicitor’s name and that it is paid; nothing in it is printed on a charity’s own appeals. The regulations were not read."
+  ),
+  worded(
+    "statement",
+    "FL",
+    "Fla. Stat. § 496.411(3), (6)",
+    "https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0400-0499/0496/Sections/0496.411.html",
+    {
+      text: "A COPY OF THE OFFICIAL REGISTRATION AND FINANCIAL INFORMATION MAY BE OBTAINED FROM THE DIVISION OF CONSUMER SERVICES BY CALLING TOLL-FREE WITHIN THE STATE. REGISTRATION DOES NOT IMPLY ENDORSEMENT, APPROVAL, OR RECOMMENDATION BY THE STATE.",
+      sha256: "9b43b4819378ca231a81928df8aa3c1dedd59060b5537b027d16c05661cf23f0",
+      where: "on every solicitation, confirmation, receipt, or reminder of a contribution",
+      format: "conspicuously display",
+      alsoNeeds: "The statement must include the division’s toll-free number and website, and subsection (6) asks for the registration number the department issued on every printed solicitation, confirmation, receipt, or reminder."
+    },
+    "The section reaches charities and sponsors that register, or are exempt under § 496.406(1)(d). It also covers web pages that give a mailing address, a phone number, or online giving. The current text prints no phone number inside the statement."
+  ),
+  plain(
+    "solicitor-only",
+    "IL",
+    "225 ILCS 460/17",
+    "https://ilga.gov/Legislation/ILCS/Articles?ActID=1369&ChapterID=24",
+    "The written disclosure in the section read is made when a professional fund raiser or solicitor asks: that a paid fund raiser is asking, its name, and that contracts and reports are on file with the Attorney General. The administrative code was not read."
+  ),
+  plain(
+    "solicitor-only",
+    "KS",
+    "K.S.A. 17-1766",
+    "https://www.ksrevisor.gov/statutes/chapters/ch17/017_017_0066.html",
+    "The disclosures (the charity’s name, address, phone, registration number, and that its annual financial report is on file with the Attorney General) are for solicitations by professional solicitors. Sections 17-1759 to 17-1776 were read; the regulations were not."
+  ),
+  plain(
+    "solicitor-only",
+    "KY",
+    "KRS 367.668",
+    "https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=45037",
+    "The disclosures in the section read are a professional solicitor’s. KRS 367.657, 367.666 and 367.667 were read too; none puts a disclosure on the charity itself."
+  ),
+  worded(
+    "contents",
+    "MD",
+    "Md. Code, Bus. Reg. § 6-101(g); § 6-411(b), (c)",
+    "https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gbr&section=6-101&enactments=false",
+    {
+      text: "“Disclosure statement” means a written statement that includes the following information: (1) a statement that a copy of the current financial statement of the charitable organization is available on request; (2) the name of the charitable organization and the address and telephone number where requests for a copy of the financial statement should be directed; and (3) a statement that, for the cost of copies and postage, documents and information submitted under this title are available from the Secretary of State.",
+      sha256: "85ca964df641b817b5246f028d9a5e45d7c7e7128c5795dcce902fbf712cfdb1",
+      where: "A charitable solicitation that is a specific written request to the public for a charitable contribution … A written receipt for a charitable contribution",
+      format: "displayed conspicuously"
+    },
+    "Section 6-411 (https://mgaleg.maryland.gov/mgawebsite/Laws/StatuteText?article=gbr&section=6-411&enactments=false) requires it and leaves out an accredited school’s appeals to its own students, alumni, parents, board, and staff, and a grant application to a named corporation or foundation."
+  ),
+  plain(
+    "none-found",
+    "MI",
+    "MCL 400.288; Act 169 of 1975, MCL 400.271 to 400.294",
+    "https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-400-288",
+    "No disclosure statement in the act’s sections: § 400.288 bars presenting registration as an endorsement and has solicitors carry identification. The administrative rules were not read."
+  ),
+  worded(
+    "contents",
+    "MN",
+    "Minn. Stat. § 309.556, subd. 1",
+    "https://www.revisor.mn.gov/statutes/cite/309.556",
+    {
+      text: "(a) the name and location by city and state of each charitable organization on behalf of which the solicitation is made; (b) the tax deductibility of the contribution; and (c) a description of the charitable program for which the solicitation campaign is being carried out; and, if different, a description of the programs and activities of the organization on whose behalf the solicitation campaign is being carried out.",
+      sha256: "ef2a5a267ec27b37e15724ac98d93d96457a2bfd4996c9db62ad0a2ac88576b1",
+      where: "If the solicitation is made by radio, television, letter, telephone, or any other means not involving direct personal contact, the required information shall be clearly disclosed in the solicitation.",
+      format: "clearly disclosed"
+    },
+    "The subdivision names no one, so it reaches every solicitation; subdivision 2 adds a line for professional fundraisers. Nothing names a state office or registration, and nothing is said of receipts."
+  ),
+  worded(
+    "statement",
+    "MS",
+    "Miss. Code § 79-11-523(3)",
+    "https://www.sos.ms.gov/sites/default/files/charities/MS%20Regulation%20of%20Charitable%20Solicitations7_2024.pdf",
+    {
+      text: "The official registration and financial information of (insert the legal name of the charity as registered with the Secretary of State) may be obtained from the Mississippi Secretary of State's office by calling 1-888-236-6167. Registration by the Secretary of State does not imply endorsement by the Secretary of State.",
+      sha256: "8764aa504f8903c2546c6e529880f85c0db5182967c934ffdb12ee62a498ae0e",
+      where: "any written confirmation, receipt and reminder of a contribution made pursuant to an oral solicitation and any written solicitation",
+      format: "conspicuously state verbatim",
+      blanks: [NAME_BLANK("(insert the legal name of the charity as registered with the Secretary of State)")]
+    },
+    "Read in the Secretary of State’s compilation of the act (effective July 1, 2024); its 2023 compilation has the same words. Subsection (3) names no one, but it opens “In addition to the information required by subsection (1)”, which is a professional fund-raiser’s and solicitor’s duty, so who it reaches is in the source."
+  ),
+  worded(
+    "statement",
+    "NC",
+    "N.C.G.S. § 131F-9(c)",
+    "https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_131F/GS_131F-9.html",
+    {
+      text: "Financial information about this organization and a copy of its license are available from the State Solicitation Licensing Branch at [telephone number]. The license is not an endorsement by the State.",
+      sha256: "1df7fb810e860ba7023e740192c56defe9733e1085cc8663e4c348c0c5c3ce8a",
+      where: "on every printed solicitation, written confirmation, receipt, or reminder of a contribution",
+      format: "conspicuously display in type of a minimum size nine points … made conspicuous by use of one or more of the following: underlining, a border, or bold type",
+      blanks: [{ marker: "[telephone number]", label: "the Branch’s telephone number", isName: false }]
+    },
+    "The section reaches charities and sponsors required to hold a license under § 131F-5. The statute prints “[telephone number]” and no number; a piece of several parts carries it prominently, not on every page."
+  ),
+  plain(
+    "solicitor-only",
+    "NH",
+    "RSA 7:28-c, VI",
+    "https://www.gencourt.state.nh.us/rsa/html/I/7/7-mrg.htm",
+    "The disclosure is a paid solicitor’s name and that it is paid. Nothing for the charity itself was found in RSA 7:19 to 7:32; the rules (Jus 400) were not read."
+  ),
+  worded(
+    "contents",
+    "NY",
+    "N.Y. Executive Law § 174-b(1), (2)",
+    "https://legislation.nysenate.gov/pdf/laws/EXC174-B",
+    {
+      text: "a statement that upon request, a person may obtain from the organization or from the charities registry on the attorney general's website, a copy of the last financial report filed by the organization with the attorney general.",
+      sha256: "2d9590cadd1580a1c27edb805ecb87e4eb4b87fa87f64228815cbc81555eb075",
+      where: "Any solicitation, by any means, including but not limited to oral solicitation, by or on behalf of a registered charitable organization which is required to file financial reports pursuant to this article and has filed all such reports",
+      format: "placed conspicuously in the material with print no smaller than ten point bold face type or, alternatively, no smaller than the size print used for the most number of words in the statements"
+    },
+    "The statement must name the organization’s address and the Attorney General’s, to which a request goes. Subsection (2) adds the Attorney General’s website and phone number where a person can get information on charities, and a program description or that one is available on request. Donated space that leaves no room for it is excepted."
+  ),
+  plain(
+    "solicitor-only",
+    "OK",
+    "18 O.S. § 552.9(B)",
+    "https://www.oscn.net/applications/oscn/DeliverDocument.asp?CiteID=66925",
+    "The disclosure is a professional solicitor’s, and only when the person asks. Sections 552.1a, 552.3, 552.6, 552.8, 552.14a and 552.23 were read too; none puts one on the charity."
+  ),
+  worded(
+    "contents",
+    "OH",
+    "Ohio Rev. Code § 1716.10",
+    "https://codes.ohio.gov/ohio-revised-code/section-1716.10",
+    {
+      text: "(A) The name of the charitable organization and the city of the principal place of business of the charitable organization; (B) If the charitable organization has not received a determination letter from the internal revenue service that is currently in effect, stating that the organization is exempt from federal income taxation under section 501(a) and described in section 501(c)(3) of the Internal Revenue Code, the particular charitable purpose or purposes to be advanced with the funds raised.",
+      sha256: "ff250e2faa8faec5c1b3521c8951214acb1f022d0eca5fb22ae3fdc7c3598dfe",
+      where: "at the point of solicitation"
+    },
+    "The section reaches every charitable organization that directly solicits in Ohio, whether or not it registers. No wording is set and nothing is said of receipts."
+  ),
+  worded(
+    "statement",
+    "PA",
+    "10 P.S. § 162.13(c) (Act 202 of 1990, section 13(c))",
+    "https://www.palegis.us/statutes/unconsolidated/law-information/view-statute?txtType=PDF&SessYr=1990&ActNum=0202.&SessInd=0",
+    {
+      text: "The official registration and financial information of (insert the legal name of the charity as registered with the department) may be obtained from the Pennsylvania Department of State by calling toll free, within Pennsylvania, 1 (800) 000-0000. Registration does not imply endorsement.",
+      sha256: "a3df97206d93aa23fdfb47d2bc734a07ac4edec79b7fe1b554df6b434c82dd26",
+      where: "on every printed solicitation or written confirmation, receipt and reminder of a contribution",
+      format: "conspicuously printed verbatim",
+      blanks: [NAME_BLANK("(insert the legal name of the charity as registered with the department)"), { marker: "1 (800) 000-0000", label: "the Department of State’s toll-free number", isName: false }]
+    },
+    "The legislature’s published text prints the number as “1 (800) 000-0000”, a placeholder, so the page treats it as a blank; the Department of State’s own number was not read for this table. Section 9(k) has professional solicitors carry the same statement."
+  ),
+  worded(
+    "contents",
+    "SC",
+    "S.C. Code § 33-56-90(A)",
+    "https://www.scstatehouse.gov/code/t33c056.php",
+    {
+      text: "At the initial time of solicitation, a charitable organization, professional solicitor, commercial co-venturer, or other person engaging in the solicitation of charitable contributions must disclose the legal name and purpose of the charitable organization for which it is soliciting.",
+      sha256: "3abd0be21202f699fcb7bd6163605bb4fdf4bd94f26b8c3c1145ad0492042df4",
+      where: "at the initial time of solicitation"
+    },
+    "No wording is set and nothing is said of receipts; the further disclosures in subsections (B) and (C) are a professional solicitor’s."
+  ),
+  plain(
+    "none-found",
+    "UT",
+    "Utah Code §§ 13-22-101 to 13-22-115 (effective May 6, 2026)",
+    "https://le.utah.gov/xcode/Title13/Chapter22/C13-22-P1_2026050620260506.pdf",
+    "No disclosure statement for solicitations in the part as renumbered in 2026: the one fixed wording goes on the state’s registration, and § 13-22-114 covers commercial co-venturers’ advertisements. The administrative rules (R152-22) were not read."
+  ),
+  worded(
+    "contents",
+    "VA",
+    "Va. Code § 57-55.3",
+    "https://law.lis.virginia.gov/vacode/title57/chapter5/section57-55.3/",
+    {
+      text: "Every charitable organization required to be registered pursuant to § 57-49 and every professional solicitor required to be registered pursuant to § 57-61 soliciting contributions from prospective contributors shall disclose to the potential donor contemporaneously at the point of a written request or on a written receipt for donations made in response to an oral request that a financial statement is available from the Department of Agriculture and Consumer Services upon request.",
+      sha256: "6ebad2d4b41cba6f7335622ff3fccf3838b12312b3649fe519fe022cbf789c9a",
+      where: "contemporaneously at the point of a written request or on a written receipt for donations made in response to an oral request"
+    },
+    "The fact to disclose is set; the wording is not. The Virginia Administrative Code was not read."
+  ),
+  worded(
+    "contents",
+    "WA",
+    "RCW 19.09.100(4), (5)",
+    "https://app.leg.wa.gov/RCW/default.aspx?cite=19.09.100",
+    {
+      text: "In the case of a solicitation by advertisement or mass distribution, including postal, electronic, posters, leaflets, automatic dialing machines, publications, and audio or video broadcasts, it must be clearly and conspicuously disclosed in the body of the solicitation material that: (a) The solicitation is conducted by a named commercial fund-raiser, if it is; (b) The registration required by the charitable solicitation act is on file with the secretary's office; and (c) The potential donor can obtain additional financial and other information at a published number or website for the office of the secretary.",
+      sha256: "38426f5111fca25e1d18fd27b74d0173860678e33f366725979a24ea0c36b23e",
+      where: "in the body of the solicitation material",
+      format: "clearly and conspicuously disclosed"
+    },
+    "The section reaches all entities soliciting; one exempt from registering does not make disclosures (4)(b) and (c). The only fixed wording, in subsection (5), is for containers and vending machines: “This organization is currently registered with the secretary’s office under the charitable solicitation act - call 1-800-332-4483.” Nothing is said of receipts."
+  ),
+  worded(
+    "statement",
+    "WI",
+    "Wis. Stat. § 202.12(6m)(b)",
+    "https://docs.legis.wisconsin.gov/statutes/statutes/202/ii/12",
+    {
+      text: "A financial statement of the charitable organization disclosing assets, liabilities, fund balances, revenue, and expenses for the preceding fiscal year will be provided to any person upon request.",
+      sha256: "510b20ba5c60e03aa94d7594f7dd577a2bd3779f4a73c5884913302ba8ca9273",
+      where: "any written solicitation, and any confirmation, receipt, or reminder of a pledged amount",
+      format: "conspicuously state the following verbatim",
+      alsoNeeds: "Paragraph (a) also has the organization’s name as on file, a clear description of the primary charitable purpose, and, where it applies, that the gift is not tax-deductible."
+    },
+    "The paragraph binds an unpaid solicitor (anyone soliciting who is not a professional fund-raiser or its employee); § 202.14(11)(c) has professional fund-raisers carry the same words. It does not apply to a charity not required to register, or to one granted the one-community exemption under paragraph (e) (contributions under $50,000 in the last fiscal year)."
+  ),
+  worded(
+    "statement",
+    "WV",
+    "W. Va. Code § 29-19-8",
+    "https://code.wvlegislature.gov/29-19-8/",
+    {
+      text: "West Virginia residents may obtain a summary of the registration and financial documents from the Secretary of State, State Capitol, Charleston, West Virginia 25305. Registration does not imply endorsement.",
+      sha256: "f3f467d208b1213dbc1efbf13be3e35801f608433ab0208231cefc7e821f6c38",
+      where: "on any written or printed solicitation … on a prominent part of the solicitation materials",
+      format: "conspicuously displayed",
+      alsoNeeds: "The same section asks for a representative’s name for inquiries, the charity’s name, the purpose, and any raffle or bingo permit number."
+    },
+    "The section reaches registered charitable organizations and their professional fund raisers and solicitors. Nothing is said of receipts."
+  )
+];
+var NOT_READ3 = {
+  AR: "The Arkansas Code’s official free host served no statute text to the request; the Secretary of State’s guide read names no statement, so no row is given.",
+  CA: "The legislature’s code site refused the request for the solicitation disclosure sections; the Attorney General’s regulations read cover fundraising platforms only.",
+  GA: "The Secretary of State’s and the rules sites refused the request, and the legislature’s code supplement read does not hold the section.",
+  MA: "The legislature’s site answered with a server error for every section of chapter 68 on the day read.",
+  NJ: "The statute (N.J.S.A. 45:17A-30) leaves the wording to the Attorney General’s rules, and the Division’s rules page served no text to the request.",
+  TN: "The Secretary of State’s site refused the request, and the official code host was not opened."
+};
+var NP_DISCLOSURE_STATEMENTS = {
+  id: "solicitation-disclosure-statements",
+  label: "state charitable solicitation disclosure statements",
+  checkedOn: CHECKED3,
+  members: REF_US_STATES_DC,
+  rows: ROWS3,
+  notCovered: REF_US_STATES_DC.filter((m) => !ROWS3.some((r) => r.code === m.code)).map((m) => ({ code: m.code, kind: "not-read", reason: NOT_READ3[m.code] ?? "Not yet read from an official source for this table." })),
+  // oscn.net is the Oklahoma State Courts Network, the Oklahoma Supreme Court's own site, which publishes the statutes.
+  officialHosts: ["oscn.net"]
+};
+var NP_DS_STATUS_WORDS = {
+  statement: "Fixed wording",
+  contents: "Contents set, no fixed wording",
+  unsettled: "Read, reach not clear",
+  "solicitor-only": "Paid solicitors only",
+  "none-found": "No statement found"
+};
+function occurrences(text, part) {
+  if (!part) return 0;
+  let n = 0;
+  for (let i = text.indexOf(part); i !== -1; i = text.indexOf(part, i + part.length)) n += 1;
+  return n;
+}
+function npDsRowProblem(r) {
+  if (!(r.status in NP_DS_STATUS_WORDS)) return "unknown status";
+  if (typeof r.notes !== "string" || r.notes.trim().length < 20) return "no notes";
+  if (!Array.isArray(r.blanks)) return "blanks not a list";
+  if (r.status === "statement" || r.status === "contents") {
+    if (typeof r.text !== "string" || r.text.trim().length < 40) return "no source words";
+    if (r.text !== r.text.trim() || /\s{2,}|\n/.test(r.text)) return "the words are not normalized to single spaces";
+    if (!/^[0-9a-f]{64}$/.test(r.sha256)) return "no SHA-256";
+    if (sha256HexSync(r.text) !== r.sha256) return "the stored words no longer match their SHA-256";
+    if (typeof r.where !== "string" || r.where.trim().length < 10) return "where it goes is not stated";
+    if (r.status === "contents" && r.blanks.length > 0) return "a contents row holds blanks";
+    for (const b of r.blanks) {
+      if (occurrences(r.text, b.marker) !== 1) return `the blank “${b.marker}” is not in the words exactly once`;
+      if (typeof b.label !== "string" || b.label.length < 5) return "a blank has no label";
+    }
+  } else if (r.text !== "" || r.sha256 !== "" || r.blanks.length > 0) return `holds words but is marked ${r.status}`;
+  return "";
+}
+function checkNpDisclosureTable(table = NP_DISCLOSURE_STATEMENTS) {
+  const checks = new CheckList();
+  checks.addAll(refCheckTable(table));
+  const rows = Array.isArray(table.rows) ? table.rows : [];
+  const bad = rows.map((r) => [r.code, npDsRowProblem(r)]).filter(([, p]) => p).map(([c, p]) => `${c} (${p})`);
+  checks.that("np-ds-words", "Every statement is stored in the source’s own words with a SHA-256 that still matches, says where it goes, and each blank it prints appears in it exactly once", bad.length === 0, bad.join("; "));
+  return checks.all;
+}
 
 // packages/agents/src/tables/index.ts
 var MEMBER_SHAPE = /^(?:[A-Za-z]{1,3}|\d{4}-[A-Za-z]{1,3})$/;
@@ -2211,7 +1989,74 @@ var registrationFees = /* @__PURE__ */ (() => ({
     return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
   }
 }))();
-var AGENT_TABLES = [auditThresholds, renewalDates, registrationFees];
+var registrationExemptions = /* @__PURE__ */ (() => ({
+  id: "charity-registration-exemptions-by-state",
+  page: "nonprofits/charity-registration-exemptions-by-state",
+  section: "nonprofits",
+  title: "Charity registration exemptions by state: contribution thresholds and exempt classes",
+  pageTitle: "Charity Registration Exemptions by State: Contribution Thresholds",
+  description: "Each state's small-charity threshold for charitable solicitation registration, as its statute, rule or charity office draws it: the amount with the source's own boundary words, what is counted, from where (all sources or only within the state) and for which period, any other conditions the source adds, what an exempt organization still files, and the other classes the law exempts (religious organizations, schools and the like); states with no money threshold or no charity registration say so.",
+  question: "Is a charity that raises $40,000 a year exempt from registering in Minnesota, and how does Minnesota count it?",
+  subject: "charity registration exemptions by state",
+  notAdvice: "Mathproven gives thresholds only, not legal or tax advice: being under a threshold is only its money test, and whether an exemption applies is in the linked source. Thresholds change. Mathproven is not affiliated with any agency whose rules are cited here.",
+  memberNoun: STATE_NOUN,
+  memberHelp: STATES_HELP,
+  members: NP_REGISTRATION_EXEMPTIONS.members,
+  table: NP_REGISTRATION_EXEMPTIONS,
+  rows: NP_REGISTRATION_EXEMPTIONS.rows,
+  notCovered: NP_REGISTRATION_EXEMPTIONS.notCovered,
+  check: once(() => checkNpExemptionTable(NP_REGISTRATION_EXEMPTIONS)),
+  codeOf: (r) => r.code,
+  sources: (r) => [{ citation: r.citation, sourceUrl: r.sourceUrl, checkedOn: r.checkedOn }],
+  rowText: (r) => joinText([
+    `Status: ${NP_EX_STATUS_WORDS[r.status]}`,
+    r.threshold && `Threshold: ${formatUSD(r.threshold.amount)} (${npThresholdWords(r.threshold)})`,
+    r.threshold?.conditions && `Other conditions (our words): ${r.threshold.conditions}`,
+    r.threshold?.whenPassed && `Once passed (our words): ${r.threshold.whenPassed}`,
+    `Summary (our words): ${r.summary}`,
+    r.exemptFiling && `Exemption filing (our words): ${r.exemptFiling}`,
+    r.classes.length > 0 && `Other exempt classes (our words): ${r.classes.join("; ")}`,
+    r.notes && `Notes (our summary): ${r.notes}`
+  ]),
+  dateRule: AS_READ_RULE,
+  pick(code, date) {
+    return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+  }
+}))();
+var disclosureStatements = /* @__PURE__ */ (() => ({
+  id: "solicitation-disclosure-statements-by-state",
+  page: "nonprofits/solicitation-disclosure-statements-by-state",
+  section: "nonprofits",
+  title: "Charitable solicitation disclosure statements by state, in the statute's own words",
+  pageTitle: "Charitable Solicitation Disclosure Statements by State",
+  description: "The disclosure statement each state's charitable solicitation law has carried on written appeals and receipts, in the official source's own words as read (stored with a hash): fixed wording where the statute prints it, with its blanks named; what the statement must contain where the statute sets contents but no wording; where the source puts it and its format words; and states where the disclosure falls on paid solicitors only or none was found.",
+  question: "What disclosure statement does Pennsylvania's charitable solicitation law print for a charity's appeal letters and receipts?",
+  subject: "charitable solicitation disclosure statements by state",
+  notAdvice: "Mathproven gives the source's words only, not legal advice: who a section reaches and whether it applies to an organization is in the linked source. Statutes change. Mathproven is not affiliated with any agency whose rules are cited here.",
+  memberNoun: STATE_NOUN,
+  memberHelp: STATES_HELP,
+  members: NP_DISCLOSURE_STATEMENTS.members,
+  table: NP_DISCLOSURE_STATEMENTS,
+  rows: NP_DISCLOSURE_STATEMENTS.rows,
+  notCovered: NP_DISCLOSURE_STATEMENTS.notCovered,
+  check: once(() => checkNpDisclosureTable(NP_DISCLOSURE_STATEMENTS)),
+  codeOf: (r) => r.code,
+  sources: (r) => [{ citation: r.citation, sourceUrl: r.sourceUrl, checkedOn: r.checkedOn }],
+  rowText: (r) => joinText([
+    `Status: ${NP_DS_STATUS_WORDS[r.status]}`,
+    r.text && `${r.status === "statement" ? "Statement" : "What it must contain"} (the source's own words): ${r.text}`,
+    r.blanks.length > 0 && `Blanks the statute prints: ${r.blanks.map((b) => `"${b.marker}" (${b.label})`).join("; ")}`,
+    r.where && `Where it goes (source's words): ${r.where}`,
+    r.format && `Format (source's words): ${r.format}`,
+    r.alsoNeeds && `Also asked for (our words): ${r.alsoNeeds}`,
+    `Notes (our summary): ${r.notes}`
+  ]),
+  dateRule: AS_READ_RULE,
+  pick(code, date) {
+    return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+  }
+}))();
+var AGENT_TABLES = [auditThresholds, renewalDates, registrationFees, registrationExemptions, disclosureStatements];
 function tablePageUrl(t, ref) {
   return `${SITE}/${t.page}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 }
@@ -2241,7 +2086,7 @@ function readTable(t, memberRaw, dateRaw, dateGiven = true) {
   const checks = t.check();
   const verified = passedAll(checks);
   const pick = t.pick(member.code, date, dateGiven);
-  const who2 = `${member.name} (${member.code})`;
+  const who = `${member.name} (${member.code})`;
   const notes = [...pick.notes, ...t.tableNotes ?? []];
   if (!verified) {
     return {
@@ -2255,12 +2100,12 @@ function readTable(t, memberRaw, dateRaw, dateGiven = true) {
       notes: [],
       checks: withoutFigures(checks),
       verified,
-      summary: `${t.title}: the table's own certificate failed (${failedLines(checks)}), so no row is given for ${who2}.`
+      summary: `${t.title}: the table's own certificate failed (${failedLines(checks)}), so no row is given for ${who}.`
     };
   }
   const rows = pick.rows.map((r) => ({ text: t.rowText(r), sources: unique(t.sources(r)) }));
   const notCovered = rows.length === 0 ? pick.notCovered ?? "Not covered by this table." : null;
-  const summary = notCovered === null ? `${who2}, for ${date}: ${rows.length === 1 ? "its row" : `its ${rows.length} rows`} in the table, with the citation, source address and day read of each.` : `${who2} is not covered by this table for ${date}. ${sentence(notCovered)} ${NOT_ZERO}`;
+  const summary = notCovered === null ? `${who}, for ${date}: ${rows.length === 1 ? "its row" : `its ${rows.length} rows`} in the table, with the citation, source address and day read of each.` : `${who} is not covered by this table for ${date}. ${sentence(notCovered)} ${NOT_ZERO}`;
   return { table: t.id, title: t.title, page: tablePageUrl(t), member, date, rows, notCovered, notes, checks, verified, summary };
 }
 for (const t of AGENT_TABLES) {
@@ -2291,6 +2136,16 @@ var EXAMPLES = {
       contains: ["at least $100,000 and less than $250,000", "at least $250,000 and less than $750,000", "at least $750,000", "https://"]
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
+  ],
+  "charity-registration-exemptions-by-state": [
+    { label: "Minnesota's threshold, from the page's worked example", args: { member: "MN", date: "2026-12-04" }, verified: true, contains: ["Status: Threshold", "Threshold: $25,000.00", "total contributions in excess of $25,000", "https://"] },
+    { label: "Ohio is read but not compared: it counts gross revenue", args: { member: "OH", date: "2026-12-04" }, verified: true, contains: ["Status: Read, not compared"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-04" }, verified: true, contains: ["not covered"] }
+  ],
+  "solicitation-disclosure-statements-by-state": [
+    { label: "Pennsylvania's statement, from the page's worked example", args: { member: "PA", date: "2026-12-09" }, verified: true, contains: ["Status: Fixed wording", "(insert the legal name of the charity as registered with the department)", "Blanks the statute prints", "the Department of State’s toll-free number", "https://"] },
+    { label: "Kansas puts the disclosure on paid solicitors only", args: { member: "KS", date: "2026-12-09" }, verified: true, contains: ["Status: Paid solicitors only"] },
+    { label: "Georgia is not covered: not read", args: { member: "GA", date: "2026-12-09" }, verified: true, contains: ["not covered"] }
   ],
   "charity-registration-fees-by-state": [
     { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
@@ -2375,6 +2230,11 @@ var EXAMPLES = {
     { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
     { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
   ],
+  "surplus-lines-diligent-search-by-state": [
+    { label: "The page's worked example: Pennsylvania, three admitted insurers", args: { member: "PA", date: "2026-12-11" }, verified: true, contains: ["Declinations: 3 admitted insurers", "https://"] },
+    { label: "Texas names a search with no number", args: { member: "TX", date: "2026-12-11" }, verified: true, contains: ["A search, no number named"] },
+    { label: "Colorado is not covered: not read", args: { member: "CO", date: "2026-12-11" }, verified: true, contains: ["not covered"] }
+  ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
     { label: "A date before the row was read: the earlier rule is not covered", args: { member: "PA", date: "2024-06-30" }, verified: true, contains: ["not covered here"] }
@@ -2409,13 +2269,13 @@ function entryFor(t) {
       const member = typeof values.member === "string" ? values.member : "";
       const given = typeof values.date === "string";
       const a = readTable(t, member, given ? values.date : dayOf(now), given);
-      const who2 = `${a.member.name} (${a.member.code})`;
+      const who = `${a.member.name} (${a.member.code})`;
       const tables = [];
       if (a.notCovered !== null) {
-        tables.push({ name: "Not covered", rows: cellsOf([["Member", "Date", "Reason"], [who2, a.date, a.notCovered]]) });
+        tables.push({ name: "Not covered", rows: cellsOf([["Member", "Date", "Reason"], [who, a.date, a.notCovered]]) });
       } else if (a.rows.length > 0) {
-        tables.push({ name: "Rows", rows: cellsOf([["Member", "Row", "Citation", "Source address", "Read on"], ...a.rows.map((r) => [who2, r.text, r.sources[0]?.citation ?? "", r.sources[0]?.sourceUrl ?? "", r.sources[0]?.checkedOn ?? ""])]) });
-        const more = a.rows.flatMap((r) => r.sources.slice(1).map((s) => [who2, s.citation, s.sourceUrl, s.checkedOn]));
+        tables.push({ name: "Rows", rows: cellsOf([["Member", "Row", "Citation", "Source address", "Read on"], ...a.rows.map((r) => [who, r.text, r.sources[0]?.citation ?? "", r.sources[0]?.sourceUrl ?? "", r.sources[0]?.checkedOn ?? ""])]) });
+        const more = a.rows.flatMap((r) => r.sources.slice(1).map((s) => [who, s.citation, s.sourceUrl, s.checkedOn]));
         if (more.length > 0) tables.push({ name: "Further sources", rows: cellsOf([["Member", "Citation", "Source address", "Read on"], ...more]) });
       }
       return { summary: [a.summary, ...a.notes].join(" "), tables, checks: a.checks };
@@ -2429,6 +2289,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...NONPROFITS, ...lookupEntries()];
-var names = ["donor_retention_rate", "year_end_giving_statements", "gift_acknowledgment_checklist", "donor_deduplication", "donor_upgrades_downgrades", "donation_gift_log_template", "giving_by_fund_and_month", "lybunt_sybunt_report", "quid_pro_quo_payment_split", "charity_audit_thresholds_by_state", "charity_registration_renewal_dates_by_state", "charity_registration_fees_by_state"];
+var names = ["donor_retention_rate", "year_end_giving_statements", "gift_acknowledgment_checklist", "donor_deduplication", "donor_upgrades_downgrades", "donation_gift_log_template", "giving_by_fund_and_month", "lybunt_sybunt_report", "quid_pro_quo_payment_split", "charity_audit_thresholds_by_state", "charity_registration_renewal_dates_by_state", "charity_registration_fees_by_state", "charity_registration_exemptions_by_state", "solicitation_disclosure_statements_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.9", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.10", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -244,13 +244,16 @@ var ROWS = [
     "A surplus lines licensee files a sworn statement each February 15 and August 15 of the charges for insurance procured or placed under the license, less amounts returned on canceled insurance, and pays the 2% tax on premiums written plus a 0.5% regulatory fee on premiums written (required by section 451, in place of the commissioner's costs and expenses; the second charge in the row). The section, last amended effective March 1, 2002, says nothing about the home state. Insurance an insured procures directly carries the same 2% and 0.5% under § 500.1951.",
     { ...later, charge: { name: "Regulatory fee", ppm: 5e3, ...src("Mich. Comp. Laws § 500.1905(3)(d)", `${MI}500-1905`, CHECKED_2) }, alsoRead: [src("Mich. Comp. Laws § 500.1951", `${MI}500-1951`, CHECKED_2)] }
   ),
+  // (9 Dec 2026) the second reader found the citation at subd. 5 (the 1% tax on HMOs and nonprofit health plans);
+  // the official statute puts the nonadmitted insurance premium tax in subd. 7 (re-read 9 Dec: 7(a) 3%, 7(b) 2%,
+  // 7(c) home state only). Rates unchanged, so the row keeps the table's reading date.
   row(
     "MN",
     3e4,
     false,
-    "Minn. Stat. § 297I.05, subd. 5(a)",
+    "Minn. Stat. § 297I.05, subd. 7(a)",
     "https://www.revisor.mn.gov/statutes/cite/297I.05",
-    "Gross premiums less return premiums paid by an insured whose home state is Minnesota; the whole premium is taxable with no allocation to other states (subd. 5(c)). Insurance an insured procures directly from a nonadmitted insurer is taxed at 2% under subd. 5(b)."
+    "Gross premiums less return premiums paid by an insured whose home state is Minnesota; the whole premium is taxable with no allocation to other states (subd. 7(c)). Insurance an insured procures directly from a nonadmitted insurer is taxed at 2% under subd. 7(b)."
   ),
   row(
     "MS",

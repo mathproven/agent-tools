@@ -1,11 +1,11 @@
 ---
 name: nonprofits-and-churches
-description: "Checked math for nonprofits and churches, run where the assistant runs. Lookup tables, each answer with its citation and official source: charity audit, review and compilation thresholds by state; charity registration renewal due dates by state; charity registration fees by state. Tools for the person's own records and figures: donor retention rate from a gift list; year-end giving statements from a gift list; gift acknowledgment checklist: gift records with blank fields; donor de-duplication: find duplicate donor records, merge with proof; and 5 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"What was our donor retention rate this year? Here is our gift list from our donor database.\" or \"Can you make our year-end giving statements for each donor from this gift list, with totals by fund?\""
+description: "Checked math for nonprofits and churches, run where the assistant runs. Lookup tables, each answer with its citation and official source: charity audit, review and compilation thresholds by state; charity registration renewal due dates by state; charity registration fees by state; charity registration exemptions by state; charitable solicitation disclosure statements by state. Tools for the person's own records and figures: donor retention rate from a gift list; year-end giving statements from a gift list; gift acknowledgment checklist: gift records with blank fields; and 6 more. Each tool recomputes its result a second way and returns it with a reconciliation certificate, or says NOT VERIFIED and names the check that failed. Nothing is sent to Mathproven. Use it when someone asks, for example: \"What was our donor retention rate this year? Here is our gift list from our donor database.\" or \"Can you make our year-end giving statements for each donor from this gift list, with totals by fund?\""
 license: "Proprietary. See LICENSE in this folder."
 compatibility: "Needs Node.js 18 or later and nothing else. Runs offline: it reads only the files a command names and sends nothing to Mathproven."
 metadata:
   author: "OpenSlot LLC"
-  version: "0.1.9"
+  version: "0.1.10"
   homepage: "https://mathproven.com/agents/?ref=marketplace-claude-plugin"
 ---
 
@@ -46,3 +46,5 @@ Each tool's inputs and what it checks are in [references/tools.md](references/to
 - `charity_audit_thresholds_by_state`: Charity audit, review and compilation thresholds by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_audit_thresholds_by_state --member '<text>'`
 - `charity_registration_renewal_dates_by_state`: Charity registration renewal due-date rules by state. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_registration_renewal_dates_by_state --member '<text>'`
 - `charity_registration_fees_by_state`: Charity registration fees by state: first registration and renewal. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_registration_fees_by_state --member '<text>'`
+- `charity_registration_exemptions_by_state`: Charity registration exemptions by state: contribution thresholds and exempt classes. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_registration_exemptions_by_state --member '<text>'`
+- `solicitation_disclosure_statements_by_state`: Charitable solicitation disclosure statements by state, in the statute's own words. `node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs solicitation_disclosure_statements_by_state --member '<text>'`

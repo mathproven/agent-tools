@@ -68,6 +68,30 @@ Inputs:
 
 Mathproven calculates from the base year, increase, cap type and expenses given; it does not decide what a lease’s cap covers or which type its wording makes.
 
+## Percentage rent: overage rent above a natural or stated breakpoint, with tiered rates (`percentage_rent_overage`)
+
+Works out a retail tenant’s percentage rent (overage rent) for one lease year: the natural breakpoint (annual base rent ÷ the percentage rate) or the breakpoint the lease states, further bands at their own rates, each month’s net sales (gross sales less excluded sales), the net sales and percentage rent to date each month, the month the breakpoint is passed, what was paid, and the balance. Each band is worked out again from its own start and rate, the bands re-add to net sales, and the year’s rent is checked three ways. Use it when someone asks how much percentage rent a tenant owes, what a natural breakpoint is for a base rent and rate, or how a tiered percentage rent clause works out on a year’s sales. Not for deciding what a lease counts as gross sales or excludes, and not for prorating a breakpoint for a short year (give the prorated figure as a stated breakpoint).
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs percentage_rent_overage --baseRent '<amount, such as 1,234.56>' --baseRentPeriod '<monthly|annual>' --ratePercent '<number>' --breakpoint '<natural|stated>' --grossSales '["<amount>","<amount>"]'
+```
+
+Inputs:
+- `--baseRent` (needed): Base rent. The base rent, a month’s or a year’s as "baseRentPeriod" says.
+- `--baseRentPeriod` (needed): Base rent period. monthly (× 12 for the year) or annual.
+- `--ratePercent` (needed): Percentage rate. The rate on net sales above the breakpoint, as a percent, such as 6 or 5.5.
+- `--breakpoint` (needed): Breakpoint. natural (annual base rent ÷ the rate) or stated (the lease’s own figure, given in "statedBreakpoint").
+- `--statedBreakpoint` (optional): Stated breakpoint. Only with breakpoint "stated": the annual net sales figure the lease names.
+- `--grossSales` (needed): Gross sales by month. Each month’s gross sales in order, like ["140,000.00", "135,500.00"]. At most 13.
+- `--excluded` (optional): Excluded sales by month. Optional. Each month’s sales the lease excludes (returns, sales tax collected), one for each month; zero when not given.
+- `--paid` (optional): Percentage rent paid by month. Optional. Percentage rent paid for each month, one for each month; zero when not given.
+- `--bandStarts` (optional): Further band starts. Optional. For a tiered rate: the net sales each further band starts above, in rising order, like ["2,000,000.00"].
+- `--bandRates` (optional): Further band rates. Optional, with "bandStarts": each further band’s rate as a percent, comma separated, one for each start, like "4" or "5, 3".
+- `--leaseYear` (optional): Lease year. Optional. The lease year’s name, such as 2025, for the result’s heading.
+- `--tenant` (optional): Tenant. Optional. The tenant’s name, for the result’s heading.
+
+Mathproven calculates from the base rent, rates, breakpoint and sales given; it does not decide what a lease counts as sales, excludes, or which breakpoint it sets.
+
 ## Base year and expense stop: each tenant’s share of operating expenses above the base (`base_year_expense_stop_true_up`)
 
 Compares a year's operating expenses with a base year or an expense stop (per square foot of the building, or a building amount), optionally grossing up the variable lines of both years to the same occupancy, each year by its own factor, and splits the excess by each tenant's pro rata share with its true-up against the estimates paid. The excess is worked out from the totals and line by line, each share is checked against the excess × its share, shares plus the unleased remainder add up to the excess, and shares plus the part not passed through add back to the year's expenses to the cent. Use it when someone asks what each tenant owes above a base year or an expense stop, or wants an operating expense escalation true-up checked. Not for splitting a whole CAM pool without a base, and not for deciding the base year, the stop or the shares a lease sets.

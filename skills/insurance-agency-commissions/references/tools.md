@@ -184,3 +184,17 @@ Inputs:
 - `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table. For a counted row, the date is also the day the next due date is counted from (that day included).
 
 Mathproven gives dates only, not legal or tax advice. It does not say who has to file in a state, or what. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency or stamping office whose rules are cited here.
+
+## Surplus lines diligent search rules by state (`surplus_lines_diligent_search_by_state`)
+
+How many admitted insurers must decline a risk before it is placed with a surplus lines (nonadmitted) insurer in each state, or whether the state names a search with no number, as the state's statute, rule or insurance department states it; whether the state names an export list, the other exemptions its source names, and the record of the search it names. Use it when someone asks how many declinations a state needs for a surplus lines placement, or about its diligent search or diligent effort rule. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_diligent_search_by_state --member '<text>'
+```
+
+Inputs:
+- `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
+
+Mathproven gives the number each source names, not legal advice. It does not say whether a search was enough, whether a placement may be made, or what a broker must file. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency or stamping office whose rules are cited here.

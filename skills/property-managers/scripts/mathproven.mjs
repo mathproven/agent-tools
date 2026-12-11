@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -11,15 +11,17 @@ import {
   takeColumnLog,
   writeXlsx
 } from "./lib/property-management.mjs";
-import {
-  pmNormalizeHeader
-} from "./lib/strPayout.mjs";
+import "./lib/strPayout.mjs";
 import "./lib/camGrossUp.mjs";
 import "./lib/expenseStop.mjs";
 import "./lib/camCap.mjs";
 import {
   parseCivilDate
 } from "./lib/securityDeposit.mjs";
+import "./lib/ownerLedger.mjs";
+import {
+  pmNormalizeHeader
+} from "./lib/sheetCells.mjs";
 import {
   CheckList,
   certificateText,
@@ -2146,6 +2148,16 @@ var EXAMPLES = {
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
   ],
+  "charity-registration-exemptions-by-state": [
+    { label: "Minnesota's threshold, from the page's worked example", args: { member: "MN", date: "2026-12-04" }, verified: true, contains: ["Status: Threshold", "Threshold: $25,000.00", "total contributions in excess of $25,000", "https://"] },
+    { label: "Ohio is read but not compared: it counts gross revenue", args: { member: "OH", date: "2026-12-04" }, verified: true, contains: ["Status: Read, not compared"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-04" }, verified: true, contains: ["not covered"] }
+  ],
+  "solicitation-disclosure-statements-by-state": [
+    { label: "Pennsylvania's statement, from the page's worked example", args: { member: "PA", date: "2026-12-09" }, verified: true, contains: ["Status: Fixed wording", "(insert the legal name of the charity as registered with the department)", "Blanks the statute prints", "the Department of State’s toll-free number", "https://"] },
+    { label: "Kansas puts the disclosure on paid solicitors only", args: { member: "KS", date: "2026-12-09" }, verified: true, contains: ["Status: Paid solicitors only"] },
+    { label: "Georgia is not covered: not read", args: { member: "GA", date: "2026-12-09" }, verified: true, contains: ["not covered"] }
+  ],
   "charity-registration-fees-by-state": [
     { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
     { label: "Michigan registers charities with no fee", args: { member: "MI", date: "2026-12-01" }, verified: true, contains: ["Status: No fee"] },
@@ -2229,6 +2241,11 @@ var EXAMPLES = {
     { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
     { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
   ],
+  "surplus-lines-diligent-search-by-state": [
+    { label: "The page's worked example: Pennsylvania, three admitted insurers", args: { member: "PA", date: "2026-12-11" }, verified: true, contains: ["Declinations: 3 admitted insurers", "https://"] },
+    { label: "Texas names a search with no number", args: { member: "TX", date: "2026-12-11" }, verified: true, contains: ["A search, no number named"] },
+    { label: "Colorado is not covered: not read", args: { member: "CO", date: "2026-12-11" }, verified: true, contains: ["not covered"] }
+  ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
     { label: "A date before the row was read: the earlier rule is not covered", args: { member: "PA", date: "2024-06-30" }, verified: true, contains: ["not covered here"] }
@@ -2283,6 +2300,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...PROPERTY_MANAGEMENT, ...lookupEntries()];
-var names = ["cam_reconciliation_tenant_shares", "cam_gross_up_pool_split", "cam_cap_controllable_expenses", "base_year_expense_stop_true_up", "owner_statement_from_ledger", "security_deposit_interest_statement", "short_term_rental_payout_reconciler", "cam_reconciliation_template_workbook", "owner_statement_template_workbook", "rent_late_fee_limits", "security_deposit_rules"];
+var names = ["cam_reconciliation_tenant_shares", "cam_gross_up_pool_split", "cam_cap_controllable_expenses", "percentage_rent_overage", "base_year_expense_stop_true_up", "owner_statement_from_ledger", "security_deposit_interest_statement", "short_term_rental_payout_reconciler", "cam_reconciliation_template_workbook", "owner_statement_template_workbook", "rent_late_fee_limits", "security_deposit_rules"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.9", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.10", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

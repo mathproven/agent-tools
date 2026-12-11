@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -7,18 +7,20 @@ import {
   sfListOffer
 } from "./surplusLinesStampingFees.mjs";
 import {
-  REF_US_STATES_DC,
   SURPLUS_LINES_TAX_TABLE,
-  anniversary,
-  civilDayNumber,
   computeSurplusLinesTax,
-  parseCivilDate,
-  refMemberName,
   slApplyPpm,
   slPercentText,
   slRow,
   slWithinHalfCent
 } from "./surplusLinesTax.mjs";
+import {
+  REF_US_STATES_DC,
+  anniversary,
+  civilDayNumber,
+  parseCivilDate,
+  refMemberName
+} from "./sourced.mjs";
 import {
   COMMISSION_BUCKETS,
   COMMISSION_BUCKET_LABELS,

@@ -1,7 +1,12 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  computeCam,
+  computeCamGrossUp,
+  grossUpFactorText
+} from "./camGrossUp.mjs";
 import {
   STR_BANK_LABELS,
   STR_BANK_ROLES,
@@ -63,63 +68,6 @@ import {
   sum,
   toDecimal
 } from "./money.mjs";
-
-// packages/core/src/property/cam.ts
-function computeCam(input) {
-  if (!Number.isSafeInteger(input.totalLeasableSqFt) || input.totalLeasableSqFt <= 0) {
-    throw new Error("Total leasable area must be a positive whole number of square feet.");
-  }
-  for (const e of input.expenses) assertCents(e.amount, `expense "${e.category}"`);
-  const pool = sum(input.expenses.filter((e) => e.recoverable).map((e) => e.amount));
-  const excluded = sum(input.expenses.filter((e) => !e.recoverable).map((e) => e.amount));
-  const total = input.totalLeasableSqFt;
-  const WEIGHT_SCALE = 1e4 * total;
-  const weights = input.tenants.map((t) => t.fixedShareBp !== void 0 ? t.fixedShareBp * total : t.squareFeet * 1e4);
-  const tenantWeight = weights.reduce((a, b) => a + b, 0);
-  const vacancyWeight = Math.max(0, WEIGHT_SCALE - tenantWeight);
-  const parts = allocate(pool, [...weights, vacancyWeight]);
-  const landlordShare = parts[parts.length - 1];
-  const tenants = input.tenants.map((t, i) => {
-    const share = parts[i];
-    const adminFee = applyRate(share, input.adminFeeBp ?? 0);
-    const totalDue = share + adminFee;
-    return { ...t, shareBp: Math.round(weights[i] / total), share, adminFee, totalDue, balance: totalDue - t.estimatesPaid };
-  });
-  const result = { input, pool, excluded, landlordShare, tenants };
-  return { ...result, checks: verifyCam(result) };
-}
-function withinCent(amount, base, num, den) {
-  const diff = BigInt(amount) * den - BigInt(base) * num;
-  return (diff < 0n ? -diff : diff) < den;
-}
-function verifyCam(r) {
-  const input = r.input;
-  const checks = new CheckList();
-  const total = input.totalLeasableSqFt;
-  const WEIGHT_SCALE = 1e4 * total;
-  const weights = input.tenants.map((t) => t.fixedShareBp !== void 0 ? BigInt(t.fixedShareBp) * BigInt(total) : BigInt(t.squareFeet) * 10000n);
-  const tenantWeight = weights.reduce((a, b) => a + b, 0n);
-  const whole = tenantWeight > BigInt(WEIGHT_SCALE) ? tenantWeight : BigInt(WEIGHT_SCALE);
-  checks.cents("pool", "Recoverable pool = the recoverable expenses, re-added", sum(input.expenses.filter((e) => e.recoverable).map((e) => e.amount)), r.pool);
-  checks.cents("pool-allocated", "Tenant shares + landlord (vacancy) share = recoverable pool", r.pool, sum(r.tenants.map((t) => t.share)) + r.landlordShare);
-  checks.that("tenants-complete", "Every tenant entered has a share", r.tenants.length === input.tenants.length, `${input.tenants.length} tenants entered, ${r.tenants.length} shares`);
-  checks.that("shares-within-100", "Tenant shares do not exceed 100% of the building", tenantWeight <= BigInt(WEIGHT_SCALE), `Tenant shares total ${(Number(tenantWeight) / WEIGHT_SCALE * 100).toFixed(2)}%`);
-  const leased = input.tenants.reduce((a, t) => a + t.squareFeet, 0);
-  checks.that("area-within-total", "Leased area does not exceed total leasable area", leased <= input.totalLeasableSqFt, `${leased} sq ft leased of ${input.totalLeasableSqFt}`);
-  checks.that("landlord-share", "Landlord (vacancy) share = pool × the vacant share of the building, to the cent", withinCent(r.landlordShare, r.pool, whole - tenantWeight, whole), "The landlord share is not within a cent of the pool × the vacant share");
-  const bp = BigInt(input.adminFeeBp ?? 0);
-  r.tenants.forEach((t, i) => {
-    checks.that(`share-${t.name}`, `${t.name}: share = pool × its share of the building, to the cent`, withinCent(t.share, r.pool, weights[i] ?? 0n, whole), `${t.name}'s share is not within a cent of the pool × its share of the building`);
-    const product = BigInt(t.share) * bp;
-    const fee = ((product < 0n ? -product : product) * 2n + 10000n) / 20000n;
-    checks.cents(`admin-fee-${t.name}`, `${t.name}: admin fee = share × ${input.adminFeeBp ?? 0} basis points, rounded half away from zero`, Number(product < 0n ? -fee : fee), t.adminFee);
-    checks.cents(`due-${t.name}`, `${t.name}: share + admin fee = total due`, t.share + t.adminFee, t.totalDue);
-    checks.cents(`balance-${t.name}`, `${t.name}: share + admin fee − estimates paid = balance`, t.share + t.adminFee - (input.tenants[i]?.estimatesPaid ?? t.estimatesPaid), t.balance);
-  });
-  checks.cents("expenses-total", "Recoverable + excluded = total expenses", sum(input.expenses.map((e) => e.amount)), r.pool + r.excluded);
-  checks.that("period-valid", "Period end is after period start", input.periodEnd > input.periodStart, void 0, "warning");
-  return checks.all;
-}
 
 // packages/core/src/property/camCap.ts
 var CAM_CAP_TYPES = ["cumulative-compounding", "cumulative-simple", "noncumulative-compounding", "noncumulative-simple"];
@@ -358,267 +306,189 @@ function verifyCamCap(r) {
   return checks.all;
 }
 
-// packages/core/src/property/camGrossUp.ts
+// packages/core/src/property/percentageRent.ts
+var MAX_MONTHS = 13;
+var MAX_TIERS = 5;
+function divideByRate(annual, rateBp) {
+  return (2n * annual * 10000n + rateBp) / (2n * rateBp);
+}
+function checkRate(bp, what) {
+  if (!Number.isSafeInteger(bp) || bp <= 0 || bp > 1e4) throw new Error(`${what} must be a percentage above 0 and at most 100.`);
+}
+function validate2(input) {
+  assertCents(input.baseRent, "base rent");
+  if (input.baseRent < 0) throw new Error("Base rent cannot be negative.");
+  if (input.baseRentPeriod !== "monthly" && input.baseRentPeriod !== "annual") throw new Error("Base rent must be a monthly or an annual figure.");
+  checkRate(input.rateBp, "The percentage rate");
+  if (input.breakpoint === "stated") {
+    if (input.statedBreakpoint === void 0) throw new Error("Enter the breakpoint the lease states, or choose the natural breakpoint.");
+    assertCents(input.statedBreakpoint, "stated breakpoint");
+    if (input.statedBreakpoint < 0) throw new Error("The stated breakpoint cannot be negative.");
+  } else if (input.breakpoint !== "natural") {
+    throw new Error("The breakpoint must be natural or stated.");
+  }
+  const tiers = input.tiers ?? [];
+  if (tiers.length > MAX_TIERS) throw new Error(`At most ${MAX_TIERS} further bands can be worked out.`);
+  tiers.forEach((t, i) => {
+    assertCents(t.from, `the start of band ${i + 2}`);
+    checkRate(t.rateBp, `The rate of band ${i + 2}`);
+  });
+  if (!Array.isArray(input.months) || input.months.length === 0) throw new Error("Enter at least one month of sales.");
+  if (input.months.length > MAX_MONTHS) throw new Error(`At most ${MAX_MONTHS} months make one lease year here.`);
+  input.months.forEach((m, i) => {
+    const name = m.label || `Month ${i + 1}`;
+    assertCents(m.grossSales, `gross sales for ${name}`);
+    assertCents(m.excluded, `excluded sales for ${name}`);
+    assertCents(m.paid, `percentage rent paid for ${name}`);
+    if (m.grossSales < 0) throw new Error(`Gross sales for ${name} are negative. Enter zero or more.`);
+    if (m.excluded < 0) throw new Error(`Excluded sales for ${name} are negative. Enter zero or more.`);
+    if (m.excluded > m.grossSales) throw new Error(`Excluded sales for ${name} are more than its gross sales.`);
+    if (m.paid < 0) throw new Error(`Percentage rent paid for ${name} is negative. Enter zero or more.`);
+  });
+}
+function bandEdges(breakpoint, rateBp, tiers) {
+  const starts = [{ from: breakpoint, rateBp }, ...tiers];
+  starts.forEach((s, i) => {
+    if (i > 0 && s.from <= starts[i - 1].from) {
+      throw new Error(
+        i === 1 ? `Band 2 starts at ${formatUSD(s.from)}, which is not above the breakpoint of ${formatUSD(breakpoint)}.` : `Band ${i + 1} starts at ${formatUSD(s.from)}, which is not above band ${i}'s start of ${formatUSD(starts[i - 1].from)}.`
+      );
+    }
+  });
+  return starts.map((s, i) => ({ from: s.from, to: i + 1 < starts.length ? starts[i + 1].from : null, rateBp: s.rateBp }));
+}
+var inBand = (sales, from, to) => Math.max(0, (to === null ? sales : Math.min(sales, to)) - from);
+function rentOn(sales, edges) {
+  return sum(edges.map((e) => applyRate(inBand(sales, e.from, e.to), e.rateBp)));
+}
+function computePercentageRent(input) {
+  validate2(input);
+  const annualBaseRent = assertCents(input.baseRentPeriod === "monthly" ? input.baseRent * 12 : input.baseRent, "annual base rent");
+  const natural = divideByRate(BigInt(annualBaseRent), BigInt(input.rateBp));
+  if (natural > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("The natural breakpoint is too large to work with.");
+  const naturalBreakpoint = Number(natural);
+  const breakpoint = input.breakpoint === "stated" ? input.statedBreakpoint : naturalBreakpoint;
+  const edges = bandEdges(breakpoint, input.rateBp, input.tiers ?? []);
+  let netToDate = 0;
+  let paidToDate = 0;
+  let prior = 0;
+  let crossedIn = null;
+  const months = input.months.map((m, i) => {
+    const netSales2 = m.grossSales - m.excluded;
+    netToDate = assertCents(netToDate + netSales2, "net sales to date");
+    paidToDate = assertCents(paidToDate + m.paid, "paid to date");
+    const rentToDate = rentOn(netToDate, edges);
+    const earned = rentToDate - prior;
+    prior = rentToDate;
+    if (crossedIn === null && netToDate > breakpoint) crossedIn = m.label || `Month ${i + 1}`;
+    return { ...m, netSales: netSales2, netToDate, rentToDate, earned, paidToDate };
+  });
+  const netSales = sum(months.map((m) => m.netSales));
+  const bands = edges.map((e) => {
+    const sales = inBand(netSales, e.from, e.to);
+    return { ...e, sales, rent: applyRate(sales, e.rateBp) };
+  });
+  const percentageRent2 = sum(bands.map((b) => b.rent));
+  const paid = sum(months.map((m) => m.paid));
+  const result = {
+    input,
+    annualBaseRent,
+    naturalBreakpoint,
+    breakpoint,
+    bands,
+    months,
+    crossedIn,
+    totals: {
+      grossSales: sum(months.map((m) => m.grossSales)),
+      excluded: sum(months.map((m) => m.excluded)),
+      netSales,
+      belowBreakpoint: Math.min(netSales, breakpoint),
+      percentageRent: percentageRent2,
+      paid,
+      balance: percentageRent2 - paid,
+      totalRent: annualBaseRent + percentageRent2
+    }
+  };
+  return { ...result, checks: verifyPercentageRent(result) };
+}
+var rateHalfUp = (amount, rateBp) => (2n * amount * rateBp + 10000n) / 20000n;
+function rentAgain(sales, starts) {
+  let total = 0n;
+  starts.forEach((s, i) => {
+    const next = starts[i + 1]?.from;
+    const top = next !== void 0 && next < sales ? next : sales;
+    if (top > s.from) total += rateHalfUp(top - s.from, s.rateBp);
+  });
+  return total;
+}
+function verifyPercentageRent(r) {
+  const input = r.input;
+  const checks = new CheckList();
+  const ms = r.months;
+  const t = r.totals;
+  const changed = input.months.flatMap((m, i) => {
+    const o = ms[i];
+    return o && o.label === m.label && o.grossSales === m.grossSales && o.excluded === m.excluded && o.paid === m.paid ? [] : [m.label || `Month ${i + 1}`];
+  });
+  checks.that("months-as-entered", "Every month entered is here, in order, with the amounts entered", changed.length === 0 && ms.length === input.months.length, `Months changed or missing: ${changed.join(", ") || `${ms.length} months for ${input.months.length} entered`}`);
+  const annual = input.baseRentPeriod === "monthly" ? BigInt(input.baseRent) * 12n : BigInt(input.baseRent);
+  checks.that("annual-base-rent", input.baseRentPeriod === "monthly" ? "Annual base rent = the monthly base rent × 12" : "Annual base rent = the base rent entered", BigInt(r.annualBaseRent) === annual, `${formatUSD(r.annualBaseRent)} is not the annual base rent`);
+  const natural = (2n * annual * 10000n + BigInt(input.rateBp)) / (2n * BigInt(input.rateBp));
+  checks.that("natural-breakpoint", "Natural breakpoint = annual base rent ÷ the percentage rate, to the cent", BigInt(r.naturalBreakpoint) === natural, `${formatUSD(r.naturalBreakpoint)} is not the annual base rent ÷ the rate`);
+  if (input.breakpoint === "stated") {
+    checks.that("breakpoint", "The breakpoint used is the one the lease states, as entered", r.breakpoint === input.statedBreakpoint, `${formatUSD(r.breakpoint)} is used, not the stated ${formatUSD(input.statedBreakpoint ?? 0)}`);
+  } else {
+    checks.that("breakpoint", "The breakpoint used is the natural breakpoint", BigInt(r.breakpoint) === natural, `${formatUSD(r.breakpoint)} is used, not the natural breakpoint`);
+  }
+  const badMonths = [];
+  let running = 0n;
+  let paidRunning = 0n;
+  ms.forEach((m, i) => {
+    running += BigInt(m.grossSales) - BigInt(m.excluded);
+    paidRunning += BigInt(m.paid);
+    if (m.netSales !== m.grossSales - m.excluded || m.netSales < 0 || BigInt(m.netToDate) !== running || BigInt(m.paidToDate) !== paidRunning) badMonths.push(m.label || `Month ${i + 1}`);
+  });
+  checks.that("net-sales", "Each month: net sales = gross sales − excluded, and the net and paid to date run on from the month before", badMonths.length === 0, `Months that do not add up: ${badMonths.join(", ")}`);
+  const starts = [{ from: BigInt(r.breakpoint), rateBp: BigInt(input.rateBp) }, ...(input.tiers ?? []).map((s) => ({ from: BigInt(s.from), rateBp: BigInt(s.rateBp) }))];
+  const net = BigInt(t.netSales);
+  const badBands = r.bands.length !== starts.length ? ["the number of bands"] : r.bands.flatMap((b, i) => {
+    const s = starts[i];
+    const next = starts[i + 1]?.from;
+    const top = next !== void 0 && next < net ? next : net;
+    const sales = top > s.from ? top - s.from : 0n;
+    const ok = BigInt(b.from) === s.from && (b.to === null ? next === void 0 : BigInt(b.to) === next) && BigInt(b.rateBp) === s.rateBp && BigInt(b.sales) === sales && BigInt(b.rent) === rateHalfUp(sales, s.rateBp);
+    return ok ? [] : [`band ${i + 1}`];
+  });
+  checks.that("bands", "Each band's sales are the net sales between its start and the next band's, and its rent is those sales × its rate, to the cent", badBands.length === 0, `Bands that do not match: ${badBands.join(", ")}`);
+  checks.cents("sales-re-added", "Net sales at or under the breakpoint + every band’s sales = the year’s net sales", t.netSales, t.belowBreakpoint + sum(r.bands.map((b) => b.sales)));
+  checks.that("below-breakpoint", "Net sales at or under the breakpoint = the lesser of net sales and the breakpoint", BigInt(t.belowBreakpoint) === (net < BigInt(r.breakpoint) ? net : BigInt(r.breakpoint)), `${formatUSD(t.belowBreakpoint)} is not the lesser of net sales and the breakpoint`);
+  checks.cents("rent-from-bands", "Percentage rent = the bands’ rent added up", sum(r.bands.map((b) => b.rent)), t.percentageRent);
+  checks.that("rent-again", "Percentage rent worked out again from the year’s net sales, band by band in whole numbers", BigInt(t.percentageRent) === rentAgain(net, starts), `${formatUSD(t.percentageRent)} does not match the percentage rent worked out again`);
+  const badToDate = ms.filter((m, i) => BigInt(m.rentToDate) !== rentAgain(BigInt(m.netToDate), starts) || m.earned !== m.rentToDate - (i === 0 ? 0 : ms[i - 1].rentToDate)).map((m) => m.label);
+  checks.that("rent-to-date", "Each month's percentage rent to date is the rule on its net sales to date, and what it adds is that less the month before", badToDate.length === 0, `Months that do not match: ${badToDate.join(", ")}`);
+  checks.cents("earned-adds-up", "What each month adds, added up = the year’s percentage rent", t.percentageRent, sum(ms.map((m) => m.earned)));
+  const firstOver = ms.find((m) => BigInt(m.netToDate) > BigInt(r.breakpoint));
+  checks.that("crossed-in", "The month the breakpoint is passed is the first whose net sales to date are over it", r.crossedIn === (firstOver ? firstOver.label || `Month ${ms.indexOf(firstOver) + 1}` : null), `The breakpoint month shown (${r.crossedIn ?? "none"}) is not the first month over it`);
+  checks.cents("gross-total", "Gross sales total = the months entered, added up", sum(input.months.map((m) => m.grossSales)), t.grossSales);
+  checks.cents("excluded-total", "Excluded total = the months entered, added up", sum(input.months.map((m) => m.excluded)), t.excluded);
+  checks.cents("net-total", "Net sales = gross sales total − excluded total", t.grossSales - t.excluded, t.netSales);
+  checks.that("net-to-date-end", "The last month’s net sales to date = the year’s net sales", (ms[ms.length - 1]?.netToDate ?? -1) === t.netSales, "The last month’s net sales to date do not match the year");
+  checks.cents("paid-total", "Paid total = the months entered, added up", sum(input.months.map((m) => m.paid)), t.paid);
+  checks.cents("balance", "Balance = percentage rent − paid", t.percentageRent - t.paid, t.balance);
+  checks.cents("total-rent", "Total rent = annual base rent + percentage rent", r.annualBaseRent + t.percentageRent, t.totalRent);
+  checks.that("twelve-months", "Twelve months are entered", ms.length === 12, `${ms.length} month(s) are entered, and the breakpoint is a full lease year's`, "warning");
+  checks.that("not-paid-over", "Paid during the year is not more than the percentage rent", t.paid <= t.percentageRent, `${formatUSD(t.paid - t.percentageRent)} more was paid than the year's percentage rent`, "warning");
+  if (input.breakpoint === "natural") checks.that("base-entered", "Base rent is entered", input.baseRent > 0, "Base rent is zero, so the natural breakpoint is zero and every sale is charged the rate", "warning");
+  return checks.all;
+}
+
+// packages/core/src/property/expenseStop.ts
 var MAX_AREA = 1e9;
-var MAX_READINGS = 366;
 function gcd(a, b) {
   while (b !== 0n) [a, b] = [b, a % b];
   return a;
 }
 function mulDivRound2(a, num, den) {
-  if (den === 0n) throw new Error("division by zero");
-  const n = BigInt(a) * num;
-  const negative = n < 0n !== den < 0n;
-  const an = n < 0n ? -n : n;
-  const ad = den < 0n ? -den : den;
-  let q = an / ad;
-  if (2n * (an % ad) >= ad) q += 1n;
-  if (q > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("An amount is too large to work with.");
-  const result = Number(q);
-  return negative && result !== 0 ? -result : result;
-}
-function rawFactor(input) {
-  const target = BigInt(input.grossUpBp) * BigInt(input.occupiedSqFt.length) * BigInt(input.totalLeasableSqFt);
-  const actual = input.occupiedSqFt.reduce((a, b) => a + BigInt(b), 0n) * 10000n;
-  if (actual >= target) return { num: 1n, den: 1n, applies: false };
-  if (actual === 0n) throw new Error("Occupied area is zero, so there is no actual occupancy to gross up from. Enter the occupied square feet.");
-  const g = gcd(target, actual);
-  return { num: target / g, den: actual / g, applies: true };
-}
-function capAmountOf(cap) {
-  return cap.kind === "amount" ? cap.amount : cap.priorYear + applyRate(cap.priorYear, cap.increaseBp);
-}
-function grossUpVariable(amounts, num, den) {
-  const total = mulDivRound2(sum(amounts), num, den);
-  const exact = amounts.map((a) => BigInt(a) * num);
-  const floors = exact.map((e) => e / den);
-  let leftover = BigInt(total) - floors.reduce((a, b) => a + b, 0n);
-  const order = exact.map((e, index) => ({ index, rem: e % den })).sort((a, b) => a.rem === b.rem ? a.index - b.index : a.rem > b.rem ? -1 : 1);
-  for (const { index } of order) {
-    if (leftover <= 0n) break;
-    floors[index] = floors[index] + 1n;
-    leftover -= 1n;
-  }
-  return { total, lines: floors.map((f) => Number(f)) };
-}
-function validate2(input) {
-  const area = input.totalLeasableSqFt;
-  if (!Number.isSafeInteger(area) || area <= 0 || area > MAX_AREA) {
-    throw new Error("Total leasable area must be a positive whole number of square feet.");
-  }
-  if (!Array.isArray(input.occupiedSqFt) || input.occupiedSqFt.length === 0) {
-    throw new Error("Enter the occupied square feet: one figure for a single date, or one for each month to average.");
-  }
-  if (input.occupiedSqFt.length > MAX_READINGS) throw new Error(`An average can use at most ${MAX_READINGS} occupied-area figures.`);
-  for (const r of input.occupiedSqFt) {
-    if (!Number.isSafeInteger(r) || r < 0 || r > MAX_AREA) throw new Error("Occupied area must be a whole number of square feet, zero or more.");
-  }
-  if (!Number.isSafeInteger(input.grossUpBp) || input.grossUpBp <= 0 || input.grossUpBp > 1e4) {
-    throw new Error("Gross-up occupancy must be a percentage above 0 and no more than 100.");
-  }
-  for (const l of input.lines) {
-    assertCents(l.amount, `expense "${l.category}"`);
-    if (l.amount < 0) throw new Error(`Expense "${l.category}" is negative. Enter each expense line as zero or more.`);
-  }
-  if (input.cap) {
-    const c = input.cap;
-    if (c.kind === "amount") {
-      assertCents(c.amount, "cap amount");
-      if (c.amount < 0) throw new Error("The cap amount cannot be negative.");
-    } else if (c.kind === "increase") {
-      assertCents(c.priorYear, "prior-year controllable expenses");
-      if (c.priorYear < 0) throw new Error("Prior-year controllable expenses cannot be negative.");
-      if (!Number.isSafeInteger(c.increaseBp) || c.increaseBp < 0) throw new Error("The allowed increase must be a percentage, zero or more.");
-    } else {
-      throw new Error("The cap must be an amount or a prior year plus an increase.");
-    }
-  }
-  for (const t of input.tenants) {
-    if (!Number.isSafeInteger(t.squareFeet) || t.squareFeet < 0 || t.squareFeet > MAX_AREA) throw new Error(`Tenant "${t.name}": square feet must be a whole number, zero or more.`);
-    if (t.fixedShareBp !== void 0 && (!Number.isSafeInteger(t.fixedShareBp) || t.fixedShareBp < 0 || t.fixedShareBp > 1e4)) {
-      throw new Error(`Tenant "${t.name}": a fixed share must be a percentage from 0 to 100.`);
-    }
-    assertCents(t.estimatesPaid, `estimates paid by "${t.name}"`);
-  }
-}
-function grossUpFactorText(factor, places = 4) {
-  const scale = 10n ** BigInt(places);
-  const n = BigInt(factor.numerator) * scale;
-  const d2 = BigInt(factor.denominator);
-  let q = n / d2;
-  if (2n * (n % d2) >= d2) q += 1n;
-  const whole = q / scale;
-  const frac = (q % scale).toString().padStart(places, "0");
-  return places > 0 ? `${whole}.${frac}` : `${whole}`;
-}
-function computeCamGrossUp(input) {
-  validate2(input);
-  const { num, den, applies } = rawFactor(input);
-  const variableIdx = input.lines.flatMap((l, i) => l.variable ? [i] : []);
-  const grossed = grossUpVariable(variableIdx.map((i) => input.lines[i].amount), num, den);
-  const grossedUp = input.lines.map((l) => l.amount);
-  variableIdx.forEach((li, k) => {
-    grossedUp[li] = grossed.lines[k];
-  });
-  const controllableIdx = input.lines.flatMap((l, i) => l.controllable ? [i] : []);
-  const controllable = sum(controllableIdx.map((i) => grossedUp[i]));
-  const capAmount = input.cap ? capAmountOf(input.cap) : null;
-  const capReduction = capAmount === null ? 0 : Math.max(0, controllable - capAmount);
-  const reductions = input.lines.map(() => 0);
-  if (capReduction > 0) {
-    const parts = allocate(capReduction, controllableIdx.map((i) => grossedUp[i]));
-    controllableIdx.forEach((li, k) => {
-      reductions[li] = parts[k];
-    });
-  }
-  const lines = input.lines.map((l, i) => ({
-    ...l,
-    grossedUp: grossedUp[i],
-    capReduction: reductions[i],
-    inPool: grossedUp[i] - reductions[i]
-  }));
-  const pool = sum(lines.map((l) => l.inPool));
-  const split = computeCam({
-    property: input.property,
-    periodStart: input.periodStart ?? "",
-    periodEnd: input.periodEnd ?? "",
-    totalLeasableSqFt: input.totalLeasableSqFt,
-    adminFeeBp: 0,
-    expenses: [{ category: "Grossed-up pool", amount: pool, recoverable: true }],
-    tenants: input.tenants
-  });
-  const tenants = input.tenants.map((t, i) => {
-    const share = split.tenants[i].share;
-    const shareBp = t.fixedShareBp ?? divRound(t.squareFeet * 1e4, input.totalLeasableSqFt);
-    return { ...t, shareBp, share, trueUp: share - t.estimatesPaid };
-  });
-  const fixed = sum(input.lines.filter((l) => !l.variable).map((l) => l.amount));
-  const variableActual = sum(variableIdx.map((i) => input.lines[i].amount));
-  const readings = input.occupiedSqFt.length;
-  const occupied = input.occupiedSqFt.reduce((a, b) => a + BigInt(b), 0n);
-  const scaledArea = BigInt(readings) * BigInt(input.totalLeasableSqFt);
-  const actualBp = Number((occupied * 20000n + scaledArea) / (2n * scaledArea));
-  const result = {
-    input,
-    occupancy: { readings, actualBp, applies },
-    factor: { numerator: Number(num), denominator: Number(den) },
-    lines,
-    totals: {
-      fixed,
-      variableActual,
-      variableGrossedUp: grossed.total,
-      increase: grossed.total - variableActual,
-      actual: fixed + variableActual,
-      controllable,
-      capAmount,
-      capReduction,
-      wholePoolGrossedUp: mulDivRound2(fixed + variableActual, num, den)
-    },
-    pool,
-    unleased: split.landlordShare,
-    tenants
-  };
-  return { ...result, checks: verifyCamGrossUp(result) };
-}
-function withinCent2(amount, base, num, den) {
-  const diff = BigInt(amount) * den - BigInt(base) * num;
-  return (diff < 0n ? -diff : diff) < den;
-}
-function verifyCamGrossUp(r) {
-  const input = r.input;
-  const checks = new CheckList();
-  const area = input.totalLeasableSqFt;
-  const target = BigInt(input.grossUpBp) * BigInt(input.occupiedSqFt.length) * BigInt(area);
-  const occupiedScaled = input.occupiedSqFt.reduce((a, b) => a + BigInt(b), 0n) * 10000n;
-  const applies = occupiedScaled < target;
-  const factorOk = !applies || occupiedScaled > 0n;
-  const num = applies && factorOk ? target : 1n;
-  const den = applies && factorOk ? occupiedScaled : 1n;
-  const lowest = gcd(num, den);
-  const fixedLines = r.lines.filter((l) => !l.variable);
-  const variableLines = r.lines.filter((l) => l.variable);
-  const controllableLines = r.lines.filter((l) => l.controllable);
-  const fixedActual = sum(fixedLines.map((l) => l.amount));
-  const variableActual = sum(variableLines.map((l) => l.amount));
-  const variableGrossed = sum(variableLines.map((l) => l.grossedUp));
-  checks.cents("expenses-total", "Every line entered is here: fixed + variable lines = total expenses entered", sum(input.lines.map((l) => l.amount)), fixedActual + variableActual);
-  const changed = input.lines.flatMap((l, i) => {
-    const o = r.lines[i];
-    return o && o.category === l.category && o.amount === l.amount && o.variable === l.variable && o.controllable === l.controllable ? [] : [l.category];
-  });
-  checks.that("lines-as-entered", "Each line keeps the amount and the variable and controllable marks entered", changed.length === 0 && r.lines.length === input.lines.length, `Lines changed or missing: ${changed.join(", ") || `${r.lines.length} lines for ${input.lines.length} entered`}`);
-  checks.cents("fixed-not-grossed", "Fixed lines are not grossed up: they enter at their actual amounts", fixedActual, sum(fixedLines.map((l) => l.grossedUp)));
-  checks.equal("factor", "Gross-up factor = gross-up occupancy ÷ actual occupancy (1 when actual is at or above it)", factorOk ? `${num / lowest}/${den / lowest}` : "no actual occupancy", `${r.factor.numerator}/${r.factor.denominator}`);
-  checks.cents("variable-grossed", "Grossed-up variable lines = actual variable × factor, rounded once to the cent", mulDivRound2(variableActual, num, den), variableGrossed);
-  const offLines = variableLines.filter((l) => !withinCent2(l.grossedUp, l.amount, num, den)).map((l) => l.category);
-  checks.that("lines-factor", "Each variable line = its actual amount × factor, to the cent", offLines.length === 0, `Not within a cent of actual × factor: ${offLines.join(", ")}`);
-  let capAmount = null;
-  if (input.cap) {
-    const c = input.cap;
-    capAmount = c.kind === "amount" ? c.amount : mulDivRound2(c.priorYear, 10000n + BigInt(c.increaseBp), 10000n);
-    if (c.kind === "increase") checks.cents("cap-amount", "Cap = prior-year controllable expenses + the allowed increase", capAmount, r.totals.capAmount ?? 0);
-    const controllable = sum(controllableLines.map((l) => l.grossedUp));
-    checks.cents("cap-applied", "Controllable lines in the pool = the lesser of their grossed-up total and the cap", Math.min(controllable, capAmount), sum(controllableLines.map((l) => l.inPool)));
-  }
-  const badLines = r.lines.filter((l) => l.inPool !== l.grossedUp - l.capReduction || l.capReduction < 0 || l.capReduction > l.grossedUp || l.capReduction !== 0 && (!l.controllable || !input.cap)).map((l) => l.category);
-  checks.that("line-arithmetic", "Each line: grossed up − cap reduction = in pool, with reductions on controllable lines only", badLines.length === 0, `Lines that do not add up: ${badLines.join(", ")}`);
-  const increase = mulDivRound2(variableActual, num - den, den);
-  const capReduction = capAmount === null ? 0 : Math.max(0, sum(controllableLines.map((l) => l.grossedUp)) - capAmount);
-  checks.cents("pool-lines", "Grossed-up pool = the lines in the pool, added line by line", sum(r.lines.map((l) => l.inPool)), r.pool);
-  checks.cents("pool-two-ways", "Grossed-up pool = fixed + actual variable + gross-up increase − cap reduction, from the totals", fixedActual + variableActual + increase - capReduction, r.pool);
-  const t = r.totals;
-  const readingsArea = BigInt(input.occupiedSqFt.length) * BigInt(area);
-  const shownVsWorked = [
-    ["fixed", t.fixed, fixedActual],
-    ["variable actual", t.variableActual, variableActual],
-    ["variable grossed up", t.variableGrossedUp, variableGrossed],
-    ["gross-up increase", t.increase, variableGrossed - variableActual],
-    ["actual expenses", t.actual, fixedActual + variableActual],
-    ["controllable", t.controllable, sum(controllableLines.map((l) => l.grossedUp))],
-    ["cap", t.capAmount, capAmount],
-    ["cap reduction", t.capReduction, capReduction],
-    ["factor on every line", t.wholePoolGrossedUp, mulDivRound2(fixedActual + variableActual, num, den)],
-    ["actual occupancy", r.occupancy.actualBp, Number((occupiedScaled * 2n + readingsArea) / (2n * readingsArea))],
-    ["occupied-area figures", r.occupancy.readings, input.occupiedSqFt.length],
-    ["whether a gross-up applies", Number(r.occupancy.applies), Number(applies)]
-  ];
-  const wrong = shownVsWorked.filter(([, shown, worked]) => shown !== worked).map(([name]) => name);
-  checks.that("summary-totals", "The summary totals match the lines", wrong.length === 0, `Totals that do not match: ${wrong.join(", ")}`);
-  const whole = 10000n * BigInt(area);
-  const weights = input.tenants.map((t2) => t2.fixedShareBp !== void 0 ? BigInt(t2.fixedShareBp) * BigInt(area) : BigInt(t2.squareFeet) * 10000n);
-  const tenantWeight = weights.reduce((a, b) => a + b, 0n);
-  checks.cents("pool-allocated", "Tenant shares + unleased remainder = grossed-up pool", r.pool, sum(r.tenants.map((t2) => t2.share)) + r.unleased);
-  r.tenants.forEach((t2, i) => {
-    const w = weights[i] ?? 0n;
-    checks.that(`share-${i + 1}`, `${t2.name}: share = pool × pro rata share, to the cent`, withinCent2(t2.share, r.pool, w, whole), `${t2.name}'s share is not within a cent of the pool × its share of the building`);
-  });
-  const unleasedWeight = tenantWeight >= whole ? 0n : whole - tenantWeight;
-  checks.that("unleased-share", "Unleased remainder = pool × unleased share, to the cent", withinCent2(r.unleased, r.pool, unleasedWeight, whole), "The unleased remainder is not within a cent of the pool × the unleased share");
-  r.tenants.forEach((t2, i) => {
-    checks.cents(`trueup-${i + 1}`, `${t2.name}: share − estimates paid = true-up`, t2.share - t2.estimatesPaid, t2.trueUp);
-  });
-  checks.that("tenants-complete", "Every tenant entered has a share", r.tenants.length === input.tenants.length, `${input.tenants.length} tenants entered, ${r.tenants.length} shares`);
-  checks.that("shares-within-100", "Tenant shares do not exceed 100% of the building", tenantWeight <= whole, "The tenants' shares add up to more than the whole building");
-  const leased = input.tenants.reduce((a, t2) => a + t2.squareFeet, 0);
-  checks.that("area-within-total", "Leased area does not exceed total leasable area", leased <= area, `${leased} sq ft leased of ${area}`);
-  const over = input.occupiedSqFt.filter((x) => x > area).length;
-  checks.that("occupancy-within-total", "Occupied area does not exceed total leasable area", over === 0, `${over} occupied-area figure(s) above ${area} sq ft`);
-  checks.that("grossup-applies", "Actual occupancy is below the gross-up occupancy, so variable lines are grossed up", applies, "Actual occupancy is at or above the gross-up occupancy: no gross-up applies and variable lines enter at their actual amounts", "warning");
-  checks.that("variable-marked", "At least one line is marked variable", variableLines.length > 0, "No line is marked variable, so nothing is grossed up", "warning");
-  if (input.cap) checks.that("cap-has-lines", "The cap has controllable lines to apply to", controllableLines.length > 0, "A cap was entered but no line is marked controllable, so the cap changes nothing", "warning");
-  const billed = sum(r.tenants.map((t2) => t2.share));
-  checks.that("no-over-recovery", "Tenant shares total no more than the actual expenses before gross-up", billed <= fixedActual + variableActual, `Tenant shares total ${formatUSD(billed)} against ${formatUSD(fixedActual + variableActual)} of actual expenses`, "warning");
-  if (input.periodStart && input.periodEnd) checks.that("period-valid", "Period end is after period start", input.periodEnd > input.periodStart, void 0, "warning");
-  return checks.all;
-}
-
-// packages/core/src/property/expenseStop.ts
-var MAX_AREA2 = 1e9;
-function gcd2(a, b) {
-  while (b !== 0n) [a, b] = [b, a % b];
-  return a;
-}
-function mulDivRound3(a, num, den) {
   if (den === 0n) throw new Error("division by zero");
   const n = BigInt(a) * num;
   const negative = n < 0n !== den < 0n;
@@ -637,8 +507,8 @@ function factorOf(grossUpBp, area, occupied) {
   if (actual === 0n) throw new Error("Occupied area is zero for a year, so there is no actual occupancy to gross up from. Enter the occupied square feet.");
   return { num: target, den: actual, applies: true };
 }
-function grossUpVariable2(amounts, num, den) {
-  const total = mulDivRound3(sum(amounts), num, den);
+function grossUpVariable(amounts, num, den) {
+  const total = mulDivRound2(sum(amounts), num, den);
   const exact = amounts.map((a) => BigInt(a) * num);
   const floors = exact.map((e) => e / den);
   let leftover = BigInt(total) - floors.reduce((a, b) => a + b, 0n);
@@ -654,7 +524,7 @@ function adjustYear(amounts, variable, num, den) {
   const idx = variable.flatMap((v, i) => v ? [i] : []);
   const out = [...amounts];
   if (idx.length === 0) return out;
-  const g = grossUpVariable2(idx.map((i) => amounts[i]), num, den);
+  const g = grossUpVariable(idx.map((i) => amounts[i]), num, den);
   idx.forEach((li, k) => {
     out[li] = g.lines[k];
   });
@@ -662,7 +532,7 @@ function adjustYear(amounts, variable, num, den) {
 }
 function validate3(input) {
   const area = input.totalLeasableSqFt;
-  if (!Number.isSafeInteger(area) || area <= 0 || area > MAX_AREA2) throw new Error("Total leasable area must be a positive whole number of square feet.");
+  if (!Number.isSafeInteger(area) || area <= 0 || area > MAX_AREA) throw new Error("Total leasable area must be a positive whole number of square feet.");
   const b = input.base;
   if (b.kind === "stop-per-sqft") {
     assertCents(b.centsPerSqFt, "stop per square foot");
@@ -677,7 +547,7 @@ function validate3(input) {
     const g = input.grossUp;
     if (!Number.isSafeInteger(g.grossUpBp) || g.grossUpBp <= 0 || g.grossUpBp > 1e4) throw new Error("Gross-up occupancy must be a percentage above 0 and no more than 100.");
     for (const [v, which] of [[g.baseOccupiedSqFt, "base year"], [g.currentOccupiedSqFt, "comparison year"]]) {
-      if (!Number.isSafeInteger(v) || v < 0 || v > MAX_AREA2) throw new Error(`Occupied area for the ${which} must be a whole number of square feet, zero or more.`);
+      if (!Number.isSafeInteger(v) || v < 0 || v > MAX_AREA) throw new Error(`Occupied area for the ${which} must be a whole number of square feet, zero or more.`);
     }
   }
   if (input.lines.length === 0) throw new Error("Enter at least one expense line.");
@@ -688,7 +558,7 @@ function validate3(input) {
   }
   if (input.tenants.length === 0) throw new Error("Enter at least one tenant.");
   for (const t of input.tenants) {
-    if (!Number.isSafeInteger(t.squareFeet) || t.squareFeet < 0 || t.squareFeet > MAX_AREA2) throw new Error(`Tenant "${t.name}": square feet must be a whole number, zero or more.`);
+    if (!Number.isSafeInteger(t.squareFeet) || t.squareFeet < 0 || t.squareFeet > MAX_AREA) throw new Error(`Tenant "${t.name}": square feet must be a whole number, zero or more.`);
     if (t.fixedShareBp !== void 0 && (!Number.isSafeInteger(t.fixedShareBp) || t.fixedShareBp < 0 || t.fixedShareBp > 1e4)) {
       throw new Error(`Tenant "${t.name}": a fixed share must be a percentage from 0 to 100.`);
     }
@@ -702,7 +572,7 @@ function occupancyBp(occupied, area) {
   return Number((BigInt(occupied) * 20000n + BigInt(area)) / (2n * BigInt(area)));
 }
 function yearOf(actual, adjusted, f, occupied, area) {
-  const g = gcd2(f.num, f.den);
+  const g = gcd(f.num, f.den);
   return {
     occupancyBp: occupied === null ? null : occupancyBp(occupied, area),
     factor: { numerator: Number(f.num / g), denominator: Number(f.den / g) },
@@ -764,7 +634,7 @@ function computeExpenseStop(input) {
   };
   return { ...result, checks: verifyExpenseStop(result) };
 }
-function withinCent3(amount, base, num, den) {
+function withinCent(amount, base, num, den) {
   const diff = BigInt(amount) * den - BigInt(base) * num;
   return (diff < 0n ? -diff : diff) < den;
 }
@@ -784,7 +654,7 @@ function verifyExpenseStop(r) {
   const fb = factor(isBaseYear ? g?.baseOccupiedSqFt : void 0);
   const fc = factor(g?.currentOccupiedSqFt);
   const lowest = (f) => {
-    const d2 = gcd2(f.num, f.den);
+    const d2 = gcd(f.num, f.den);
     return `${f.num / d2}/${f.den / d2}`;
   };
   checks.that(
@@ -809,19 +679,19 @@ function verifyExpenseStop(r) {
   checks.cents(
     "current-variable",
     "Comparison year variable lines = actual × factor, rounded once to the cent",
-    mulDivRound3(sum(variable.map((l) => l.currentAmount)), fc.num, fc.den),
+    mulDivRound2(sum(variable.map((l) => l.currentAmount)), fc.num, fc.den),
     sum(variable.map((l) => l.currentAdjusted))
   );
-  const offCurrent = variable.filter((l) => !withinCent3(l.currentAdjusted, l.currentAmount, fc.num, fc.den)).map((l) => l.category);
+  const offCurrent = variable.filter((l) => !withinCent(l.currentAdjusted, l.currentAmount, fc.num, fc.den)).map((l) => l.category);
   checks.that("current-lines-factor", "Each comparison year variable line = its actual amount × factor, to the cent", offCurrent.length === 0, `Not within a cent: ${offCurrent.join(", ")}`);
   if (isBaseYear) {
     checks.cents(
       "base-variable",
       "Base year variable lines = actual × factor, rounded once to the cent",
-      mulDivRound3(sum(variable.map((l) => l.baseAmount)), fb.num, fb.den),
+      mulDivRound2(sum(variable.map((l) => l.baseAmount)), fb.num, fb.den),
       sum(variable.map((l) => l.baseAdjusted))
     );
-    const offBase = variable.filter((l) => !withinCent3(l.baseAdjusted, l.baseAmount, fb.num, fb.den)).map((l) => l.category);
+    const offBase = variable.filter((l) => !withinCent(l.baseAdjusted, l.baseAmount, fb.num, fb.den)).map((l) => l.category);
     checks.that("base-lines-factor", "Each base year variable line = its actual amount × factor, to the cent", offBase.length === 0, `Not within a cent: ${offBase.join(", ")}`);
   }
   const b = input.base;
@@ -840,10 +710,10 @@ function verifyExpenseStop(r) {
   const tenantWeight = weights.reduce((a, w) => a + w, 0n);
   checks.cents("excess-allocated", "Tenant shares + unleased remainder = excess", r.excess, sum(r.tenants.map((t) => t.share)) + r.unleased);
   r.tenants.forEach((t, i) => {
-    checks.that(`share-${i + 1}`, `${t.name}: share = excess × pro rata share, to the cent`, withinCent3(t.share, r.excess, weights[i] ?? 0n, whole), `${t.name}'s share is not within a cent of the excess × its share of the building`);
+    checks.that(`share-${i + 1}`, `${t.name}: share = excess × pro rata share, to the cent`, withinCent(t.share, r.excess, weights[i] ?? 0n, whole), `${t.name}'s share is not within a cent of the excess × its share of the building`);
   });
   const unleasedWeight = tenantWeight >= whole ? 0n : whole - tenantWeight;
-  checks.that("unleased-share", "Unleased remainder = excess × unleased share, to the cent", withinCent3(r.unleased, r.excess, unleasedWeight, whole), "The unleased remainder is not within a cent of the excess × the unleased share");
+  checks.that("unleased-share", "Unleased remainder = excess × unleased share, to the cent", withinCent(r.unleased, r.excess, unleasedWeight, whole), "The unleased remainder is not within a cent of the excess × the unleased share");
   r.tenants.forEach((t, i) => {
     checks.cents(`trueup-${i + 1}`, `${t.name}: share − estimates paid = true-up`, t.share - t.estimatesPaid, t.trueUp);
   });
@@ -2749,7 +2619,121 @@ var camCap = {
     }
   ]
 };
-var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
+var percentageRent = {
+  name: "percentage_rent_overage",
+  page: `${SECTION}/percentage-rent-calculator`,
+  section: SECTION,
+  kind: "tool",
+  title: "Percentage rent: overage rent above a natural or stated breakpoint, with tiered rates",
+  description: "Works out a retail tenant’s percentage rent (overage rent) for one lease year: the natural breakpoint (annual base rent ÷ the percentage rate) or the breakpoint the lease states, further bands at their own rates, each month’s net sales (gross sales less excluded sales), the net sales and percentage rent to date each month, the month the breakpoint is passed, what was paid, and the balance. Each band is worked out again from its own start and rate, the bands re-add to net sales, and the year’s rent is checked three ways. Use it when someone asks how much percentage rent a tenant owes, what a natural breakpoint is for a base rent and rate, or how a tiered percentage rent clause works out on a year’s sales. Not for deciding what a lease counts as gross sales or excludes, and not for prorating a breakpoint for a short year (give the prorated figure as a stated breakpoint).",
+  question: "A tenant pays $8,000 a month base rent and 6% over the natural breakpoint, 4% over $2 million. Sales were about $2.15 million net for the year and they paid $25,000. What do they still owe?",
+  inputs: [
+    { name: "baseRent", kind: "amount", label: "Base rent", description: 'The base rent, a month’s or a year’s as "baseRentPeriod" says.', required: true },
+    { name: "baseRentPeriod", kind: "choice", label: "Base rent period", description: "monthly (× 12 for the year) or annual.", required: true, choices: ["monthly", "annual"] },
+    { name: "ratePercent", kind: "number", label: "Percentage rate", description: "The rate on net sales above the breakpoint, as a percent, such as 6 or 5.5.", required: true },
+    { name: "breakpoint", kind: "choice", label: "Breakpoint", description: 'natural (annual base rent ÷ the rate) or stated (the lease’s own figure, given in "statedBreakpoint").', required: true, choices: ["natural", "stated"] },
+    { name: "statedBreakpoint", kind: "amount", label: "Stated breakpoint", description: 'Only with breakpoint "stated": the annual net sales figure the lease names.', required: false },
+    { name: "grossSales", kind: "amounts", label: "Gross sales by month", description: 'Each month’s gross sales in order, like ["140,000.00", "135,500.00"]. At most 13.', required: true },
+    { name: "excluded", kind: "amounts", label: "Excluded sales by month", description: "Optional. Each month’s sales the lease excludes (returns, sales tax collected), one for each month; zero when not given.", required: false },
+    { name: "paid", kind: "amounts", label: "Percentage rent paid by month", description: "Optional. Percentage rent paid for each month, one for each month; zero when not given.", required: false },
+    { name: "bandStarts", kind: "amounts", label: "Further band starts", description: 'Optional. For a tiered rate: the net sales each further band starts above, in rising order, like ["2,000,000.00"].', required: false },
+    { name: "bandRates", kind: "text", label: "Further band rates", description: 'Optional, with "bandStarts": each further band’s rate as a percent, comma separated, one for each start, like "4" or "5, 3".', required: false },
+    { name: "leaseYear", kind: "text", label: "Lease year", description: "Optional. The lease year’s name, such as 2025, for the result’s heading.", required: false },
+    { name: "tenant", kind: "text", label: "Tenant", description: "Optional. The tenant’s name, for the result’s heading.", required: false }
+  ],
+  limits: "site",
+  notAdvice: "Mathproven calculates from the base rent, rates, breakpoint and sales given; it does not decide what a lease counts as sales, excludes, or which breakpoint it sets.",
+  run({ values }) {
+    const base = cents(values.baseRent);
+    if (base === void 0) throw new AgentInputError('"baseRent" is needed.');
+    const period = String(values.baseRentPeriod ?? "");
+    if (period !== "monthly" && period !== "annual") throw new AgentInputError('"baseRentPeriod" must be monthly or annual.');
+    const kind = String(values.breakpoint ?? "");
+    if (kind !== "natural" && kind !== "stated") throw new AgentInputError('"breakpoint" must be natural or stated.');
+    const stated = cents(values.statedBreakpoint);
+    if (kind === "stated" && stated === void 0) throw new AgentInputError('"statedBreakpoint" is needed when "breakpoint" is stated.');
+    const gross = Array.isArray(values.grossSales) ? values.grossSales : [];
+    if (gross.length === 0) throw new AgentInputError('"grossSales" needs at least one month’s amount.');
+    const list = (name) => {
+      const v = values[name];
+      const a = Array.isArray(v) ? v : [];
+      if (a.length > 0 && a.length !== gross.length) throw new AgentInputError(`"${name}" has ${a.length} amounts for ${gross.length} months: give one for each month, or none.`);
+      return a;
+    };
+    const excluded = list("excluded");
+    const paid = list("paid");
+    const starts = Array.isArray(values.bandStarts) ? values.bandStarts : [];
+    const rateTexts = (text(values.bandRates) ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
+    if (rateTexts.length !== starts.length) throw new AgentInputError(`"bandStarts" has ${starts.length} starts and "bandRates" ${rateTexts.length} rates: give one rate for each start.`);
+    const rate = percentValue(values.ratePercent, "The percentage rate", true);
+    const r = computePercentageRent({
+      tenant: text(values.tenant) ?? "",
+      leaseYear: text(values.leaseYear) ?? "Lease year",
+      baseRent: base,
+      baseRentPeriod: period,
+      breakpoint: kind,
+      ...kind === "stated" ? { statedBreakpoint: stated } : {},
+      rateBp: rate,
+      tiers: starts.map((from, i) => ({ from, rateBp: percentValue(rateTexts[i], `Band ${i + 2}'s rate`, true) })),
+      months: gross.map((g, i) => ({ label: `Month ${i + 1}`, grossSales: g, excluded: excluded[i] ?? 0, paid: paid[i] ?? 0 }))
+    });
+    const t = r.totals;
+    const bands = r.bands.map((b) => `${formatUSD(b.sales)} at ${formatPercentBp(b.rateBp)} = ${formatUSD(b.rent)}`).join(", ");
+    const passed = r.crossedIn ? `passed in ${r.crossedIn}` : "not passed";
+    return {
+      summary: `Annual base rent ${formatUSD(r.annualBaseRent)}; natural breakpoint ${formatUSD(r.naturalBreakpoint)}; breakpoint used (${kind}) ${formatUSD(r.breakpoint)}, ${passed}. Net sales ${formatUSD(t.netSales)} (gross ${formatUSD(t.grossSales)} less ${formatUSD(t.excluded)} excluded). By band: ${bands}. Percentage rent ${formatUSD(t.percentageRent)}; paid ${formatUSD(t.paid)}; ${dueOrCredit(t.balance)}. Total rent ${formatUSD(t.totalRent)}.`,
+      tables: [
+        {
+          name: "Bands",
+          rows: [
+            ["Net sales", "Rate", "Net sales in band", "Percentage rent"],
+            ["At or under the breakpoint", "0.00%", d(t.belowBreakpoint), d(0)],
+            ...r.bands.map((b) => [b.to === null ? `Over ${d(b.from)}` : `${d(b.from)} to ${d(b.to)}`, formatPercentBp(b.rateBp), d(b.sales), d(b.rent)]),
+            ["Total", "", d(t.netSales), d(t.percentageRent)]
+          ]
+        },
+        {
+          name: "Months",
+          rows: [
+            ["Month", "Gross sales", "Excluded", "Net sales", "Net sales to date", "Percentage rent to date", "Added this month", "Paid"],
+            ...r.months.map((m) => [m.label, d(m.grossSales), d(m.excluded), d(m.netSales), d(m.netToDate), d(m.rentToDate), d(m.earned), d(m.paid)]),
+            ["Total", d(t.grossSales), d(t.excluded), d(t.netSales), "", "", d(t.percentageRent), d(t.paid)]
+          ]
+        }
+      ],
+      checks: r.checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: $8,000.00 a month base rent, 6% over the natural breakpoint and 4% over $2,000,000.00, twelve months",
+      args: {
+        baseRent: "8,000.00",
+        baseRentPeriod: "monthly",
+        ratePercent: "6",
+        breakpoint: "natural",
+        grossSales: ["140,000.00", "135,500.00", "158,250.00", "162,000.00", "171,400.00", "168,900.00", "175,300.00", "182,650.00", "166,200.00", "179,800.00", "228,400.00", "318,763.45"],
+        excluded: ["2,100.00", "1,800.00", "2,400.00", "2,250.00", "2,600.00", "2,350.00", "2,700.00", "2,900.00", "2,450.00", "2,750.00", "3,600.00", "5,400.00"],
+        paid: ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "10,000.00", "15,000.00"],
+        bandStarts: ["2,000,000.00"],
+        bandRates: "4",
+        leaseYear: "2025",
+        tenant: "Harbor Books"
+      },
+      verified: true,
+      contains: [
+        "natural breakpoint $1,600,000.00",
+        "passed in Month 10",
+        "$400,000.00 at 6.00% = $24,000.00",
+        "$153,863.45 at 4.00% = $6,154.54",
+        "Percentage rent $30,154.54; paid $25,000.00; $5,154.54 due",
+        "Total rent $126,154.54",
+        "| Month 12 | 318763.45 | 5400.00 | 313363.45 | 2153863.45 | 30154.54 | 15724.54 | 15000.00 |"
+      ]
+    }
+  ]
+};
+var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, percentageRent, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
 var PROPERTY_MANAGEMENT_NOT_FOR_AGENTS = [];
 
 export {

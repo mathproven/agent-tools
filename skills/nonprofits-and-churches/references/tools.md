@@ -179,3 +179,31 @@ Inputs:
 - `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
 
 Mathproven gives fees only, not legal or tax advice. Fees change; the linked official source has the full schedule. Mathproven is not affiliated with any agency whose fees are cited here.
+
+## Charity registration exemptions by state: contribution thresholds and exempt classes (`charity_registration_exemptions_by_state`)
+
+Each state's small-charity threshold for charitable solicitation registration, as its statute, rule or charity office draws it: the amount with the source's own boundary words, what is counted, from where (all sources or only within the state) and for which period, any other conditions the source adds, what an exempt organization still files, and the other classes the law exempts (religious organizations, schools and the like); states with no money threshold or no charity registration say so. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs charity_registration_exemptions_by_state --member '<text>'
+```
+
+Inputs:
+- `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
+
+Mathproven gives thresholds only, not legal or tax advice: being under a threshold is only its money test, and whether an exemption applies is in the linked source. Thresholds change. Mathproven is not affiliated with any agency whose rules are cited here.
+
+## Charitable solicitation disclosure statements by state, in the statute's own words (`solicitation_disclosure_statements_by_state`)
+
+The disclosure statement each state's charitable solicitation law has carried on written appeals and receipts, in the official source's own words as read (stored with a hash): fixed wording where the statute prints it, with its blanks named; what the statement must contain where the statute sets contents but no wording; where the source puts it and its format words; and states where the disclosure falls on paid solicitors only or none was found. Each row comes with its citation, official source address and the day it was read; a member with no row is answered as not covered, with the reason, never as a zero.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs solicitation_disclosure_statements_by_state --member '<text>'
+```
+
+Inputs:
+- `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
+
+Mathproven gives the source's words only, not legal advice: who a section reaches and whether it applies to an organization is in the linked source. Statutes change. Mathproven is not affiliated with any agency whose rules are cited here.

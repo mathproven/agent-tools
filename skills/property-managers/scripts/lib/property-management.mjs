@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -8,10 +8,6 @@ import {
   STR_COMPONENT_ROLES,
   STR_PAYOUT_ROLES,
   STR_ROLE_LABELS,
-  isIsoDate,
-  pmCellToCents,
-  pmCellToIsoDate,
-  pmNormalizeHeader,
   reconcileStrPayouts,
   strExtractBankDeposits,
   strExtractPayoutLines,
@@ -38,6 +34,19 @@ import {
   parseCivilDate
 } from "./securityDeposit.mjs";
 import {
+  extractOwnerLedger,
+  guessOwnerLedgerColumns,
+  ownerFeePattern,
+  ownerFeeRateText,
+  ownerStatementTables
+} from "./ownerLedger.mjs";
+import {
+  isIsoDate,
+  pmCellToCents,
+  pmCellToIsoDate,
+  pmNormalizeHeader
+} from "./sheetCells.mjs";
+import {
   CheckList,
   applyRate,
   assertCents,
@@ -60,241 +69,180 @@ function formatPercentBp(bp) {
   return `${bp < 0 ? "-" : ""}${whole}.${frac}%`;
 }
 
-// packages/core/src/property/ownerLedger.ts
-function ownerFeePattern(text2) {
-  const t = text2.trim();
-  if (!t) return void 0;
-  return new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+// packages/core/src/property/percentageRent.ts
+var MAX_MONTHS = 13;
+var MAX_TIERS = 5;
+function divideByRate(annual, rateBp) {
+  return (2n * annual * 10000n + rateBp) / (2n * rateBp);
 }
-var LEDGER_SYNONYMS = {
-  date: ["date", "transaction date", "posted date", "post date", "paid date", "entry date"],
-  description: ["description", "memo", "details", "detail", "payee", "name", "notes", "note", "item"],
-  amount: ["amount", "total", "net amount", "value"],
-  type: ["type", "category", "kind", "account type", "transaction type", "class"]
-};
-function guessLedgerRow(header) {
-  const names = header.map(pmNormalizeHeader);
-  const taken = /* @__PURE__ */ new Set();
-  const find = (role) => {
-    for (const exact of [true, false]) {
-      for (const syn of LEDGER_SYNONYMS[role]) {
-        const i = names.findIndex((n, idx) => !taken.has(idx) && n !== "" && (exact ? n === syn : ` ${n} `.includes(` ${syn} `)));
-        if (i >= 0) {
-          taken.add(i);
-          return i;
-        }
-      }
+function checkRate(bp, what) {
+  if (!Number.isSafeInteger(bp) || bp <= 0 || bp > 1e4) throw new Error(`${what} must be a percentage above 0 and at most 100.`);
+}
+function validate(input) {
+  assertCents(input.baseRent, "base rent");
+  if (input.baseRent < 0) throw new Error("Base rent cannot be negative.");
+  if (input.baseRentPeriod !== "monthly" && input.baseRentPeriod !== "annual") throw new Error("Base rent must be a monthly or an annual figure.");
+  checkRate(input.rateBp, "The percentage rate");
+  if (input.breakpoint === "stated") {
+    if (input.statedBreakpoint === void 0) throw new Error("Enter the breakpoint the lease states, or choose the natural breakpoint.");
+    assertCents(input.statedBreakpoint, "stated breakpoint");
+    if (input.statedBreakpoint < 0) throw new Error("The stated breakpoint cannot be negative.");
+  } else if (input.breakpoint !== "natural") {
+    throw new Error("The breakpoint must be natural or stated.");
+  }
+  const tiers = input.tiers ?? [];
+  if (tiers.length > MAX_TIERS) throw new Error(`At most ${MAX_TIERS} further bands can be worked out.`);
+  tiers.forEach((t, i) => {
+    assertCents(t.from, `the start of band ${i + 2}`);
+    checkRate(t.rateBp, `The rate of band ${i + 2}`);
+  });
+  if (!Array.isArray(input.months) || input.months.length === 0) throw new Error("Enter at least one month of sales.");
+  if (input.months.length > MAX_MONTHS) throw new Error(`At most ${MAX_MONTHS} months make one lease year here.`);
+  input.months.forEach((m, i) => {
+    const name = m.label || `Month ${i + 1}`;
+    assertCents(m.grossSales, `gross sales for ${name}`);
+    assertCents(m.excluded, `excluded sales for ${name}`);
+    assertCents(m.paid, `percentage rent paid for ${name}`);
+    if (m.grossSales < 0) throw new Error(`Gross sales for ${name} are negative. Enter zero or more.`);
+    if (m.excluded < 0) throw new Error(`Excluded sales for ${name} are negative. Enter zero or more.`);
+    if (m.excluded > m.grossSales) throw new Error(`Excluded sales for ${name} are more than its gross sales.`);
+    if (m.paid < 0) throw new Error(`Percentage rent paid for ${name} is negative. Enter zero or more.`);
+  });
+}
+function bandEdges(breakpoint, rateBp, tiers) {
+  const starts = [{ from: breakpoint, rateBp }, ...tiers];
+  starts.forEach((s, i) => {
+    if (i > 0 && s.from <= starts[i - 1].from) {
+      throw new Error(
+        i === 1 ? `Band 2 starts at ${formatUSD(s.from)}, which is not above the breakpoint of ${formatUSD(breakpoint)}.` : `Band ${i + 1} starts at ${formatUSD(s.from)}, which is not above band ${i}'s start of ${formatUSD(starts[i - 1].from)}.`
+      );
     }
-    return -1;
+  });
+  return starts.map((s, i) => ({ from: s.from, to: i + 1 < starts.length ? starts[i + 1].from : null, rateBp: s.rateBp }));
+}
+var inBand = (sales, from, to) => Math.max(0, (to === null ? sales : Math.min(sales, to)) - from);
+function rentOn(sales, edges) {
+  return sum(edges.map((e) => applyRate(inBand(sales, e.from, e.to), e.rateBp)));
+}
+function computePercentageRent(input) {
+  validate(input);
+  const annualBaseRent = assertCents(input.baseRentPeriod === "monthly" ? input.baseRent * 12 : input.baseRent, "annual base rent");
+  const natural = divideByRate(BigInt(annualBaseRent), BigInt(input.rateBp));
+  if (natural > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("The natural breakpoint is too large to work with.");
+  const naturalBreakpoint = Number(natural);
+  const breakpoint = input.breakpoint === "stated" ? input.statedBreakpoint : naturalBreakpoint;
+  const edges = bandEdges(breakpoint, input.rateBp, input.tiers ?? []);
+  let netToDate = 0;
+  let paidToDate = 0;
+  let prior = 0;
+  let crossedIn = null;
+  const months = input.months.map((m, i) => {
+    const netSales2 = m.grossSales - m.excluded;
+    netToDate = assertCents(netToDate + netSales2, "net sales to date");
+    paidToDate = assertCents(paidToDate + m.paid, "paid to date");
+    const rentToDate = rentOn(netToDate, edges);
+    const earned = rentToDate - prior;
+    prior = rentToDate;
+    if (crossedIn === null && netToDate > breakpoint) crossedIn = m.label || `Month ${i + 1}`;
+    return { ...m, netSales: netSales2, netToDate, rentToDate, earned, paidToDate };
+  });
+  const netSales = sum(months.map((m) => m.netSales));
+  const bands = edges.map((e) => {
+    const sales = inBand(netSales, e.from, e.to);
+    return { ...e, sales, rent: applyRate(sales, e.rateBp) };
+  });
+  const percentageRent2 = sum(bands.map((b) => b.rent));
+  const paid = sum(months.map((m) => m.paid));
+  const result = {
+    input,
+    annualBaseRent,
+    naturalBreakpoint,
+    breakpoint,
+    bands,
+    months,
+    crossedIn,
+    totals: {
+      grossSales: sum(months.map((m) => m.grossSales)),
+      excluded: sum(months.map((m) => m.excluded)),
+      netSales,
+      belowBreakpoint: Math.min(netSales, breakpoint),
+      percentageRent: percentageRent2,
+      paid,
+      balance: percentageRent2 - paid,
+      totalRent: annualBaseRent + percentageRent2
+    }
   };
-  const date = find("date");
-  const amount = find("amount");
-  const type = find("type");
-  const description = find("description");
-  return { date, description, amount, type };
+  return { ...result, checks: verifyPercentageRent(result) };
 }
-function guessOwnerLedgerColumns(rows) {
-  let best = { headerRow: Math.max(0, rows.findIndex((r) => r.some((c) => c.trim() !== ""))), date: -1, description: -1, amount: -1, type: -1 };
-  let bestScore = 1;
-  rows.slice(0, 25).forEach((row, i) => {
-    const g = guessLedgerRow(row);
-    const score = [g.date, g.description, g.amount, g.type].filter((c) => c >= 0).length;
-    if (score > bestScore) {
-      bestScore = score;
-      best = { headerRow: i, ...g };
-    }
+var rateHalfUp = (amount, rateBp) => (2n * amount * rateBp + 10000n) / 20000n;
+function rentAgain(sales, starts) {
+  let total = 0n;
+  starts.forEach((s, i) => {
+    const next = starts[i + 1]?.from;
+    const top = next !== void 0 && next < sales ? next : sales;
+    if (top > s.from) total += rateHalfUp(top - s.from, s.rateBp);
   });
-  return best;
+  return total;
 }
-var AMBIGUOUS_TYPE_WORDS = /\b(payments?|charges?|credits?|debits?|deposits?|checks?|cheques?|refunds?)\b/;
-function ownerLedgerKind(typeText) {
-  const t = pmNormalizeHeader(typeText);
-  if (!t || AMBIGUOUS_TYPE_WORDS.test(t)) return void 0;
-  if (/\b(distribution|distributions|draw|draws|owner payout|owner disbursement)\b/.test(t)) return "distribution";
-  if (/\b(expense|expenses|bill|bills|repair|repairs|cost|costs)\b/.test(t)) return "expense";
-  if (/\b(income|rent|revenue|receipt|receipts|collected)\b/.test(t)) return "income";
-  return void 0;
-}
-var DISTRIBUTION_WORDS = /\b(owner (draw|distribution|payout|payment|disbursement)|distribution)\b/i;
-function ownerLedgerSkipChecks(skipped, dismissed = []) {
-  if (skipped.length === 0) return [{ id: "ledger-skipped", label: "Every row in the ledger file was imported", passed: true, severity: "error" }];
-  const out = new Set(dismissed);
-  return skipped.map((s) => {
-    if (s.kind === "zero") return { id: `ledger-row-${s.rowNumber}`, label: `Row ${s.rowNumber} of the ledger file has an amount`, passed: false, severity: "warning", detail: "zero amount; not imported" };
-    if (s.kind === "type-skip" || out.has(s.rowNumber)) return { id: `ledger-row-${s.rowNumber}`, label: `Row ${s.rowNumber} of the ledger file was left out by your choice`, passed: false, severity: "warning", detail: s.reason };
-    return { id: `ledger-row-${s.rowNumber}`, label: `Row ${s.rowNumber} of the ledger file was imported`, passed: false, severity: "error", detail: `not imported: ${s.reason}` };
-  });
-}
-function isUnusedLedgerRow(row, mapping) {
-  const cell = (col) => col >= 0 ? (row[col] ?? "").trim() : "";
-  if (row.every((c) => c.trim() === "")) return true;
-  return !cell(mapping.date) && !cell(mapping.description) && /^0*(\.0*)?$/.test(cell(mapping.amount));
-}
-var rowList = (rows) => `${rows.length === 1 ? "row" : "rows"} ${rows.slice(0, 8).join(", ")}${rows.length > 8 ? ", …" : ""}`;
-function extractOwnerLedger(rows, mapping, options = {}) {
-  if (mapping.date < 0) throw new Error("Choose which column holds the date.");
-  if (mapping.amount < 0) throw new Error("Choose which column holds the amount.");
-  const cell = (row, col) => col >= 0 ? (row[col] ?? "").trim() : "";
-  const typeMap = options.typeMap ?? {};
-  const parsed = [];
-  const skipped = [];
-  const unknown = /* @__PURE__ */ new Map();
-  rows.forEach((row, index) => {
-    if (index <= mapping.headerRow || isUnusedLedgerRow(row, mapping)) return;
-    const rawDate = cell(row, mapping.date);
-    const rawAmount = cell(row, mapping.amount);
-    const rowNumber = index + 1;
-    if (!rawDate) return void skipped.push({ rowNumber, kind: "date", reason: "no date" });
-    if (!rawAmount) return void skipped.push({ rowNumber, kind: "amount", reason: "no amount" });
-    let date;
-    let amount;
-    try {
-      date = pmCellToIsoDate(rawDate, options.dateOrder ?? "mdy");
-    } catch {
-      return void skipped.push({ rowNumber, kind: "date", reason: `the date "${rawDate}" could not be read` });
-    }
-    try {
-      amount = pmCellToCents(rawAmount, { crIsNegative: false });
-    } catch {
-      return void skipped.push({ rowNumber, kind: "amount", reason: `the amount "${rawAmount}" could not be read` });
-    }
-    if (amount === 0) return void skipped.push({ rowNumber, kind: "zero", reason: "zero amount" });
-    const description = cell(row, mapping.description);
-    if (mapping.type >= 0) {
-      const typeText = cell(row, mapping.type);
-      const key = pmNormalizeHeader(typeText);
-      const chosen = Object.prototype.hasOwnProperty.call(typeMap, key) ? typeMap[key] : void 0;
-      const kind = chosen ?? ownerLedgerKind(typeText);
-      if (kind === "skip") return void skipped.push({ rowNumber, kind: "type-skip", reason: typeText ? `rows of type "${typeText}" are left out` : "rows with no type are left out" });
-      if (!kind) {
-        const seen = unknown.get(key);
-        if (seen) seen.rows += 1;
-        else unknown.set(key, { key, text: typeText, rows: 1 });
-        return void skipped.push({ rowNumber, kind: "type", reason: typeText ? `the type "${typeText}" is not recognized as income, expense, or distribution` : "no type" });
-      }
-      parsed.push({ rowNumber, date, description, amount, kind, hasType: true });
-    } else {
-      const kind = amount > 0 ? "income" : DISTRIBUTION_WORDS.test(description) ? "distribution" : "expense";
-      parsed.push({ rowNumber, date, description, amount, kind, hasType: false });
-    }
-  });
-  const typedOut = parsed.filter((p) => p.hasType && p.kind !== "income");
-  const negativeRows = typedOut.filter((p) => p.amount < 0).map((p) => p.rowNumber);
-  const positiveRows = typedOut.filter((p) => p.amount > 0).map((p) => p.rowNumber);
-  const fixed = options.outflowSign === "negative" || options.outflowSign === "positive" ? options.outflowSign : null;
-  const outflowSign = fixed ?? (typedOut.length === 0 ? "none" : negativeRows.length && positiveRows.length ? "mixed" : negativeRows.length ? "negative" : "positive");
-  const outflowSignFrom = fixed ? "option" : "file";
-  const unknownTypes = [...unknown.values()];
-  const dismissed = options.dismissedRows ?? [];
+function verifyPercentageRent(r) {
+  const input = r.input;
   const checks = new CheckList();
-  checks.addAll(ownerLedgerSkipChecks(skipped, dismissed));
-  if (outflowSign === "mixed") {
-    checks.that(
-      "ledger-signs",
-      "Expense and distribution rows are all written with the same sign",
-      false,
-      `${rowList(negativeRows)} ${negativeRows.length === 1 ? "is" : "are"} negative and ${rowList(positiveRows)} ${positiveRows.length === 1 ? "is" : "are"} positive, so the file does not show which is the normal way and which is a refund or reversal. Nothing was imported. Choose how this file writes expenses.`
-    );
-    return { income: [], expenses: [], distributions: [], skipped, placed: [], outflowSign, outflowSignFrom, reversals: [], unknownTypes, checks: checks.all };
-  }
-  const income = [];
-  const expenses = [];
-  const distributions = [];
-  const placed = [];
-  const reversals = [];
-  for (const p of parsed) {
-    let amount = p.amount;
-    if (p.kind !== "income" && (!p.hasType || outflowSign === "negative")) amount = -amount;
-    const entry = { date: p.date, description: p.description, amount };
-    if (p.kind === "income") income.push(entry);
-    else if (p.kind === "expense") expenses.push(entry);
-    else distributions.push(entry);
-    const place = { rowNumber: p.rowNumber, kind: p.kind, amount };
-    placed.push(place);
-    if (p.kind !== "income" && p.hasType && amount < 0) reversals.push(place);
-  }
-  const extract = { income, expenses, distributions, skipped, placed, outflowSign, outflowSignFrom, reversals, unknownTypes, checks: [] };
-  if (reversals.length) {
-    checks.that(
-      "ledger-reversals",
-      `Every expense and distribution row is written as a ${outflowSign} number`,
-      false,
-      `${rowList(reversals.map((r) => r.rowNumber))} ${reversals.length === 1 ? "is" : "are"} written the other way and ${reversals.length === 1 ? "was" : "were"} imported as a reversal (a negative line that reduces its total)`,
-      "warning"
-    );
-  }
-  checks.addAll(verifyOwnerLedger(rows, mapping, extract));
-  extract.checks = checks.all;
-  return extract;
-}
-function verifyOwnerLedger(rows, mapping, x) {
-  const checks = new CheckList();
-  const seen = /* @__PURE__ */ new Map();
-  for (const n of [...x.placed.map((p) => p.rowNumber), ...x.skipped.map((s) => s.rowNumber)]) seen.set(n, (seen.get(n) ?? 0) + 1);
-  const bad = [];
-  const dataRows = /* @__PURE__ */ new Set();
-  rows.forEach((row, index) => {
-    if (index <= mapping.headerRow || isUnusedLedgerRow(row, mapping)) return;
-    dataRows.add(index + 1);
-    const times = seen.get(index + 1) ?? 0;
-    if (times !== 1) bad.push(`row ${index + 1} is accounted for ${times} time(s)`);
+  const ms = r.months;
+  const t = r.totals;
+  const changed = input.months.flatMap((m, i) => {
+    const o = ms[i];
+    return o && o.label === m.label && o.grossSales === m.grossSales && o.excluded === m.excluded && o.paid === m.paid ? [] : [m.label || `Month ${i + 1}`];
   });
-  for (const n of seen.keys()) if (!dataRows.has(n)) bad.push(`row ${n} is not a data row of the file`);
-  checks.that("ledger-rows", "Every data row of the ledger file is either imported once or listed as left out once", bad.length === 0, bad.slice(0, 5).join("; "));
-  const wrong = [];
-  const typed = mapping.type >= 0;
-  for (const p of x.placed) {
-    let raw;
-    try {
-      raw = pmCellToCents((rows[p.rowNumber - 1]?.[mapping.amount] ?? "").trim(), { crIsNegative: false });
-    } catch {
-      wrong.push(`row ${p.rowNumber}: the cell is not an amount`);
-      continue;
-    }
-    const expected = p.kind === "income" ? raw : !typed || x.outflowSign === "negative" ? -raw : raw;
-    if (BigInt(expected) !== BigInt(p.amount)) wrong.push(`row ${p.rowNumber}: the cell gives ${toDecimal(expected)}, the import holds ${toDecimal(p.amount)}`);
-    else if (!typed && raw > 0 !== (p.kind === "income")) wrong.push(`row ${p.rowNumber}: placed against its sign`);
-    else if (typed && p.kind !== "income" && x.outflowSignFrom === "file" && p.amount < 0) wrong.push(`row ${p.rowNumber}: stored as a reversal although no sign convention was chosen`);
+  checks.that("months-as-entered", "Every month entered is here, in order, with the amounts entered", changed.length === 0 && ms.length === input.months.length, `Months changed or missing: ${changed.join(", ") || `${ms.length} months for ${input.months.length} entered`}`);
+  const annual = input.baseRentPeriod === "monthly" ? BigInt(input.baseRent) * 12n : BigInt(input.baseRent);
+  checks.that("annual-base-rent", input.baseRentPeriod === "monthly" ? "Annual base rent = the monthly base rent × 12" : "Annual base rent = the base rent entered", BigInt(r.annualBaseRent) === annual, `${formatUSD(r.annualBaseRent)} is not the annual base rent`);
+  const natural = (2n * annual * 10000n + BigInt(input.rateBp)) / (2n * BigInt(input.rateBp));
+  checks.that("natural-breakpoint", "Natural breakpoint = annual base rent ÷ the percentage rate, to the cent", BigInt(r.naturalBreakpoint) === natural, `${formatUSD(r.naturalBreakpoint)} is not the annual base rent ÷ the rate`);
+  if (input.breakpoint === "stated") {
+    checks.that("breakpoint", "The breakpoint used is the one the lease states, as entered", r.breakpoint === input.statedBreakpoint, `${formatUSD(r.breakpoint)} is used, not the stated ${formatUSD(input.statedBreakpoint ?? 0)}`);
+  } else {
+    checks.that("breakpoint", "The breakpoint used is the natural breakpoint", BigInt(r.breakpoint) === natural, `${formatUSD(r.breakpoint)} is used, not the natural breakpoint`);
   }
-  checks.that("ledger-amounts", "Every imported amount agrees with its cell in the file, read a second time", wrong.length === 0, wrong.slice(0, 5).join("; "));
-  const lists = [["income", x.income], ["expense", x.expenses], ["distribution", x.distributions]];
-  const off = [];
-  for (const [kind, list] of lists) {
-    const want = x.placed.filter((p) => p.kind === kind).map((p) => p.amount);
-    const have = list.map((e) => e.amount);
-    const total = (values) => values.reduce((a, v) => a + BigInt(v), 0n);
-    if (want.length !== have.length || total(want) !== total(have) || want.some((v, i) => v !== have[i])) off.push(`${kind}: ${want.length} row(s) placed totaling ${total(want)} cents, list holds ${have.length} totaling ${total(have)} cents`);
-  }
-  checks.that("ledger-lists", "The income, expense, and distribution lists hold exactly the imported rows", off.length === 0, off.join("; "));
+  const badMonths = [];
+  let running = 0n;
+  let paidRunning = 0n;
+  ms.forEach((m, i) => {
+    running += BigInt(m.grossSales) - BigInt(m.excluded);
+    paidRunning += BigInt(m.paid);
+    if (m.netSales !== m.grossSales - m.excluded || m.netSales < 0 || BigInt(m.netToDate) !== running || BigInt(m.paidToDate) !== paidRunning) badMonths.push(m.label || `Month ${i + 1}`);
+  });
+  checks.that("net-sales", "Each month: net sales = gross sales − excluded, and the net and paid to date run on from the month before", badMonths.length === 0, `Months that do not add up: ${badMonths.join(", ")}`);
+  const starts = [{ from: BigInt(r.breakpoint), rateBp: BigInt(input.rateBp) }, ...(input.tiers ?? []).map((s) => ({ from: BigInt(s.from), rateBp: BigInt(s.rateBp) }))];
+  const net = BigInt(t.netSales);
+  const badBands = r.bands.length !== starts.length ? ["the number of bands"] : r.bands.flatMap((b, i) => {
+    const s = starts[i];
+    const next = starts[i + 1]?.from;
+    const top = next !== void 0 && next < net ? next : net;
+    const sales = top > s.from ? top - s.from : 0n;
+    const ok = BigInt(b.from) === s.from && (b.to === null ? next === void 0 : BigInt(b.to) === next) && BigInt(b.rateBp) === s.rateBp && BigInt(b.sales) === sales && BigInt(b.rent) === rateHalfUp(sales, s.rateBp);
+    return ok ? [] : [`band ${i + 1}`];
+  });
+  checks.that("bands", "Each band's sales are the net sales between its start and the next band's, and its rent is those sales × its rate, to the cent", badBands.length === 0, `Bands that do not match: ${badBands.join(", ")}`);
+  checks.cents("sales-re-added", "Net sales at or under the breakpoint + every band’s sales = the year’s net sales", t.netSales, t.belowBreakpoint + sum(r.bands.map((b) => b.sales)));
+  checks.that("below-breakpoint", "Net sales at or under the breakpoint = the lesser of net sales and the breakpoint", BigInt(t.belowBreakpoint) === (net < BigInt(r.breakpoint) ? net : BigInt(r.breakpoint)), `${formatUSD(t.belowBreakpoint)} is not the lesser of net sales and the breakpoint`);
+  checks.cents("rent-from-bands", "Percentage rent = the bands’ rent added up", sum(r.bands.map((b) => b.rent)), t.percentageRent);
+  checks.that("rent-again", "Percentage rent worked out again from the year’s net sales, band by band in whole numbers", BigInt(t.percentageRent) === rentAgain(net, starts), `${formatUSD(t.percentageRent)} does not match the percentage rent worked out again`);
+  const badToDate = ms.filter((m, i) => BigInt(m.rentToDate) !== rentAgain(BigInt(m.netToDate), starts) || m.earned !== m.rentToDate - (i === 0 ? 0 : ms[i - 1].rentToDate)).map((m) => m.label);
+  checks.that("rent-to-date", "Each month's percentage rent to date is the rule on its net sales to date, and what it adds is that less the month before", badToDate.length === 0, `Months that do not match: ${badToDate.join(", ")}`);
+  checks.cents("earned-adds-up", "What each month adds, added up = the year’s percentage rent", t.percentageRent, sum(ms.map((m) => m.earned)));
+  const firstOver = ms.find((m) => BigInt(m.netToDate) > BigInt(r.breakpoint));
+  checks.that("crossed-in", "The month the breakpoint is passed is the first whose net sales to date are over it", r.crossedIn === (firstOver ? firstOver.label || `Month ${ms.indexOf(firstOver) + 1}` : null), `The breakpoint month shown (${r.crossedIn ?? "none"}) is not the first month over it`);
+  checks.cents("gross-total", "Gross sales total = the months entered, added up", sum(input.months.map((m) => m.grossSales)), t.grossSales);
+  checks.cents("excluded-total", "Excluded total = the months entered, added up", sum(input.months.map((m) => m.excluded)), t.excluded);
+  checks.cents("net-total", "Net sales = gross sales total − excluded total", t.grossSales - t.excluded, t.netSales);
+  checks.that("net-to-date-end", "The last month’s net sales to date = the year’s net sales", (ms[ms.length - 1]?.netToDate ?? -1) === t.netSales, "The last month’s net sales to date do not match the year");
+  checks.cents("paid-total", "Paid total = the months entered, added up", sum(input.months.map((m) => m.paid)), t.paid);
+  checks.cents("balance", "Balance = percentage rent − paid", t.percentageRent - t.paid, t.balance);
+  checks.cents("total-rent", "Total rent = annual base rent + percentage rent", r.annualBaseRent + t.percentageRent, t.totalRent);
+  checks.that("twelve-months", "Twelve months are entered", ms.length === 12, `${ms.length} month(s) are entered, and the breakpoint is a full lease year's`, "warning");
+  checks.that("not-paid-over", "Paid during the year is not more than the percentage rent", t.paid <= t.percentageRent, `${formatUSD(t.paid - t.percentageRent)} more was paid than the year's percentage rent`, "warning");
+  if (input.breakpoint === "natural") checks.that("base-entered", "Base rent is entered", input.baseRent > 0, "Base rent is zero, so the natural breakpoint is zero and every sale is charged the rate", "warning");
   return checks.all;
-}
-function bpText(feeBp) {
-  const whole = Math.floor(feeBp / 100);
-  const frac = feeBp % 100;
-  return frac === 0 ? `${whole}%` : `${whole}.${String(frac).padStart(2, "0").replace(/0$/, "")}%`;
-}
-function ownerFeeRateText(managementFeeBp) {
-  return bpText(managementFeeBp);
-}
-function ownerStatementTables(r) {
-  const d2 = toDecimal;
-  const i = r.input;
-  const lines = (entries, total) => [
-    ["Date", "Description", "Amount"],
-    ...entries.map((e) => [e.date, e.description, d2(e.amount)]),
-    ["", "Total", d2(total)]
-  ];
-  const summary = [
-    ["Owner statement", "Amount"],
-    ["Opening balance", d2(i.openingBalance)],
-    ["Income collected", d2(r.totalIncome)],
-    ["Expenses paid", d2(-r.totalExpenses)],
-    [`Management fee (${bpText(i.managementFeeBp)} of ${d2(r.feeBase)})`, d2(-r.managementFee)],
-    ["Paid to owner", d2(-r.totalDistributions)],
-    ["Closing balance", d2(r.closingBalance)]
-  ];
-  if (i.reserve !== void 0) summary.push(["Reserve held (included in closing balance)", d2(i.reserve)]);
-  return { summary, income: lines(i.income, r.totalIncome), expenses: lines(i.expenses, r.totalExpenses), distributions: lines(i.distributions, r.totalDistributions) };
 }
 
 // packages/core/src/property/ownerStatement.ts
@@ -3325,7 +3273,121 @@ var camCap = {
     }
   ]
 };
-var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
+var percentageRent = {
+  name: "percentage_rent_overage",
+  page: `${SECTION}/percentage-rent-calculator`,
+  section: SECTION,
+  kind: "tool",
+  title: "Percentage rent: overage rent above a natural or stated breakpoint, with tiered rates",
+  description: "Works out a retail tenant’s percentage rent (overage rent) for one lease year: the natural breakpoint (annual base rent ÷ the percentage rate) or the breakpoint the lease states, further bands at their own rates, each month’s net sales (gross sales less excluded sales), the net sales and percentage rent to date each month, the month the breakpoint is passed, what was paid, and the balance. Each band is worked out again from its own start and rate, the bands re-add to net sales, and the year’s rent is checked three ways. Use it when someone asks how much percentage rent a tenant owes, what a natural breakpoint is for a base rent and rate, or how a tiered percentage rent clause works out on a year’s sales. Not for deciding what a lease counts as gross sales or excludes, and not for prorating a breakpoint for a short year (give the prorated figure as a stated breakpoint).",
+  question: "A tenant pays $8,000 a month base rent and 6% over the natural breakpoint, 4% over $2 million. Sales were about $2.15 million net for the year and they paid $25,000. What do they still owe?",
+  inputs: [
+    { name: "baseRent", kind: "amount", label: "Base rent", description: 'The base rent, a month’s or a year’s as "baseRentPeriod" says.', required: true },
+    { name: "baseRentPeriod", kind: "choice", label: "Base rent period", description: "monthly (× 12 for the year) or annual.", required: true, choices: ["monthly", "annual"] },
+    { name: "ratePercent", kind: "number", label: "Percentage rate", description: "The rate on net sales above the breakpoint, as a percent, such as 6 or 5.5.", required: true },
+    { name: "breakpoint", kind: "choice", label: "Breakpoint", description: 'natural (annual base rent ÷ the rate) or stated (the lease’s own figure, given in "statedBreakpoint").', required: true, choices: ["natural", "stated"] },
+    { name: "statedBreakpoint", kind: "amount", label: "Stated breakpoint", description: 'Only with breakpoint "stated": the annual net sales figure the lease names.', required: false },
+    { name: "grossSales", kind: "amounts", label: "Gross sales by month", description: 'Each month’s gross sales in order, like ["140,000.00", "135,500.00"]. At most 13.', required: true },
+    { name: "excluded", kind: "amounts", label: "Excluded sales by month", description: "Optional. Each month’s sales the lease excludes (returns, sales tax collected), one for each month; zero when not given.", required: false },
+    { name: "paid", kind: "amounts", label: "Percentage rent paid by month", description: "Optional. Percentage rent paid for each month, one for each month; zero when not given.", required: false },
+    { name: "bandStarts", kind: "amounts", label: "Further band starts", description: 'Optional. For a tiered rate: the net sales each further band starts above, in rising order, like ["2,000,000.00"].', required: false },
+    { name: "bandRates", kind: "text", label: "Further band rates", description: 'Optional, with "bandStarts": each further band’s rate as a percent, comma separated, one for each start, like "4" or "5, 3".', required: false },
+    { name: "leaseYear", kind: "text", label: "Lease year", description: "Optional. The lease year’s name, such as 2025, for the result’s heading.", required: false },
+    { name: "tenant", kind: "text", label: "Tenant", description: "Optional. The tenant’s name, for the result’s heading.", required: false }
+  ],
+  limits: "site",
+  notAdvice: "Mathproven calculates from the base rent, rates, breakpoint and sales given; it does not decide what a lease counts as sales, excludes, or which breakpoint it sets.",
+  run({ values }) {
+    const base = cents(values.baseRent);
+    if (base === void 0) throw new AgentInputError('"baseRent" is needed.');
+    const period2 = String(values.baseRentPeriod ?? "");
+    if (period2 !== "monthly" && period2 !== "annual") throw new AgentInputError('"baseRentPeriod" must be monthly or annual.');
+    const kind = String(values.breakpoint ?? "");
+    if (kind !== "natural" && kind !== "stated") throw new AgentInputError('"breakpoint" must be natural or stated.');
+    const stated = cents(values.statedBreakpoint);
+    if (kind === "stated" && stated === void 0) throw new AgentInputError('"statedBreakpoint" is needed when "breakpoint" is stated.');
+    const gross = Array.isArray(values.grossSales) ? values.grossSales : [];
+    if (gross.length === 0) throw new AgentInputError('"grossSales" needs at least one month’s amount.');
+    const list = (name) => {
+      const v = values[name];
+      const a = Array.isArray(v) ? v : [];
+      if (a.length > 0 && a.length !== gross.length) throw new AgentInputError(`"${name}" has ${a.length} amounts for ${gross.length} months: give one for each month, or none.`);
+      return a;
+    };
+    const excluded = list("excluded");
+    const paid = list("paid");
+    const starts = Array.isArray(values.bandStarts) ? values.bandStarts : [];
+    const rateTexts = (text(values.bandRates) ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "");
+    if (rateTexts.length !== starts.length) throw new AgentInputError(`"bandStarts" has ${starts.length} starts and "bandRates" ${rateTexts.length} rates: give one rate for each start.`);
+    const rate = percentValue(values.ratePercent, "The percentage rate", true);
+    const r = computePercentageRent({
+      tenant: text(values.tenant) ?? "",
+      leaseYear: text(values.leaseYear) ?? "Lease year",
+      baseRent: base,
+      baseRentPeriod: period2,
+      breakpoint: kind,
+      ...kind === "stated" ? { statedBreakpoint: stated } : {},
+      rateBp: rate,
+      tiers: starts.map((from, i) => ({ from, rateBp: percentValue(rateTexts[i], `Band ${i + 2}'s rate`, true) })),
+      months: gross.map((g, i) => ({ label: `Month ${i + 1}`, grossSales: g, excluded: excluded[i] ?? 0, paid: paid[i] ?? 0 }))
+    });
+    const t = r.totals;
+    const bands = r.bands.map((b) => `${formatUSD(b.sales)} at ${formatPercentBp(b.rateBp)} = ${formatUSD(b.rent)}`).join(", ");
+    const passed = r.crossedIn ? `passed in ${r.crossedIn}` : "not passed";
+    return {
+      summary: `Annual base rent ${formatUSD(r.annualBaseRent)}; natural breakpoint ${formatUSD(r.naturalBreakpoint)}; breakpoint used (${kind}) ${formatUSD(r.breakpoint)}, ${passed}. Net sales ${formatUSD(t.netSales)} (gross ${formatUSD(t.grossSales)} less ${formatUSD(t.excluded)} excluded). By band: ${bands}. Percentage rent ${formatUSD(t.percentageRent)}; paid ${formatUSD(t.paid)}; ${dueOrCredit(t.balance)}. Total rent ${formatUSD(t.totalRent)}.`,
+      tables: [
+        {
+          name: "Bands",
+          rows: [
+            ["Net sales", "Rate", "Net sales in band", "Percentage rent"],
+            ["At or under the breakpoint", "0.00%", d(t.belowBreakpoint), d(0)],
+            ...r.bands.map((b) => [b.to === null ? `Over ${d(b.from)}` : `${d(b.from)} to ${d(b.to)}`, formatPercentBp(b.rateBp), d(b.sales), d(b.rent)]),
+            ["Total", "", d(t.netSales), d(t.percentageRent)]
+          ]
+        },
+        {
+          name: "Months",
+          rows: [
+            ["Month", "Gross sales", "Excluded", "Net sales", "Net sales to date", "Percentage rent to date", "Added this month", "Paid"],
+            ...r.months.map((m) => [m.label, d(m.grossSales), d(m.excluded), d(m.netSales), d(m.netToDate), d(m.rentToDate), d(m.earned), d(m.paid)]),
+            ["Total", d(t.grossSales), d(t.excluded), d(t.netSales), "", "", d(t.percentageRent), d(t.paid)]
+          ]
+        }
+      ],
+      checks: r.checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: $8,000.00 a month base rent, 6% over the natural breakpoint and 4% over $2,000,000.00, twelve months",
+      args: {
+        baseRent: "8,000.00",
+        baseRentPeriod: "monthly",
+        ratePercent: "6",
+        breakpoint: "natural",
+        grossSales: ["140,000.00", "135,500.00", "158,250.00", "162,000.00", "171,400.00", "168,900.00", "175,300.00", "182,650.00", "166,200.00", "179,800.00", "228,400.00", "318,763.45"],
+        excluded: ["2,100.00", "1,800.00", "2,400.00", "2,250.00", "2,600.00", "2,350.00", "2,700.00", "2,900.00", "2,450.00", "2,750.00", "3,600.00", "5,400.00"],
+        paid: ["0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "10,000.00", "15,000.00"],
+        bandStarts: ["2,000,000.00"],
+        bandRates: "4",
+        leaseYear: "2025",
+        tenant: "Harbor Books"
+      },
+      verified: true,
+      contains: [
+        "natural breakpoint $1,600,000.00",
+        "passed in Month 10",
+        "$400,000.00 at 6.00% = $24,000.00",
+        "$153,863.45 at 4.00% = $6,154.54",
+        "Percentage rent $30,154.54; paid $25,000.00; $5,154.54 due",
+        "Total rent $126,154.54",
+        "| Month 12 | 318763.45 | 5400.00 | 313363.45 | 2153863.45 | 30154.54 | 15724.54 | 15000.00 |"
+      ]
+    }
+  ]
+};
+var PROPERTY_MANAGEMENT = [camReconciliation, camGrossUp, camCap, percentageRent, expenseStop, ownerStatements, securityDeposit, strPayouts, camTemplate, ownerTemplate];
 var PROPERTY_MANAGEMENT_NOT_FOR_AGENTS = [];
 
 export {

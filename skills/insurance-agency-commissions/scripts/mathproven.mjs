@@ -1,7 +1,14 @@
-// Mathproven agent tools 0.1.9. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
+import {
+  DILIGENT_SEARCH,
+  checkDsTable,
+  dsExportWords,
+  dsFindings,
+  dsRuleWords
+} from "./lib/surplusLinesDiligentSearch.mjs";
 import {
   AgentInputError,
   INSURANCE_COMMISSIONS,
@@ -23,8 +30,14 @@ import {
   sfWindowText
 } from "./lib/surplusLinesStampingFees.mjs";
 import {
-  REF_US_STATES_DC,
   SURPLUS_LINES_TAX_TABLE,
+  slCheckTable,
+  slPercentText,
+  slRowSources,
+  surplusLinesTaxFindings
+} from "./lib/surplusLinesTax.mjs";
+import {
+  REF_US_STATES_DC,
   civilDayNumber,
   civilFromDayNumber,
   daysInMonth,
@@ -33,12 +46,8 @@ import {
   refCheckTable,
   refIsDay,
   refMemberName,
-  slCheckTable,
-  slPercentText,
-  slRowSources,
-  surplusLinesTaxFindings,
   weekdayName
-} from "./lib/surplusLinesTax.mjs";
+} from "./lib/sourced.mjs";
 import {
   parseCsv,
   pmNormalizeHeader,
@@ -1269,7 +1278,41 @@ var slDueTable = /* @__PURE__ */ (() => ({
     return { ...picked, notes: [...picked.notes, `From ${date}, the next due date is ${e.next.due}, a ${e.nextWeekday}, for ${e.next.covers}, counted two ways.${after}`] };
   }
 }))();
-var AGENT_TABLES = [surplusTax, stampingFees, slDueTable];
+var dsTable = /* @__PURE__ */ (() => ({
+  id: "surplus-lines-diligent-search-by-state",
+  page: "insurance-commissions/surplus-lines-diligent-search-by-state",
+  section: "insurance-commissions",
+  title: "Surplus lines diligent search rules by state",
+  pageTitle: "Surplus Lines Diligent Search Rules by State: declinations, export lists",
+  description: "How many admitted insurers must decline a risk before it is placed with a surplus lines (nonadmitted) insurer in each state, or whether the state names a search with no number, as the state's statute, rule or insurance department states it; whether the state names an export list, the other exemptions its source names, and the record of the search it names. Use it when someone asks how many declinations a state needs for a surplus lines placement, or about its diligent search or diligent effort rule.",
+  question: "How many declinations does New York require before placing coverage with a surplus lines insurer?",
+  subject: "surplus lines diligent search rules, declinations needed, by state",
+  notAdvice: "Mathproven gives the number each source names, not legal advice. It does not say whether a search was enough, whether a placement may be made, or what a broker must file. Rules change; the linked official source has the full wording. Mathproven is not affiliated with any agency or stamping office whose rules are cited here.",
+  memberNoun: STATE_NOUN,
+  memberHelp: STATES_HELP,
+  members: DILIGENT_SEARCH.members,
+  table: DILIGENT_SEARCH,
+  rows: DILIGENT_SEARCH.rows,
+  notCovered: DILIGENT_SEARCH.notCovered,
+  check: once(() => checkDsTable(DILIGENT_SEARCH)),
+  findings: once(() => dsFindings(DILIGENT_SEARCH)),
+  codeOf: (r) => r.code,
+  sources: (r) => [{ citation: r.citation, sourceUrl: r.sourceUrl, checkedOn: r.checkedOn }],
+  rowText: (r) => joinText([
+    `Declinations: ${dsRuleWords(r)}`,
+    r.whoDeclines && `Who declines (our words): ${r.whoDeclines}`,
+    `Rule (our words): ${r.ruleText}`,
+    `Export list: ${dsExportWords(r)}`,
+    r.exemptText && `Exemptions (our summary): ${r.exemptText}`,
+    r.recordText && `Record of the search (our summary): ${r.recordText}`,
+    r.notes && `Notes (our summary): ${r.notes}`
+  ]),
+  dateRule: AS_READ_RULE,
+  pick(code, date) {
+    return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+  }
+}))();
+var AGENT_TABLES = [surplusTax, stampingFees, slDueTable, dsTable];
 function tablePageUrl(t, ref) {
   return `${SITE}/${t.page}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
 }
@@ -1349,6 +1392,16 @@ var EXAMPLES = {
       contains: ["at least $100,000 and less than $250,000", "at least $250,000 and less than $750,000", "at least $750,000", "https://"]
     },
     { label: "Alabama is not covered: its source names no figure", args: { member: "AL" }, verified: true, contains: ["not covered", "names no audited, reviewed, or compiled statement"] }
+  ],
+  "charity-registration-exemptions-by-state": [
+    { label: "Minnesota's threshold, from the page's worked example", args: { member: "MN", date: "2026-12-04" }, verified: true, contains: ["Status: Threshold", "Threshold: $25,000.00", "total contributions in excess of $25,000", "https://"] },
+    { label: "Ohio is read but not compared: it counts gross revenue", args: { member: "OH", date: "2026-12-04" }, verified: true, contains: ["Status: Read, not compared"] },
+    { label: "Montana is not covered: not read", args: { member: "MT", date: "2026-12-04" }, verified: true, contains: ["not covered"] }
+  ],
+  "solicitation-disclosure-statements-by-state": [
+    { label: "Pennsylvania's statement, from the page's worked example", args: { member: "PA", date: "2026-12-09" }, verified: true, contains: ["Status: Fixed wording", "(insert the legal name of the charity as registered with the department)", "Blanks the statute prints", "the Department of State’s toll-free number", "https://"] },
+    { label: "Kansas puts the disclosure on paid solicitors only", args: { member: "KS", date: "2026-12-09" }, verified: true, contains: ["Status: Paid solicitors only"] },
+    { label: "Georgia is not covered: not read", args: { member: "GA", date: "2026-12-09" }, verified: true, contains: ["not covered"] }
   ],
   "charity-registration-fees-by-state": [
     { label: "California's fees, from the page's worked example", args: { member: "CA", date: "2026-12-01" }, verified: true, contains: ["Status: Fees counted", "First registration: $50.00", "$100.00 for between $250,001 and $1 million", "https://"] },
@@ -1433,6 +1486,11 @@ var EXAMPLES = {
     { label: "Tennessee is not covered: not read", args: { member: "TN", date: "2026-12-01" }, verified: true, contains: ["not covered"] },
     { label: "A date before the row was read gets the rule, with no next due date counted", args: { member: "NE", date: "2026-01-01" }, verified: true, contains: ["not covered here"] }
   ],
+  "surplus-lines-diligent-search-by-state": [
+    { label: "The page's worked example: Pennsylvania, three admitted insurers", args: { member: "PA", date: "2026-12-11" }, verified: true, contains: ["Declinations: 3 admitted insurers", "https://"] },
+    { label: "Texas names a search with no number", args: { member: "TX", date: "2026-12-11" }, verified: true, contains: ["A search, no number named"] },
+    { label: "Colorado is not covered: not read", args: { member: "CO", date: "2026-12-11" }, verified: true, contains: ["not covered"] }
+  ],
   "trust-record-retention-by-state": [
     { label: "The page's worked example: Pennsylvania, five years", args: { member: "PA" }, verified: true, contains: ["5 years", "whichever is later"] },
     { label: "A date before the row was read: the earlier rule is not covered", args: { member: "PA", date: "2024-06-30" }, verified: true, contains: ["not covered here"] }
@@ -1487,6 +1545,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...INSURANCE_COMMISSIONS, ...lookupEntries()];
-var names = ["insurance_commission_calculator", "commission_statement_to_excel", "commission_summary_by_carrier", "commission_tracking_template", "commission_expected_vs_paid_reconciliation", "missing_insurance_commission_finder", "producer_commission_split_calculator", "surplus_lines_tax_on_policy_list", "surplus_lines_tax_rates", "surplus_lines_stamping_fees", "surplus_lines_tax_filing_due_dates"];
+var names = ["insurance_commission_calculator", "commission_statement_to_excel", "commission_summary_by_carrier", "commission_tracking_template", "commission_expected_vs_paid_reconciliation", "missing_insurance_commission_finder", "producer_commission_split_calculator", "surplus_lines_tax_on_policy_list", "surplus_lines_tax_rates", "surplus_lines_stamping_fees", "surplus_lines_tax_filing_due_dates", "surplus_lines_diligent_search_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.9", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.10", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
