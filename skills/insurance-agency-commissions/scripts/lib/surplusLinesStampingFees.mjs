@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.10. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -28,6 +28,7 @@ var READ = "2026-11-12";
 var READ_2 = "2026-11-20";
 var READ_3 = "2026-11-21";
 var READ_4 = "2026-11-22";
+var READ_5 = "2026-12-15";
 function src(citation, sourceUrl, checkedOn = READ) {
   return { citation, sourceUrl, checkedOn };
 }
@@ -92,7 +93,7 @@ var ROWS = [
     name: "SLIP+ transaction fee",
     ppm: 1750,
     from: "2027-01-01",
-    on: READ_2,
+    on: READ_5,
     setBy: "The Arkansas Insurance Department, which adopts the SLIP+ for States platform by this bulletin",
     notes: 'Announced: policies and endorsements effective on or after January 1, 2027 are reported through SLIP+ for States, and each transaction there carries 0.175% as the transaction fee "on remitted funds", beside the 4% tax, paid by ACH debit on a quarterly invoice. Policies and endorsements effective earlier stay on the OPTins platform; no fee for them is in the row.'
   }),
@@ -100,7 +101,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 2e3,
     from: null,
-    on: READ_2,
+    on: READ_5,
     setBy: "The Surplus Line Association of Arizona as the Director's contractor; Ariz. Rev. Stat. § 20-167(E) lets the Director allow the contractor to charge it and (G) defines it as a reasonable filing fee, setting no rate",
     alsoRead: [
       src("Surplus Line Association of Arizona, Getting Started (Basics)", "https://www.sla-az.org/html/gettingStarted.html", READ_2),
@@ -113,6 +114,7 @@ var ROWS = [
     ppm: 2500,
     from: "2020-01-01",
     to: "2022-12-31",
+    on: READ_5,
     setBy: "The Stamping Committee of the Surplus Line Association of California, approved by its Board of Directors",
     notes: "The Association's schedule lists 0.25% for January 1, 2020 to December 31, 2022."
   }),
@@ -120,6 +122,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 1800,
     from: "2023-01-01",
+    on: READ_5,
     setBy: "The Stamping Committee of the Surplus Line Association of California, approved by its Board of Directors",
     notes: "The Association's schedule lists 0.18% from January 1, 2023, with no later entry on the day read. The page describes the fee as a percent of premium and lists no flat charge."
   }),
@@ -127,7 +130,7 @@ var ROWS = [
     name: "SLIP+ transaction fee",
     ppm: 1750,
     from: "2025-01-01",
-    on: READ_4,
+    on: READ_5,
     setBy: "The Florida Surplus Lines Service Office, which runs SLIP+ for States under its contract with the Colorado Division of Insurance (the Division's Bulletin B-2.10); the pages do not say who sets the rate",
     alsoRead: [
       src("Colorado Division of Insurance, Revised Bulletin No. B-2.10, Non-Admitted Insurance Premium Tax Reporting (reissued March 5, 2026)", "https://doi.colorado.gov/sites/doi/files/documents/Revised%20Bulletin%20B-2.10%20Surplus%20Lines%20Premium%20Tax%20Reporting%20Final_0.pdf", READ_4),
@@ -140,6 +143,7 @@ var ROWS = [
     ppm: 600,
     from: "2020-04-01",
     to: "2026-06-30",
+    on: READ_5,
     setBy: "The Florida Surplus Lines Service Office (the table does not say; Fla. Stat. § 626.9325, read for the tax table on October 19, 2026, lets the office set a fee of up to 0.3%)",
     notes: "By policy effective date: 0.06% for April 1, 2020 to June 30, 2026. The same table lists flat EMPA surcharges ($2.00 or $4.00 by coverage code) and Citizens and FHCF assessments now at 0%; those depend on the kind of coverage and are not in the row."
   }),
@@ -147,6 +151,7 @@ var ROWS = [
     name: "Service office (FSLSO) service fee",
     ppm: 300,
     from: "2026-07-01",
+    on: READ_5,
     setBy: "The Florida Surplus Lines Service Office (the table does not say; Fla. Stat. § 626.9325, read for the tax table on October 19, 2026, lets the office set a fee of up to 0.3%)",
     notes: "By policy effective date: 0.03% on or after July 1, 2026. The flat EMPA surcharges ($2.00 or $4.00 by coverage code) on the same table depend on the kind of coverage and are not in the row."
   }),
@@ -154,6 +159,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 5e3,
     from: null,
+    on: READ_5,
     rounding: "dollar",
     setBy: "The Surplus Line Association of Idaho as the delegated contractor, approved by the Department of Insurance (IDAPA 18.06.06.014.01)",
     alsoRead: [src("IDAPA 18.06.06.014 (Payment of Stamping Fees)", "https://files.dfm.idaho.gov/dfm-admin-website/rules/current/18/180606.pdf")],
@@ -164,6 +170,7 @@ var ROWS = [
     ppm: 750,
     from: "2019-01-01",
     to: "2022-12-31",
+    on: READ_5,
     rounding: "dollar",
     setBy: "The Surplus Line Association of Illinois (the page does not say who sets it)",
     notes: "The Association's chart lists 0.075% for January 1, 2019 to December 31, 2022. Assessed on premium only, rounded to the nearest whole dollar; returns are handled the same way as additional premium."
@@ -172,6 +179,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 400,
     from: "2023-01-01",
+    on: READ_5,
     rounding: "dollar",
     setBy: "The Surplus Line Association of Illinois (the page does not say who sets it)",
     notes: "The Association's page gives 0.04% for policies effective January 1, 2023 or later. Assessed on premium only, rounded to the nearest whole dollar; returns are handled the same way as additional premium."
@@ -180,6 +188,7 @@ var ROWS = [
     name: "SLIP+ transaction fee",
     ppm: 1750,
     from: "2026-07-01",
+    on: READ_5,
     setBy: "The Commissioner of Insurance, by agreement with the Florida Surplus Lines Service Office under Act 79 of 2025, announced in this bulletin",
     notes: "Policies and endorsements effective on or after July 1, 2026 are reported through SLIP+ for States, each transaction with a fee of 0.175% of total gross premium. Endorsements on earlier policies stay on the Department's existing system; no fee for them is in the row."
   }),
@@ -187,7 +196,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 400,
     from: "2016-10-01",
-    on: READ_2,
+    on: READ_5,
     setBy: "The Association's board of directors (Minn. Stat. § 60A.2085, subd. 7, read for this table on November 12, 2026, says the board sets it and states no rate)",
     notes: "The Association's 2026 instructions give .0004 of the policy premium for all transactions effective on or after October 1, 2016, reported and paid each half year (by August 15 and February 15). A late payment carries a penalty of $250 or 1% of the fees, whichever is greater; the calculator does not add it. No rate for earlier policies was read."
   }),
@@ -195,7 +204,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 2500,
     from: null,
-    on: READ_2,
+    on: READ_5,
     setBy: "The Mississippi Surplus Lines Association (the page does not say who sets it)",
     alsoRead: [src("Mississippi Surplus Lines Association, Producer Procedures Manual, Section III: Overview of Producer Reporting and Payment Procedures", "https://www.msla.org/iii-overview-of-producer-reporting-payment-procedures.html", READ_2)],
     notes: "The Association's manual gives .25% of the gross policy premium plus any policy fee charged, in addition to the 4% premium tax, due each half year (January 30 and July 30). The same page lists a 3% MWUA fee on gross premium and policy fees; that is a separate assessment and is not in the row or added by the calculator. Neither page gives the day the rate began."
@@ -204,6 +213,7 @@ var ROWS = [
     name: "SLIP+ transaction fee",
     ppm: 1750,
     from: "2026-01-01",
+    on: READ_5,
     setBy: "The Commissioner's office (the page names no rule for the fee; Mont. Code Ann. § 33-2-321, read for the tax table, caps a stamping fee at 1%)",
     alsoRead: [src("Montana Commissioner of Securities and Insurance, Montana CSI Adopts SLIP+ for Surplus Lines (September 4, 2025)", "https://csimt.gov/wp-content/uploads/2025/09/SLIP-Announcment-to-Producers-1.pdf")],
     notes: "The page says that starting in 2026, when Montana is the home state, filings and payments go through SLIP+, and a transaction fee of 0.175% calculated on the total premium is charged, due quarterly. The office's announcement of September 4, 2025 gives the day: SLIP+ is adopted effective January 1, 2026, for all Montana policies, and endorsements on policies, effective on or after that day; endorsements on earlier policies stay on the old system, and no fee for them is in the row. The 2.5% fire tax on the same page is a tax on the fire part of the premium and is not in the row."
@@ -213,7 +223,7 @@ var ROWS = [
     ppm: 4e3,
     from: "2017-01-01",
     to: "2022-12-31",
-    on: READ_3,
+    on: READ_5,
     setBy: NC_SET,
     alsoRead: [NC_DOI],
     notes: "0.4% for new and renewal policies effective January 1, 2017 to December 31, 2022 (the Department's page still gives 0.4%; the Association's page gives both rates by date). The fee is on all premium, insurer-imposed fees, and every endorsement entered in SLIP; fees the broker keeps are not included. An endorsement, audit, installment, cancellation or return takes the rate of the policy's inception date. Business effective before 2017 was filed with the Department."
@@ -222,7 +232,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 3e3,
     from: "2023-01-01",
-    on: READ_3,
+    on: READ_5,
     setBy: NC_SET,
     alsoRead: [NC_DOI],
     notes: "0.3% for new and renewal policies effective on or after January 1, 2023, on all premium, insurer-imposed fees, and every endorsement entered in SLIP; fees the broker keeps are not included. An endorsement, audit, installment, cancellation or return takes the rate of the policy's inception date. No later rate was listed on the day read."
@@ -231,6 +241,7 @@ var ROWS = [
     name: "Fee for review of coverage",
     ppm: 4e3,
     from: null,
+    on: READ_5,
     setBy: "The Commissioner of Insurance, by regulation (NAC 685A.370; history: added 1996, last amended by R161-06, effective January 1, 2007)",
     notes: "Each member broker pays the nonprofit organization of surplus lines brokers (NRS 685A.075) 0.4% of the amount subject to tax under NRS 685A.180, per policy, within 30 days of its invoice. The section does not say on which day the 0.4% figure began; it was last amended effective January 1, 2007."
   }),
@@ -239,6 +250,7 @@ var ROWS = [
     ppm: 1500,
     from: "2023-01-01",
     to: "2026-12-31",
+    on: READ_5,
     setBy: "The ELANY Board of Directors",
     notes: "The bulletin lists 0.15% for policies incepting January 1, 2023 through December 31, 2026, and says the fee on an endorsement is the percentage charged on the original policy."
   }),
@@ -246,6 +258,7 @@ var ROWS = [
     name: "ELANY stamping fee",
     ppm: 1700,
     from: "2027-01-01",
+    on: READ_5,
     setBy: "The ELANY Board of Directors (approved the increase; bulletin of September 20, 2026)",
     notes: "Announced: 0.17% for all excess line policies that incept on or after January 1, 2027, and for endorsements on them. The bulletin says the excess line tax stays 3.6%."
   }),
@@ -253,7 +266,7 @@ var ROWS = [
     name: "SLIP+ transaction fee",
     ppm: 1750,
     from: "2024-01-01",
-    on: READ_2,
+    on: READ_5,
     setBy: "The Insurance Commissioner, who adopted the SLIP platform for surplus lines reporting and payment by this bulletin",
     alsoRead: [src("Oklahoma Insurance Department, Surplus Lines Broker FAQs (February 2, 2026)", "https://www.oid.ok.gov/wp-content/uploads/2026/02/260202_Surplus-Lines-Broker-FAQs.pdf", READ_2)],
     notes: "Policies, and endorsements on policies, effective on or after January 1, 2024 are reported through SLIP and charged the 6% tax and a 0.175% transaction fee (the bulletin calls it the SLAS transaction fee; the FAQs of February 2026 call it the SLIP+ transaction fee). The FAQs say flood coverage is exempt from the tax but still pays the fee, and approved exempt insureds pay neither. Earlier policies and their endorsements stay on OPTins; no fee for them is in the row."
@@ -263,7 +276,7 @@ var ROWS = [
     flatCents: 1e3,
     flatMinCents: 1e4,
     from: null,
-    on: READ_2,
+    on: READ_5,
     flatConditions: "the $10.00 is charged on a new or renewal policy, an anniversary billing, or a master certificate, and not on an endorsement",
     setBy: "The Surplus Line Association of Oregon (the page does not say who sets it)",
     notes: "The Association's calculator page gives a flat $10 Surplus Lines Service Charge on a new or renewal policy, an anniversary billing, or a master certificate; none on an endorsement, and none when the pure premium (less fees, charges and taxes) is under $100; no return of it on an endorsement other than a flat cancellation. It says the 2% premium tax and 0.3% State Fire Marshal tax are figured without the service charge. It gives no day the charge began. The State Fire Marshal tax is in the tax rates table as Oregon's second charge."
@@ -272,6 +285,7 @@ var ROWS = [
     name: "Stamping fee (per filing)",
     flatCents: 2e3,
     from: "2017-01-01",
+    on: READ_5,
     flatConditions: "the $20.00 is for a filing received within 45 days of the effective date; $45.00 applies after that",
     setBy: "The PSLA Board of Directors, yearly, approved by the Pennsylvania Insurance Department (PSLA, Stamping Fee Overview)",
     alsoRead: [src("Pennsylvania Surplus Lines Association, Stamping Fee Overview", "https://www.pasla.org/stampingfee_overview.htm")],
@@ -281,15 +295,15 @@ var ROWS = [
     name: "Stamping fee or assessments",
     none: true,
     from: null,
-    on: READ_2,
+    on: READ_5,
     setBy: "The Division of Insurance, whose surplus lines page links this rate sheet for filings made through SLIP+",
-    notes: `The Division's rate sheet lists "Stamping Fee or Assessments: None" beside the 2.5% surplus lines tax. The 0.175%, 0.075% and 0.1% figures on the same sheet are fire taxes on part of the premium for some lines of coverage, not fees, and are not in this row. The sheet gives no date.`
+    notes: `The Division's rate sheet lists "Stamping Fee or Assessments: None" beside the 2.5% surplus lines tax. The 0.175%, 0.075% and 0.1% figures on the same sheet are fire taxes on part of the premium for some lines of coverage, not fees, and are not in this row. The sheet gives no date. SLIP+'s own South Dakota page (read December 15, 2026) lists quarterly due days for SLIP+ transaction fees but gives no South Dakota fee, so this row stands on the Division's sheet.`
   }),
   row("TN", "Tennessee Department of Commerce & Insurance, Surplus Lines Filing Procedures", "https://www.tn.gov/commerce/insurance/types-of-insurance-companies/surplus-lines/filing-procedures.html", {
     name: "Clearinghouse transaction fee",
     ppm: 1750,
     from: null,
-    on: READ_4,
+    on: READ_5,
     inTaxTable: true,
     setBy: "The Department's filing procedures page, for policies filed through the SLAS Clearinghouse's filing portal; it does not say who sets the rate",
     notes: "The Department's page gives the tax as 5% of gross premium and the SLAS Clearinghouse transaction fee as 0.175% of gross premium, each invoiced at the end of the quarter and paid in the portal. Policies effective before October 1, 2016 are reported to the Department by email instead; the page gives no day the fee began. This is the fee the tax rates table already carries as Tennessee's second charge, so it is not added twice."
@@ -299,6 +313,7 @@ var ROWS = [
     ppm: 750,
     from: "2021-01-01",
     to: "2023-12-31",
+    on: READ_5,
     setBy: "The Texas Department of Insurance, under Tex. Ins. Code § 981.154(b)(5) (at most 0.75% of gross premium), on the stamping office board's recommendation",
     alsoRead: [TX_SLTX],
     notes: "0.075% of gross premium for policies with inception January 1, 2021 to December 31, 2023 (the stamping office's schedule; the order decreased it from this rate)."
@@ -307,6 +322,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 400,
     from: "2024-01-01",
+    on: READ_5,
     setBy: "The Texas Department of Insurance, under Tex. Ins. Code § 981.154(b)(5) (at most 0.75% of gross premium), on the stamping office board's recommendation",
     alsoRead: [TX_SLTX],
     notes: "The order decreased the fee to 0.04% of the gross premium of surplus lines contracts beginning January 1, 2024; the stamping office's schedule shows 0.04% for policy inception on or after that day, with no later entry on the day read."
@@ -315,6 +331,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 1800,
     from: null,
+    on: READ_5,
     setBy: "Utah Admin. Code R590-157 (the Department names the rule); the Surplus Line Association of Utah collects it as the stamping office for the Commissioner",
     notes: "The Department's page gives the stamping fee as .0018 of gross premiums (which include all policy fees) less return premiums from cancellations or premium reductions. It gives no day the rate began."
   }),
@@ -323,6 +340,7 @@ var ROWS = [
     ppm: 1e3,
     from: "2011-07-01",
     to: "2024-12-31",
+    on: READ_5,
     setBy: "The Surplus Line Association of Washington (the page does not say who sets it)",
     notes: "The page lists .0010 for policies with inception July 1, 2011 and later and .0030 from January 1, 2025; the row ends the 0.10% on December 31, 2024, the day before the next rate. The fee is on the sum of all premiums and fees, and endorsements use the rate in force at the original inception date."
   }),
@@ -330,6 +348,7 @@ var ROWS = [
     name: "Stamping fee",
     ppm: 3e3,
     from: "2025-01-01",
+    on: READ_5,
     setBy: "The Surplus Line Association of Washington (the page does not say who sets it)",
     notes: "The page lists .0030 for policies with inception January 1, 2025 and later, on the sum of all premiums and fees; endorsements, renewals, and other transactions use the rate in force at the original inception date."
   }),
@@ -345,11 +364,12 @@ var ROWS = [
     name: "Clearinghouse transaction fee",
     ppm: 1750,
     from: null,
+    on: READ_5,
     setBy: "Approved by the commissioner as a percent of premium (Wyo. Stat. § 26-11-118(j), read for the tax table on October 19, 2026)",
     notes: "The Department's page gives 0.175% of gross premiums less return premiums for all policy transactions. It gives no day the rate began."
   })
 ];
-var notRead = "No official statute, rule, agency page, or stamping office page stating a stamping or filing fee, or that there is none, was found for this state by November 22, 2026.";
+var notRead = "No official statute, rule, agency page, or stamping office page stating a stamping or filing fee, or that there is none, was found for this state by November 22, 2026, nor in a search for changes from January 1, 2027 on December 15, 2026.";
 var GAPS = REF_US_STATES_DC.filter((m) => !ROWS.some((r) => r.code === m.code)).map((m) => {
   const special = {
     KS: "The Department's Excess & Surplus Lines page (read again November 22, 2026) says SLIP+ charges a transaction fee of 0.175% on all gross premiums but gives no day it began. The platform's own sources disagree on that day: its press release of February 3, 2026 leaves out only policies effective before January 1, 2026, while its Kansas FAQs charge the fee only on policies effective on or after May 1, 2026. A row would apply the fee to policies it may not cover, so none is shown until the Department gives the day. Not read.",
@@ -360,7 +380,7 @@ var GAPS = REF_US_STATES_DC.filter((m) => !ROWS.some((r) => r.code === m.code)).
 var STAMPING_FEE_TABLE = {
   id: "surplus-lines-stamping-fees",
   label: "state surplus lines stamping, filing, service, and transaction fees",
-  checkedOn: READ_4,
+  checkedOn: READ_5,
   members: REF_US_STATES_DC,
   rows: ROWS,
   notCovered: GAPS,
