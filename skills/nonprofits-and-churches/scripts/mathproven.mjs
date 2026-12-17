@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -295,12 +295,13 @@ function readFileArgument(value) {
   if (ext2 === ".csv" || ext2 === ".txt" || ext2 === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext2 === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync(path)));
+      sheets = readXlsx(workbook);
     } catch (err) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err instanceof Error ? err.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext2 === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -2291,4 +2292,4 @@ function lookupEntries() {
 var pool = [...NONPROFITS, ...lookupEntries()];
 var names = ["donor_retention_rate", "year_end_giving_statements", "gift_acknowledgment_checklist", "donor_deduplication", "donor_upgrades_downgrades", "donation_gift_log_template", "giving_by_fund_and_month", "lybunt_sybunt_report", "quid_pro_quo_payment_split", "charity_audit_thresholds_by_state", "charity_registration_renewal_dates_by_state", "charity_registration_fees_by_state", "charity_registration_exemptions_by_state", "solicitation_disclosure_statements_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

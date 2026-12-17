@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -12,6 +12,7 @@ import {
   slApplyPpm,
   slPercentText,
   slRow,
+  slRowOn,
   slWithinHalfCent
 } from "./surplusLinesTax.mjs";
 import {
@@ -19,6 +20,7 @@ import {
   anniversary,
   civilDayNumber,
   parseCivilDate,
+  refIsDay,
   refMemberName
 } from "./sourced.mjs";
 import {
@@ -452,6 +454,10 @@ function producerSplitTables(r) {
 }
 
 // packages/core/src/insurance/surplusLinesList.ts
+function rowOn(code, table, day) {
+  const own = slRow(code, table);
+  return own && slRowOn(own, day);
+}
 var SL_LIST_ROLES = ["policy", "insured", "state", "premium"];
 var SL_LIST_LABELS = {
   policy: "Policy number",
@@ -586,11 +592,12 @@ function slStatesNeedingRate(lines, typed = [], table = SURPLUS_LINES_TAX_TABLE)
 var stateOrder = (a, b) => refMemberName(REF_US_STATES_DC, a).localeCompare(refMemberName(REF_US_STATES_DC, b));
 function computeSurplusLinesList(input, table = SURPLUS_LINES_TAX_TABLE) {
   validateLines(input.lines);
+  if (input.day !== void 0 && !refIsDay(input.day)) throw new Error(`"${input.day}" is not a date. Write it as YYYY-MM-DD.`);
   const typed = typedMap(input.typed, table);
   const missing = slStatesNeedingRate(input.lines, [...typed.values()], table);
   if (missing.length) throw new Error(`The rates table has no row for ${missing.join(", ")}. Type a tax rate for ${missing.length === 1 ? "it" : "each"} to work the list.`);
   const policies = input.lines.map((l) => {
-    const row = slRow(l.state, table);
+    const row = rowOn(l.state, table, input.day);
     const t = typed.get(l.state);
     const taxPpm = row ? row.taxPpm : t.taxPpm;
     const chargePpm = row?.charge?.ppm ?? 0;
@@ -618,7 +625,7 @@ function computeSurplusLinesList(input, table = SURPLUS_LINES_TAX_TABLE) {
   const states = codes.map((code) => {
     const own = policies.filter((p) => p.state === code);
     const first = own[0];
-    const row = slRow(code, table);
+    const row = rowOn(code, table, input.day);
     return {
       code,
       name: refMemberName(REF_US_STATES_DC, code),
@@ -668,6 +675,13 @@ function signedWithinHalfCent(premium, ppm, amount) {
 }
 function verifySurplusLinesList(input, r, table = SURPLUS_LINES_TAX_TABLE) {
   const typed = typedMap(input.typed, table);
+  const rowAt = (code) => {
+    try {
+      return rowOn(code, table, input.day);
+    } catch {
+      return void 0;
+    }
+  };
   const checks = new CheckList();
   const problems = r.problems ?? [];
   checks.that("sl-list-rows-read", "Every row with data was read", problems.length === 0, `${problems.length} row(s) could not be read and are not in the totals; first: row ${problems[0]?.rowNumber} (${problems[0]?.reason})`);
@@ -678,7 +692,7 @@ function verifySurplusLinesList(input, r, table = SURPLUS_LINES_TAX_TABLE) {
   const badRates = [];
   const badMarks = [];
   for (const p of ps) {
-    const row = slRow(p.state, table);
+    const row = rowAt(p.state);
     const t = typed.get(p.state);
     const taxPpm = row ? row.taxPpm : t?.taxPpm;
     const chargePpm = row?.charge?.ppm ?? 0;
@@ -690,7 +704,7 @@ function verifySurplusLinesList(input, r, table = SURPLUS_LINES_TAX_TABLE) {
   checks.that("sl-list-rates", "Each policy uses the table row’s rates for its home state, or the rates typed for that state", badRates.length === 0, `${badRates.length} policy(ies) differ; first: ${badRates[0]}`);
   const groups = Array.isArray(r.states) ? r.states : [];
   for (const s of groups) {
-    const row = slRow(s.code, table);
+    const row = rowAt(s.code);
     const feePpm = typed.get(s.code)?.feePpm ?? 0;
     const fromTable = feePpm > 0 && typed.get(s.code)?.feeFromTable !== void 0;
     if (s.rateTyped !== !row || s.feeTyped !== (feePpm > 0 && !fromTable) || s.feeFromTable !== fromTable || (row ? s.citation !== row.citation : s.citation !== null)) badMarks.push(s.code);
@@ -722,7 +736,13 @@ function verifySurplusLinesList(input, r, table = SURPLUS_LINES_TAX_TABLE) {
   const badCalc = [];
   for (const p of ps) {
     if (p.premium === 0 || !slRow(p.state, table) || !isInt(p.premium)) continue;
-    const one = computeSurplusLinesTax(abs(p.premium), p.state, table);
+    let one;
+    try {
+      one = computeSurplusLinesTax(abs(p.premium), p.state, table, input.day);
+    } catch {
+      badCalc.push(`row ${p.rowNumber}`);
+      continue;
+    }
     const sign = p.premium < 0 ? -1 : 1;
     if (one.tax * sign !== p.tax || one.charge * sign !== p.charge) badCalc.push(`row ${p.rowNumber}`);
   }
@@ -1937,7 +1957,7 @@ function dateStyles(styles) {
   }
   return out;
 }
-function readXlsx(bytes) {
+function openWorkbook(bytes) {
   let files;
   let total = 0;
   try {
@@ -1958,9 +1978,6 @@ function readXlsx(bytes) {
   const workbook = read("xl/workbook.xml");
   const rels = read("xl/_rels/workbook.xml.rels");
   if (!workbook || !rels) throw new Error("This file is not a readable .xlsx workbook.");
-  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
-  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
-  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
   const shared = [];
   const sst = read("xl/sharedStrings.xml");
   if (sst) {
@@ -1979,7 +1996,17 @@ function readXlsx(bytes) {
     const name = attr(m[0], "name") ?? `Sheet${sheets.length + 1}`;
     const rid = attr(m[0], "r:id");
     const xml = rid ? read(targets.get(rid) ?? "") : void 0;
-    if (xml === void 0) continue;
+    if (xml !== void 0) sheets.push({ name, xml });
+  }
+  return { read, workbook, shared, sheets };
+}
+function readXlsx(bytes) {
+  const { read, workbook, shared, sheets: parts } = openWorkbook(bytes);
+  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
+  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
+  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
+  const sheets = [];
+  for (const { name, xml } of parts) {
     const rows = [];
     let width = 0;
     let nextRow = 0;
@@ -3121,6 +3148,7 @@ var surplusLinesList = {
     { name: "feeRates", kind: "text", label: "Further fee typed for a state", description: 'Optional. A further fee the table does not carry, such as a stamping fee, as a percent of premium for any home state on the list: "<state> = <percent>", for example "TX = 0.15; NY = 0.15". Labeled as typed everywhere it appears.', required: false },
     { name: "stampingFeeStates", kind: "text", label: "States that take the stamping fee table's fee", description: `Optional. Home states on the list whose further fee is the site's stamping fee table's percent fee (where that table has one figured to the cent) for policies effective on the fee date, separated by commas: "TX, NY", or "all" for every state on the list it has one for. A state takes a typed fee or the table's, never both.`, required: false },
     { name: "feeDate", kind: "date", label: "Policy effective date for the stamping fee table", description: "Optional, and only with stampingFeeStates: the policy effective date the stamping fee table's fees are taken for, YYYY-MM-DD. Without it, today.", required: false },
+    { name: "taxDate", kind: "date", label: "Date the premiums are for", description: "Optional: the day the tax rates are taken for, YYYY-MM-DD. Without it, today. It matters only where a state has already set a new rate from a later day (Iowa: 0.9% from 2027-01-01, 0.925% before).", required: false },
     columnsInput("Policy list", SL_COLUMNS)
   ],
   limits: "site",
@@ -3176,7 +3204,9 @@ var surplusLinesList = {
       }
     }
     const listPremiumTotal = ex.totalRows.find((t) => t.premium !== void 0)?.premium;
-    const r = computeSurplusLinesList({ lines: ex.lines, typed: [...typed.values()], problems: ex.problems, ...listPremiumTotal === void 0 ? {} : { listPremiumTotal } }, SURPLUS_LINES_TAX_TABLE);
+    const taxDay = values.taxDate ?? dayOf(now);
+    const r = computeSurplusLinesList({ lines: ex.lines, typed: [...typed.values()], problems: ex.problems, day: taxDay, ...listPremiumTotal === void 0 ? {} : { listPremiumTotal } }, SURPLUS_LINES_TAX_TABLE);
+    const dated = r.states.filter((s) => slRow(s.code, SURPLUS_LINES_TAX_TABLE)?.next);
     const tables = surplusLinesListTables(r);
     const returns = r.policies.filter((p) => p.premium < 0).length;
     const sources = [["Home state", "Rate or fee", "Source", "Address", "Read on"]];
@@ -3190,6 +3220,11 @@ var surplusLinesList = {
       ex.totalRows.length ? `${plural(ex.totalRows.length, "total row")} in the file left out of the policies${listPremiumTotal === void 0 ? "" : ` and compared with them (${usd(listPremiumTotal)})`}.` : "",
       typedStates.length ? `Typed, not from the table: ${typedStates.map((s) => `${s.name} (${[s.rateTyped ? `tax rate ${slPercentText(s.taxPpm)}` : "", s.feeTyped ? `fee ${slPercentText(s.feePpm)}` : ""].filter(Boolean).join(", ")})`).join("; ")}.` : "",
       tableFees.length ? `Fee from the stamping fee table, its rate for policies effective ${feeDay}: ${tableFees.map((s) => `${s.name} ${slPercentText(s.feePpm)} (${s.tableFee.name})`).join("; ")}.` : "",
+      dated.length ? `Tax rates in force on ${taxDay}: ${dated.map((s) => {
+        const own = slRow(s.code, SURPLUS_LINES_TAX_TABLE);
+        const n = own.next;
+        return `${s.name} ${slPercentText(s.taxPpm)} (${taxDay >= n.from ? `${slPercentText(own.taxPpm)} before ${n.from}` : `${slPercentText(n.taxPpm)} from ${n.from}`})`;
+      }).join("; ")}.` : "",
       noTableFee.length ? `The stamping fee table has no percent fee figured to the cent for policies effective ${feeDay} for ${noTableFee.join(", ")}, so no table fee was added for ${noTableFee.length === 1 ? "it" : "them"}.` : ""
     ].filter(Boolean);
     return {

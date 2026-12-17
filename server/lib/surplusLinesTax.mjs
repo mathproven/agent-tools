@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -7,6 +7,7 @@ import {
   refCheckTable,
   refCount,
   refExtremes,
+  refIsDay,
   refLowerMedian,
   refMemberName,
   refNameList,
@@ -22,11 +23,12 @@ import {
 var SL_PPM_WHOLE = 1e6;
 var CHECKED = "2026-10-19";
 var CHECKED_2 = "2026-10-20";
+var CHECKED_3 = "2026-12-15";
 function src(citation, sourceUrl, checkedOn = CHECKED) {
   return { citation, sourceUrl, checkedOn };
 }
 function row(code, taxPpm, rateHasConditions, citation, sourceUrl, notes, more = {}) {
-  return { code, taxPpm, charge: more.charge ?? null, alsoRead: more.alsoRead ?? [], rateHasConditions, citation, sourceUrl, checkedOn: more.checkedOn ?? CHECKED, notes };
+  return { code, taxPpm, next: more.next ?? null, charge: more.charge ?? null, alsoRead: more.alsoRead ?? [], rateHasConditions, citation, sourceUrl, checkedOn: more.checkedOn ?? CHECKED, notes };
 }
 var FL = "https://www.leg.state.fl.us/statutes/index.cfm?App_mode=Display_Statute&URL=0600-0699/0626/Sections/";
 var MT = "https://mca.legmt.gov/bills/mca/title_0330/chapter_0020/";
@@ -178,8 +180,11 @@ var ROWS = [
     true,
     "Iowa Code § 432.1(3), (4)(h)",
     "https://www.legis.iowa.gov/docs/code/432.1.pdf",
-    "Section 515I.3 collects the premium tax provided in § 432.1 on surplus lines insurance where Iowa is the home state. The applicable percent depends on the calendar year: 0.925% for 2026, and 0.9% for 2027 and later years (§ 432.1(4)(i)).",
-    { alsoRead: [src("Iowa Code § 515I.3(2)(a)", "https://www.legis.iowa.gov/docs/code/515I.pdf")] }
+    "Section 515I.3 collects the premium tax provided in § 432.1 on surplus lines insurance where Iowa is the home state. The applicable percent depends on the calendar year: 0.925% for 2026, and 0.9% for 2027 and later years (§ 432.1(4)(i)). The calculators use 0.9% for a date in 2027 or later.",
+    {
+      alsoRead: [src("Iowa Code § 515I.3(2)(a)", "https://www.legis.iowa.gov/docs/code/515I.pdf")],
+      next: { from: "2027-01-01", taxPpm: 9e3, ...src("Iowa Code § 432.1(4)(i)", "https://www.legis.iowa.gov/docs/code/432.1.pdf", CHECKED_3) }
+    }
   ),
   row(
     "KS",
@@ -491,7 +496,7 @@ var GAPS = [];
 var SURPLUS_LINES_TAX_TABLE = {
   id: "surplus-lines-tax",
   label: "state surplus lines premium tax rates",
-  checkedOn: CHECKED_2,
+  checkedOn: CHECKED_3,
   members: REF_US_STATES_DC,
   rows: ROWS,
   notCovered: GAPS,
@@ -517,11 +522,21 @@ function slRow(code, table = SURPLUS_LINES_TAX_TABLE) {
   return table.rows.find((r) => r.code === code);
 }
 function slRowSources(r) {
-  return [r, ...Array.isArray(r.alsoRead) ? r.alsoRead : [], ...r.charge ? [r.charge] : []];
+  return [r, ...Array.isArray(r.alsoRead) ? r.alsoRead : [], ...r.charge ? [r.charge] : [], ...r.next ? [r.next] : []];
+}
+function slRowOn(r, day) {
+  if (day === void 0) return r;
+  if (!refIsDay(day)) throw new Error(`"${day}" is not a date. Write it as YYYY-MM-DD.`);
+  const n = r.next;
+  if (!n || day < n.from) return r;
+  return { ...r, taxPpm: n.taxPpm, citation: n.citation, sourceUrl: n.sourceUrl, checkedOn: n.checkedOn, next: null };
+}
+function slRateText(r) {
+  return r.next ? `${slPercentText(r.taxPpm)}; ${slPercentText(r.next.taxPpm)} from ${r.next.from}` : slPercentText(r.taxPpm);
 }
 function slCheckTable(table = SURPLUS_LINES_TAX_TABLE) {
   const checks = new CheckList();
-  checks.addAll(refCheckTable(table, (r) => r.code, (r) => [...Array.isArray(r.alsoRead) ? r.alsoRead : [], ...r.charge ? [r.charge] : []]));
+  checks.addAll(refCheckTable(table, (r) => r.code, (r) => [...Array.isArray(r.alsoRead) ? r.alsoRead : [], ...r.charge ? [r.charge] : [], ...r.next ? [r.next] : []]));
   const rows = Array.isArray(table.rows) ? table.rows : [];
   const badRates = [];
   for (const r of rows) {
@@ -529,8 +544,14 @@ function slCheckTable(table = SURPLUS_LINES_TAX_TABLE) {
     if (r.charge !== null && (typeof r.charge !== "object" || !Number.isSafeInteger(r.charge.ppm) || r.charge.ppm <= 0 || r.charge.ppm > 1e4 || typeof r.charge.name !== "string" || r.charge.name.trim().length < 3)) {
       badRates.push(`${r.code} second charge`);
     }
+    const n = r.next;
+    if (n !== null && n !== void 0) {
+      if (typeof n !== "object" || !Number.isSafeInteger(n.taxPpm) || n.taxPpm <= 0 || n.taxPpm > 1e5 || n.taxPpm === r.taxPpm || !refIsDay(n.from) || !refIsDay(r.checkedOn) || n.from <= r.checkedOn) {
+        badRates.push(`${r.code} later rate`);
+      }
+    }
   }
-  checks.that("sl-rates", "Every rate is a whole number of parts per million in a plausible range (tax above 0% and at most 10%, a second charge at most 1%)", badRates.length === 0, badRates.join("; "));
+  checks.that("sl-rates", "Every rate is a whole number of parts per million in a plausible range (tax above 0% and at most 10%, a second charge at most 1%), and a later rate differs from the row's and starts on a real day after the row was read", badRates.length === 0, badRates.join("; "));
   const noNotes = rows.filter((r) => typeof r.notes !== "string" || r.notes.trim().length < 20).map((r) => r.code);
   checks.that("sl-notes", "Every row says its conditions in a note", noNotes.length === 0, `no note: ${noNotes.join(", ")}`);
   return checks.all;
@@ -676,6 +697,22 @@ function surplusLinesTaxFindings(table = SURPLUS_LINES_TAX_TABLE) {
     `${c}${c <= 5 ? ` (${sortedCodes(cond)})` : ""}`
   );
   checks.equal(`${P}-conditions-groups`, `Rows with and without conditions on the rate add up to the ${n} rows`, n, c + rows.filter((r) => r.rateHasConditions === false).length);
+  const withNext = rows.filter((r) => r.next).sort((a, b) => refMemberName(members, a.code).localeCompare(refMemberName(members, b.code)));
+  if (withNext.length > 0) {
+    const nx = withNext.length;
+    const each = withNext.map((r) => `${refMemberName(members, r.code)} ${pct(r.next.taxPpm)} from ${r.next.from}`);
+    findings.push({
+      id: `${P}-next`,
+      text: `${nx === 1 ? "One row" : `${nx} rows`} already ${nx === 1 ? "carries" : "carry"} a later rate set by ${nx === 1 ? "its" : "their"} source (${slJoin(each)}); the figures above count each row's rate before that day, and the calculators use the later rate for a date on or after it.`
+    });
+    const nextWalk = members.flatMap((m) => rows.filter((r) => r.code === m.code && r.next).map((r) => `${r.code} ${pct(r.next.taxPpm)} from ${r.next.from}`));
+    checks.equal(
+      `${P}-next`,
+      "The rows with a later rate, its rate and its first day, listed again state by state",
+      `${nextWalk.length}: ${[...nextWalk].sort().join(", ")}`,
+      `${nx}: ${withNext.map((r) => `${r.code} ${pct(r.next.taxPpm)} from ${r.next.from}`).sort().join(", ")}`
+    );
+  }
   return done();
 }
 function slApplyPpm(cents, ppm) {
@@ -692,20 +729,27 @@ function slWithinHalfCent(premium, ppm, amount) {
   const whole = BigInt(SL_PPM_WHOLE);
   return twiceExact >= twiceAmount - whole && twiceExact < twiceAmount + whole;
 }
-function computeSurplusLinesTax(premium, code, table = SURPLUS_LINES_TAX_TABLE) {
+function computeSurplusLinesTax(premium, code, table = SURPLUS_LINES_TAX_TABLE, day) {
   assertCents(premium, "premium");
   if (premium <= 0) throw new Error("The premium must be more than zero.");
-  const r = slRow(code, table);
-  if (!r) throw new Error(`${refMemberName(table.members, code)} is not in the table yet, so no rate is applied.`);
+  const own = slRow(code, table);
+  if (!own) throw new Error(`${refMemberName(table.members, code)} is not in the table yet, so no rate is applied.`);
+  const r = slRowOn(own, day);
   const tax = slApplyPpm(premium, r.taxPpm);
   const charge = r.charge ? slApplyPpm(premium, r.charge.ppm) : 0;
-  const result = { row: r, premium, tax, charge, total: assertCents(tax + charge, "total") };
+  const result = { row: r, ...day === void 0 ? {} : { day }, premium, tax, charge, total: assertCents(tax + charge, "total") };
   return { ...result, checks: verifySurplusLinesTax(result, table) };
 }
 function verifySurplusLinesTax(r, table = SURPLUS_LINES_TAX_TABLE) {
   const checks = new CheckList();
   const premiumOk = Number.isSafeInteger(r.premium) && r.premium > 0;
-  const tableRow = slRow(r.row.code, table);
+  let tableRow;
+  try {
+    const own = slRow(r.row.code, table);
+    tableRow = own && slRowOn(own, r.day);
+  } catch {
+    tableRow = void 0;
+  }
   const chargePpm = r.row.charge?.ppm ?? 0;
   checks.that(
     "sl-tax-recomputed",
@@ -725,7 +769,7 @@ function verifySurplusLinesTax(r, table = SURPLUS_LINES_TAX_TABLE) {
   const sameCharge = (a, b) => a === null && b === null || a !== null && b !== null && a.ppm === b.ppm && a.name === b.name && a.citation === b.citation;
   checks.that(
     "sl-row-from-table",
-    "The rates used are the ones in the table row for this state",
+    r.day === void 0 ? "The rates used are the ones in the table row for this state" : `The rates used are the ones in the table row for this state as it stands on ${r.day}`,
     tableRow !== void 0 && tableRow.taxPpm === r.row.taxPpm && tableRow.citation === r.row.citation && tableRow.rateHasConditions === r.row.rateHasConditions && sameCharge(tableRow.charge, r.row.charge),
     "The rate, second charge, citation, or conditions flag in the result differs from the table"
   );
@@ -748,6 +792,8 @@ export {
   slPercentText,
   slRow,
   slRowSources,
+  slRowOn,
+  slRateText,
   slCheckTable,
   surplusLinesTaxFindings,
   slApplyPpm,

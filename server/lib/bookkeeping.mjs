@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -27,6 +27,12 @@ import {
   bkGroupTotals,
   bkGroupTotalsTable
 } from "./groupTotals.mjs";
+import {
+  bkBankRecTemplateSheets,
+  bkBankRecWorkbookChecks,
+  bkReadBankRecWorkbook,
+  bkVerifyBankRecTemplate
+} from "./bankRecWorkbook.mjs";
 import {
   BK_ESCHEAT_LABELS,
   BK_ESCHEAT_REQUIRED,
@@ -59,6 +65,13 @@ import {
   bkWorkbookReadBack
 } from "./bankExport.mjs";
 import {
+  bkCheckSheetTotals,
+  bkSheetTotalsSummary,
+  bkSheetTotalsTables,
+  bkTotalsBookFromCsv,
+  bkTotalsBookFromXlsx
+} from "./sheetTotals.mjs";
+import {
   DORMANCY_TABLE
 } from "./dormancyPeriods.mjs";
 import {
@@ -69,6 +82,10 @@ import {
   bkRecDiffGuessColumns,
   bkRecDiffTables
 } from "./recDifference.mjs";
+import {
+  bkBankRec,
+  bkBankRecTables
+} from "./bankRec.mjs";
 import {
   BK_CARD_REC_DEFAULT_WINDOW,
   BK_CARD_REC_LEDGER_LABELS,
@@ -88,16 +105,6 @@ import {
   bkLeftOutRows,
   bkMergeStatements
 } from "./duplicates.mjs";
-import {
-  bkBankRecTemplateSheets,
-  bkBankRecWorkbookChecks,
-  bkReadBankRecWorkbook,
-  bkVerifyBankRecTemplate
-} from "./bankRecWorkbook.mjs";
-import {
-  bkBankRec,
-  bkBankRecTables
-} from "./bankRec.mjs";
 import {
   bkLayoutChecks,
   bkLayoutPageMapping,
@@ -1282,6 +1289,65 @@ var duplicateTransactions = {
       args: { transactions: "Date,Description,Amount\n03/02/2026,CORNER CAFE,-18.40\n03/02/2026,CORNER CAFE,-18.4O\n" },
       verified: false,
       failedCheck: "rows-read"
+    }
+  ]
+};
+var spreadsheetTotals = {
+  name: "spreadsheet_total_checker",
+  page: "bookkeeping/spreadsheet-total-checker",
+  section: "bookkeeping",
+  kind: "tool",
+  title: "Totals in a spreadsheet that do not match their parts",
+  description: "Reads one .xlsx workbook (every sheet, with saved values, formulas and number formats) or one .csv file and compares every total with its parts. Errors are only what the file itself shows: a SUM-style formula (SUM, SUBTOTAL 9 or 109, cells added with + and -, ROUND) whose saved result differs from its cells, a SUM in a total row that stops short of the numbers between its range and its cell, a number stored as text in a summed range. A typed number in a row or column labelled as a total that differs from the numbers beside it, a SUM that skips or double-counts cells, and rounding are warnings, since those parts come from the layout. What it cannot judge (an error value, Table references, a file saved to recalculate on opening, Total due, a total beside a quantity) is listed with the reason. Exact decimals; a second pass re-adds every comparison. Use it when someone asks whether a spreadsheet's totals add up. Not for other formulas, or for saying which amount is right.",
+  question: "Do all the totals in this spreadsheet actually add up? Check every SUM and subtotal.",
+  inputs: [
+    {
+      name: "workbook",
+      kind: "file",
+      label: "Workbook or CSV",
+      description: "A path to an .xlsx workbook or a .csv file, or the CSV text itself. Every sheet of a workbook is read, with its formulas and number formats; a .csv keeps values only, so its totals are found by their labels.",
+      required: true
+    }
+  ],
+  limits: "free",
+  notAdvice: "Mathproven compares each total with its parts and lists the differences; it does not change the file or say which amount is the right one.",
+  // Each of these compares a total the file states with its own parts, as the general check compares a stated total:
+  // when only these fail, the findings are shown beneath them, marked not verified, because they are the answer.
+  comparisonChecks: ["formula-totals", "total-ranges", "text-numbers"],
+  run({ files }) {
+    const file = oneFile(files, "workbook");
+    const book = file.workbook ? bkTotalsBookFromXlsx(file.workbook) : bkTotalsBookFromCsv(file.name, file.sheets[0]?.rows ?? file.rows);
+    const r = bkCheckSheetTotals(book);
+    const t = bkSheetTotalsTables(r);
+    return {
+      summary: `${bkSheetTotalsSummary(r)} Amounts are as the file holds them, added in exact decimals. The file was not changed.`,
+      tables: [
+        { name: "Totals that do not match their parts, and totals to check", rows: t.findings },
+        { name: "Every total compared", rows: t.comparisons },
+        { name: "Totals found but not compared", rows: t.notChecked }
+      ],
+      checks: r.checks
+    };
+  },
+  examples: [
+    {
+      label: "The page's worked example: a made-up workbook of two sheets with four totals that do not match, one to check and one off by rounding",
+      args: { workbook: "fixture:bookkeeping/spreadsheet-totals-sample.xlsx" },
+      verified: false,
+      failedCheck: "formula-totals",
+      contains: ["4 totals do not match their parts", "1 total is worth a check", "1 total is off by rounding", "| Q1 expenses | B6 |", "2915.65", "2925.65", "2827.10", "2939.85", "2787.10", "2916.10", "236.25", "263.25", "145.86", "145.85"]
+    },
+    {
+      label: "A CSV whose total row and total column add up",
+      args: { workbook: 'Category,Jan,Feb,Total\nRent,"1,000.00","1,000.00","2,000.00"\nPower,120.50,99.25,219.75\nTotal,"1,120.50","1,099.25","2,219.75"\n' },
+      verified: true,
+      contains: ["Every total compared matches its parts", "6 numbers in rows or columns labelled as totals were found", "2219.75"]
+    },
+    {
+      label: "A typed total that is off by 90.00: a warning to check, since its parts are read from the layout",
+      args: { workbook: 'Expense,Amount\nRent,"$1,200.00"\nPower,$310.45\nPhone,$89.99\nTotal,"$1,690.44"\n' },
+      verified: true,
+      contains: ["The file itself shows no total that is wrong", "1 total is worth a check", "1690.44", "1600.44", "90.00"]
     }
   ]
 };
@@ -2539,6 +2605,7 @@ var BOOKKEEPING = [
   reconciliationDifference,
   cardReconciliation,
   duplicateTransactions,
+  spreadsheetTotals,
   statementToExcel,
   statementToOfx,
   statementMerge,

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -274,12 +274,13 @@ function readFileArgument(value) {
   if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync(path)));
+      sheets = readXlsx(workbook);
     } catch (err) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err instanceof Error ? err.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -1122,4 +1123,4 @@ function lookupEntries() {
 var pool = [...TRUCKING, ...lookupEntries()];
 var names = ["fuel_tax_quarterly_worksheet", "fuel_card_ledger_by_jurisdiction", "truck_miles_per_gallon_by_unit", "trucking_cost_per_mile", "mileage_and_fuel_log_template", "fuel_tax_rates_third_quarter_2026"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

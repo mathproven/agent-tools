@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -33,6 +33,7 @@ import {
   SURPLUS_LINES_TAX_TABLE,
   slCheckTable,
   slPercentText,
+  slRowOn,
   slRowSources,
   surplusLinesTaxFindings
 } from "./lib/surplusLinesTax.mjs";
@@ -234,12 +235,13 @@ function readFileArgument(value) {
   if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync(path)));
+      sheets = readXlsx(workbook);
     } catch (err) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err instanceof Error ? err.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -1237,13 +1239,19 @@ var surplusTax = /* @__PURE__ */ (() => ({
   sources: (r) => unique(slRowSources(r)),
   rowText: (r) => joinText([
     `Surplus lines premium tax rate: ${slPercentText(r.taxPpm)}`,
+    r.next && `From ${r.next.from}: ${slPercentText(r.next.taxPpm)} (${r.next.citation})`,
     `Second charge: ${r.charge ? `${slPercentText(r.charge.ppm)} (${r.charge.name})` : "none in the row"}`,
     r.rateHasConditions && "Rate has conditions (the note says which)",
     `Conditions (our summary): ${r.notes}`
   ]),
-  dateRule: AS_READ_RULE,
+  dateRule: `${AS_READ_RULE} One exception: where a state has already set a new rate from a later day (Iowa: 0.9% from 2027-01-01), a date on or after that day gets the row with the new rate and its source.`,
   pick(code, date) {
-    return asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+    const picked = asReadPick(this.rows, this.codeOf, this.notCovered, code, date);
+    const own = picked.rows[0];
+    if (!own?.next) return picked;
+    const row2 = slRowOn(own, date);
+    const note = row2 === own ? `${date} is before ${own.next.from}${date >= own.checkedOn ? ": the rate given is the one in force then" : ""}. From ${own.next.from} the source sets ${slPercentText(own.next.taxPpm)} (${own.next.citation}).` : `${date} is on or after ${own.next.from}, when the rate became ${slPercentText(row2.taxPpm)} (${row2.citation}); before that day it was ${slPercentText(own.taxPpm)}.`;
+    return { rows: [row2], notes: [note, ...asReadNotes([row2], date)] };
   }
 }))();
 var SL_DUE_STATUS = /* @__PURE__ */ (() => ({ counted: "Counted", "not-counted": "Read, not counted" }))();
@@ -1557,4 +1565,4 @@ function lookupEntries() {
 var pool = [...INSURANCE_COMMISSIONS, ...lookupEntries()];
 var names = ["insurance_commission_calculator", "commission_statement_to_excel", "commission_summary_by_carrier", "commission_tracking_template", "commission_expected_vs_paid_reconciliation", "missing_insurance_commission_finder", "producer_commission_split_calculator", "surplus_lines_tax_on_policy_list", "surplus_lines_tax_rates", "surplus_lines_stamping_fees", "surplus_lines_tax_filing_due_dates", "surplus_lines_diligent_search_by_state"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

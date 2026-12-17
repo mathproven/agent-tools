@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -24,16 +24,17 @@ import {
 import "./lib/amexExport.mjs";
 import "./lib/appleCardExport.mjs";
 import "./lib/groupTotals.mjs";
+import "./lib/bankRecWorkbook.mjs";
 import "./lib/escheatList.mjs";
 import "./lib/duplicatesCheck.mjs";
 import "./lib/pettyCash.mjs";
 import "./lib/bankExport.mjs";
+import "./lib/sheetTotals.mjs";
 import "./lib/dormancyPeriods.mjs";
 import "./lib/recDifference.mjs";
+import "./lib/bankRec.mjs";
 import "./lib/cardRec.mjs";
 import "./lib/duplicates.mjs";
-import "./lib/bankRecWorkbook.mjs";
-import "./lib/bankRec.mjs";
 import {
   PROPERTY_MANAGEMENT,
   PROPERTY_MANAGEMENT_NOT_FOR_AGENTS
@@ -95,9 +96,9 @@ import {
   takeColumnLog
 } from "./lib/sheets.mjs";
 import "./lib/calendarDays.mjs";
-import "./lib/sheetInput.mjs";
 import "./lib/sheetCells.mjs";
 import "./lib/reconcile.mjs";
+import "./lib/sheetInput.mjs";
 import {
   certificateText,
   certify,
@@ -201,12 +202,13 @@ function readFileArgument(value) {
   if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync2(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync2(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync2(path)));
+      sheets = readXlsx(workbook);
     } catch (err) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err instanceof Error ? err.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -1004,4 +1006,4 @@ var NOT_FOR_AGENTS = [
 // mp-entry:mp-entry:main
 var all = [...ENTRIES];
 var entries = all.filter((e) => e.kind !== "lookup");
-runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });
+runMcpProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", sectionTitles: { "general": "prove the math", "nonprofits": "nonprofits and churches", "trucking": "trucking fuel tax", "crypto": "crypto proceeds and gains", "bookkeeping": "bookkeepers and accountants", "construction": "construction subcontractors", "ecommerce": "E-commerce sellers", "insurance-commissions": "insurance agency commissions", "law-trust": "law firm trust accounts", "property-management": "property managers" } });

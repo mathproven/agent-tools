@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -9,6 +9,7 @@ import {
   slApplyPpm,
   slPercentText,
   slRow,
+  slRowOn,
   slWithinHalfCent
 } from "./surplusLinesTax.mjs";
 import {
@@ -497,11 +498,12 @@ function sfDollarRounded(premium, ppm) {
 function computeStampingFee(premium, code, effectiveDate, table = STAMPING_FEE_TABLE, taxTable = SURPLUS_LINES_TAX_TABLE) {
   assertCents(premium, "premium");
   if (premium === 0) throw new Error("The premium is zero, so there is nothing to work.");
-  const taxRow = slRow(code, taxTable);
-  if (!taxRow) throw new Error(`${refMemberName(REF_US_STATES_DC, code)} has no row in the tax rates table, so no tax is applied.`);
+  const ownTaxRow = slRow(code, taxTable);
+  if (!ownTaxRow) throw new Error(`${refMemberName(REF_US_STATES_DC, code)} has no row in the tax rates table, so no tax is applied.`);
   const feeRow = sfRowOn(code, effectiveDate, table) ?? null;
+  const taxRow = slRowOn(ownTaxRow, effectiveDate);
   const sign = premium < 0 ? -1 : 1;
-  const one = computeSurplusLinesTax(premium < 0 ? -premium : premium, code, taxTable);
+  const one = computeSurplusLinesTax(premium < 0 ? -premium : premium, code, taxTable, effectiveDate);
   const tax = one.tax * sign;
   const taxTableCharge = one.charge * sign;
   if (!feeRow) {
@@ -537,9 +539,9 @@ function verifyStampingFee(r, table = STAMPING_FEE_TABLE, taxTable = SURPLUS_LIN
   const taxCheck = () => {
     let taxOk = false;
     try {
-      const one = computeSurplusLinesTax(abs(r.premium), r.code, taxTable);
+      const one = computeSurplusLinesTax(abs(r.premium), r.code, taxTable, r.effectiveDate);
       const sign = r.premium < 0 ? -1 : 1;
-      taxOk = one.tax * sign === r.tax && one.charge * sign === r.taxTableCharge && r.taxRow.taxPpm === one.row.taxPpm;
+      taxOk = one.tax * sign === r.tax && one.charge * sign === r.taxTableCharge && r.taxRow.taxPpm === one.row.taxPpm && r.taxRow.citation === one.row.citation;
     } catch {
       taxOk = false;
     }

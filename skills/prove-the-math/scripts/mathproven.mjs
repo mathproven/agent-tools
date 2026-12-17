@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -1589,7 +1589,7 @@ function dateStyles(styles) {
   }
   return out;
 }
-function readXlsx(bytes) {
+function openWorkbook(bytes) {
   let files;
   let total = 0;
   try {
@@ -1610,9 +1610,6 @@ function readXlsx(bytes) {
   const workbook = read("xl/workbook.xml");
   const rels = read("xl/_rels/workbook.xml.rels");
   if (!workbook || !rels) throw new Error("This file is not a readable .xlsx workbook.");
-  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
-  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
-  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
   const shared = [];
   const sst = read("xl/sharedStrings.xml");
   if (sst) {
@@ -1631,7 +1628,17 @@ function readXlsx(bytes) {
     const name = attr(m[0], "name") ?? `Sheet${sheets.length + 1}`;
     const rid = attr(m[0], "r:id");
     const xml = rid ? read(targets.get(rid) ?? "") : void 0;
-    if (xml === void 0) continue;
+    if (xml !== void 0) sheets.push({ name, xml });
+  }
+  return { read, workbook, shared, sheets };
+}
+function readXlsx(bytes) {
+  const { read, workbook, shared, sheets: parts } = openWorkbook(bytes);
+  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
+  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
+  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
+  const sheets = [];
+  for (const { name, xml } of parts) {
     const rows = [];
     let width = 0;
     let nextRow = 0;
@@ -1814,12 +1821,13 @@ function readFileArgument(value) {
   if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync(path)));
+      sheets = readXlsx(workbook);
     } catch (err2) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err2 instanceof Error ? err2.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -4012,4 +4020,4 @@ var GENERAL = [totalAgainstParts, tableCrossFoot, twoListsReconcile];
 var pool = [...GENERAL];
 var names = ["check_total_against_parts", "check_table_cross_foot", "check_two_lists_reconcile"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

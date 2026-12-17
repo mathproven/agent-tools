@@ -114,6 +114,19 @@ Inputs:
 
 Mathproven compares rows and counts them; it does not say which rows are mistakes, and nothing is removed from the file.
 
+## Totals in a spreadsheet that do not match their parts (`spreadsheet_total_checker`)
+
+Reads one .xlsx workbook (every sheet, with saved values, formulas and number formats) or one .csv file and compares every total with its parts. Errors are only what the file itself shows: a SUM-style formula (SUM, SUBTOTAL 9 or 109, cells added with + and -, ROUND) whose saved result differs from its cells, a SUM in a total row that stops short of the numbers between its range and its cell, a number stored as text in a summed range. A typed number in a row or column labelled as a total that differs from the numbers beside it, a SUM that skips or double-counts cells, and rounding are warnings, since those parts come from the layout. What it cannot judge (an error value, Table references, a file saved to recalculate on opening, Total due, a total beside a quantity) is listed with the reason. Exact decimals; a second pass re-adds every comparison. Use it when someone asks whether a spreadsheet's totals add up. Not for other formulas, or for saying which amount is right.
+
+```
+node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs spreadsheet_total_checker --workbook '<path to a .csv or .xlsx file>'
+```
+
+Inputs:
+- `--workbook` (needed): Workbook or CSV. A path to an .xlsx workbook or a .csv file, or the CSV text itself. Every sheet of a workbook is read, with its formulas and number formats; a .csv keeps values only, so its totals are found by their labels.
+
+Mathproven compares each total with its parts and lists the differences; it does not change the file or say which amount is the right one.
+
 ## Bank or card statement rows to a checked table (`bank_statement_to_excel`)
 
 Turns the rows of a bank or card export (.csv or .xlsx, or pasted rows with a header row) into one clean table in date order (Date, Description, Amount, Balance) and proves it against the statement: opening balance plus every transaction equals the closing balance (on a card, previous balance plus activity equals the new balance), every running balance in the file matches, dates are valid and inside the period when one is given, typed summary totals match by amount and count, money in minus money out is added a second way, and the table is read back. Balances are typed or taken from the running balance column. A row that cannot be read fails the result. Use it when someone wants a statement export cleaned up into Excel or CSV, or checked against the statement balances. Not for PDF statements or scans.

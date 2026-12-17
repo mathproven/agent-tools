@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -11,6 +11,7 @@ import {
   present,
   takeColumnLog
 } from "./lib/bookkeeping.mjs";
+import "./lib/escheatList.mjs";
 import "./lib/duplicatesCheck.mjs";
 import "./lib/pettyCash.mjs";
 import "./lib/amexExport.mjs";
@@ -22,17 +23,7 @@ import {
   parseCsv,
   toCsv
 } from "./lib/bankExport.mjs";
-import "./lib/recDifference.mjs";
-import "./lib/layouts.mjs";
-import "./lib/cardRec.mjs";
-import "./lib/duplicates.mjs";
-import "./lib/bankRecWorkbook.mjs";
-import {
-  readXlsx,
-  writeXlsx
-} from "./lib/fflate.mjs";
-import "./lib/bankRec.mjs";
-import "./lib/escheatList.mjs";
+import "./lib/sheetTotals.mjs";
 import {
   DORMANCY_TABLE,
   REF_US_STATES_DC,
@@ -46,8 +37,18 @@ import {
   refCheckTable,
   refIsDay
 } from "./lib/dormancyPeriods.mjs";
+import "./lib/recDifference.mjs";
+import "./lib/layouts.mjs";
+import "./lib/cardRec.mjs";
+import "./lib/duplicates.mjs";
 import "./lib/sheetInput.mjs";
 import "./lib/cells.mjs";
+import "./lib/bankRecWorkbook.mjs";
+import {
+  readXlsx,
+  writeXlsx
+} from "./lib/fflate.mjs";
+import "./lib/bankRec.mjs";
 import {
   pmNormalizeHeader
 } from "./lib/sheetCells.mjs";
@@ -232,12 +233,13 @@ function readFileArgument(value) {
   if (ext === ".csv" || ext === ".txt" || ext === ".tsv") return fromCsvText(readFileSync(path, "utf8"), name);
   if (ext === ".xlsx") {
     let sheets;
+    const workbook = new Uint8Array(readFileSync(path));
     try {
-      sheets = readXlsx(new Uint8Array(readFileSync(path)));
+      sheets = readXlsx(workbook);
     } catch (err) {
       throw new AgentInputError(`"${name}" could not be read as an .xlsx workbook (${err instanceof Error ? err.message : "unreadable"}).`);
     }
-    return { name, sheets, rows: firstFilled(sheets) };
+    return { name, sheets, rows: firstFilled(sheets), workbook };
   }
   if (ext === ".xls") throw new AgentInputError(`"${name}" is an old .xls workbook. Save it as .xlsx or .csv first.`);
   throw new AgentInputError(`"${name}" is not a .csv or .xlsx file.`);
@@ -1577,6 +1579,6 @@ function lookupEntries() {
 
 // mp-entry:mp-entry:main
 var pool = [...BOOKKEEPING, ...lookupEntries()];
-var names = ["bank_reconciliation_statement", "bank_reconciliation_template", "reconciliation_difference_finder", "credit_card_reconciliation", "duplicate_transactions_finder", "bank_statement_to_excel", "bank_statement_to_ofx", "bank_statement_merge", "petty_cash_reconciliation", "uncashed_check_escheat_list", "checking_and_card_export_signs_to_ofx", "headerless_checking_export_to_ofx", "checking_export_summary_lines_to_ofx", "card_export_member_totals_to_ofx", "card_export_debit_credit_columns_to_ofx", "card_export_cashback_credits_to_ofx", "card_or_checking_export_pending_rows_to_ofx", "card_export_type_column_merchant_names_to_ofx", "uncashed_check_dormancy_periods", "unclaimed_property_notice_windows"];
+var names = ["bank_reconciliation_statement", "bank_reconciliation_template", "reconciliation_difference_finder", "credit_card_reconciliation", "duplicate_transactions_finder", "spreadsheet_total_checker", "bank_statement_to_excel", "bank_statement_to_ofx", "bank_statement_merge", "petty_cash_reconciliation", "uncashed_check_escheat_list", "checking_and_card_export_signs_to_ofx", "headerless_checking_export_to_ofx", "checking_export_summary_lines_to_ofx", "card_export_member_totals_to_ofx", "card_export_debit_credit_columns_to_ofx", "card_export_cashback_credits_to_ofx", "card_or_checking_export_pending_rows_to_ofx", "card_export_type_column_merchant_names_to_ofx", "uncashed_check_dormancy_periods", "unclaimed_property_notice_windows"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.11", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });

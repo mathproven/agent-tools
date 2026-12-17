@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -1133,7 +1133,7 @@ function dateStyles(styles) {
   }
   return out;
 }
-function readXlsx(bytes) {
+function openWorkbook(bytes) {
   let files;
   let total = 0;
   try {
@@ -1154,9 +1154,6 @@ function readXlsx(bytes) {
   const workbook = read("xl/workbook.xml");
   const rels = read("xl/_rels/workbook.xml.rels");
   if (!workbook || !rels) throw new Error("This file is not a readable .xlsx workbook.");
-  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
-  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
-  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
   const shared = [];
   const sst = read("xl/sharedStrings.xml");
   if (sst) {
@@ -1175,7 +1172,17 @@ function readXlsx(bytes) {
     const name = attr(m[0], "name") ?? `Sheet${sheets.length + 1}`;
     const rid = attr(m[0], "r:id");
     const xml = rid ? read(targets.get(rid) ?? "") : void 0;
-    if (xml === void 0) continue;
+    if (xml !== void 0) sheets.push({ name, xml });
+  }
+  return { read, workbook, shared, sheets };
+}
+function readXlsx(bytes) {
+  const { read, workbook, shared, sheets: parts } = openWorkbook(bytes);
+  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
+  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
+  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
+  const sheets = [];
+  for (const { name, xml } of parts) {
     const rows = [];
     let width = 0;
     let nextRow = 0;
@@ -1215,8 +1222,203 @@ function readXlsx(bytes) {
   if (sheets.length === 0) throw new Error("This workbook has no readable sheets.");
   return sheets;
 }
+var BUILT_IN_FORMATS = {
+  0: "General",
+  1: "0",
+  2: "0.00",
+  3: "#,##0",
+  4: "#,##0.00",
+  5: '"$"#,##0_);("$"#,##0)',
+  6: '"$"#,##0_);[Red]("$"#,##0)',
+  7: '"$"#,##0.00_);("$"#,##0.00)',
+  8: '"$"#,##0.00_);[Red]("$"#,##0.00)',
+  9: "0%",
+  10: "0.00%",
+  11: "0.00E+00",
+  12: "# ?/?",
+  13: "# ??/??",
+  14: "mm-dd-yy",
+  15: "d-mmm-yy",
+  16: "d-mmm",
+  17: "mmm-yy",
+  18: "h:mm AM/PM",
+  19: "h:mm:ss AM/PM",
+  20: "h:mm",
+  21: "h:mm:ss",
+  22: "m/d/yy h:mm",
+  37: "#,##0 ;(#,##0)",
+  38: "#,##0 ;[Red](#,##0)",
+  39: "#,##0.00;(#,##0.00)",
+  40: "#,##0.00;[Red](#,##0.00)",
+  41: '_(* #,##0_);_(* \\(#,##0\\);_(* "-"_);_(@_)',
+  42: '_("$"* #,##0_);_("$"* \\(#,##0\\);_("$"* "-"_);_(@_)',
+  43: '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)',
+  44: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)',
+  45: "mm:ss",
+  46: "[h]:mm:ss",
+  47: "mmss.0",
+  48: "##0.0E+0",
+  49: "@"
+};
+function styleFormats(styles) {
+  if (!styles) return [];
+  const custom = /* @__PURE__ */ new Map();
+  for (const m of styles.matchAll(/<numFmt\s[^>]*>/g)) custom.set(Number(attr(m[0], "numFmtId")), attr(m[0], "formatCode") ?? "");
+  const xfs = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)?.[1] ?? "";
+  const out = [];
+  for (const m of xfs.matchAll(/<xf\b[^>]*>/g)) {
+    const id = Number(attr(m[0], "numFmtId") ?? 0);
+    out.push(custom.get(id) ?? BUILT_IN_FORMATS[id] ?? (BUILT_IN_DATE_FORMATS.has(id) ? "yyyy-mm-dd" : "General"));
+  }
+  return out;
+}
+var FORMULA_REF = /(?<![A-Za-z0-9_.$])(?:(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_(!])|(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_(!])|(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![A-Za-z0-9_.(!]))/g;
+function shiftFormula(formula, rows, cols) {
+  const col = (abs, letters) => {
+    if (abs) return `$${letters}`;
+    const n = columnIndex(letters) + cols;
+    return n < 0 || n > 16383 ? null : columnName(n);
+  };
+  const row = (abs, digits) => {
+    if (abs) return `$${digits}`;
+    const n = Number(digits) + rows;
+    return n < 1 || n > MAX_ROWS ? null : String(n);
+  };
+  const shiftPart = (text) => text.replace(FORMULA_REF, (whole, ca1, cl1, ca2, cl2, a1, l1, a2, d1, ra1, r1, ra2, r2) => {
+    if (cl1 !== void 0) {
+      const a = col(ca1, cl1);
+      const b = col(ca2, cl2);
+      return a && b ? `${a}:${b}` : "#REF!";
+    }
+    if (l1 !== void 0) {
+      const c = col(a1, l1);
+      const r = row(a2, d1);
+      return c && r ? `${c}${r}` : "#REF!";
+    }
+    if (r1 !== void 0) {
+      const a = row(ra1, r1);
+      const b = row(ra2, r2);
+      return a && b ? `${a}:${b}` : "#REF!";
+    }
+    return whole;
+  });
+  let out = "";
+  let plain = "";
+  for (let i = 0; i < formula.length; i++) {
+    const ch = formula[i];
+    if (ch !== '"' && ch !== "'") {
+      plain += ch;
+      continue;
+    }
+    out += shiftPart(plain);
+    plain = "";
+    let j = i + 1;
+    while (j < formula.length) {
+      if (formula[j] === ch) {
+        if (formula[j + 1] === ch) j += 2;
+        else break;
+      } else j++;
+    }
+    out += formula.slice(i, j + 1);
+    i = j;
+  }
+  return out + shiftPart(plain);
+}
+function readXlsxCells(bytes) {
+  const { read, workbook, shared, sheets: parts } = openWorkbook(bytes);
+  const formats = styleFormats(read("xl/styles.xml"));
+  const names = [];
+  for (const m of workbook.matchAll(/<definedName(\s[^>]*)?>([\s\S]*?)<\/definedName>/g)) {
+    const tag = m[1] ?? "";
+    const name = attr(tag, "name") ?? "";
+    if (!name || name.startsWith("_xlnm.")) continue;
+    const local = attr(tag, "localSheetId");
+    names.push({ name, sheet: local !== void 0 && /^\d+$/.test(local) ? Number(local) : null, ref: xmlUnescape(m[2]).trim() });
+  }
+  const sheets = [];
+  for (const { name, xml } of parts) {
+    const cells = [];
+    const hiddenRows = [];
+    const masters = /* @__PURE__ */ new Map();
+    const followers = [];
+    let nextRow = 0;
+    const body = xml.replace(/<row(\s[^>]*)?\/>/g, (whole, a) => {
+      const r = a ? attr(a, "r") : void 0;
+      if (a && /^(1|true)$/.test(attr(a, "hidden") ?? "") && r && /^\d{1,7}$/.test(r)) hiddenRows.push(Number(r) - 1);
+      return "";
+    });
+    for (const rm of body.matchAll(/<row(\s[^>]*)?>([\s\S]*?)<\/row>/g)) {
+      const rAttr = rm[1] ? attr(rm[1], "r") : void 0;
+      const rowIndex = rAttr && /^\d{1,7}$/.test(rAttr) ? Number(rAttr) - 1 : nextRow;
+      if (rowIndex < 0 || rowIndex >= MAX_ROWS) throw new Error("This workbook is too large to open here.");
+      nextRow = rowIndex + 1;
+      if (rm[1] && /^(1|true)$/.test(attr(rm[1], "hidden") ?? "")) hiddenRows.push(rowIndex);
+      let nextCol = 0;
+      for (const cm of rm[2].matchAll(/<c(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const tag = cm[1] ?? "";
+        const ref = attr(tag, "r");
+        const col = ref && /^[A-Z]{1,3}\d*$/.test(ref) ? columnIndex(ref) : nextCol;
+        nextCol = col + 1;
+        const type = attr(tag, "t");
+        const inner = cm[2] ?? "";
+        const v = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(inner);
+        const f = /<f(\s[^>]*?)?(?:\/>|>([\s\S]*?)<\/f>)/.exec(inner);
+        let kind;
+        let value = "";
+        if (type === "s") {
+          kind = "text";
+          value = v ? shared[Number(v[1])] ?? "" : "";
+        } else if (type === "inlineStr") {
+          kind = "text";
+          value = textOf(inner.replace(/<f(\s[^>]*?)?(?:\/>|>[\s\S]*?<\/f>)/, ""));
+        } else if (type === "str" || type === "d") {
+          kind = "text";
+          value = v ? xmlUnescape(v[1]) : "";
+        } else if (type === "b") {
+          kind = "bool";
+          value = v ? v[1] === "1" ? "TRUE" : "FALSE" : "";
+        } else if (type === "e") {
+          kind = "error";
+          value = v ? xmlUnescape(v[1]) : "";
+        } else {
+          value = v ? xmlUnescape(v[1]).trim() : "";
+          kind = value === "" ? "none" : "number";
+        }
+        if (kind === "text" && !v && type !== "inlineStr") kind = "none";
+        if (!f && (kind === "none" || kind === "text" && value === "")) continue;
+        const cell = { row: rowIndex, col, ref: `${columnName(col)}${rowIndex + 1}`, kind, value, format: formats[Number(attr(tag, "s") ?? 0)] ?? "General" };
+        if (f) {
+          const fTag = f[1] ?? "";
+          const fType = attr(fTag, "t");
+          const text = f[2] !== void 0 ? xmlUnescape(f[2]).trim() : "";
+          if (fType === "shared") {
+            const si = attr(fTag, "si") ?? "";
+            if (text) {
+              masters.set(si, { formula: text, row: rowIndex, col });
+              cell.formula = text;
+            } else followers.push({ cell, si });
+          } else if (fType !== "dataTable" && text) cell.formula = text;
+        }
+        cells.push(cell);
+      }
+    }
+    for (const { cell, si } of followers) {
+      const m = masters.get(si);
+      if (m) cell.formula = shiftFormula(m.formula, cell.row - m.row, cell.col - m.col);
+    }
+    sheets.push({ name, cells, hiddenRows: [...new Set(hiddenRows)].sort((a, b) => a - b) });
+  }
+  if (sheets.length === 0) throw new Error("This workbook has no readable sheets.");
+  const calcPr = /<calcPr\b[^>]*>/.exec(workbook);
+  const recalcOnOpen = calcPr ? /^(1|true)$/.test(attr(calcPr[0], "fullCalcOnLoad") ?? "") : false;
+  return { sheets, names, recalcOnOpen };
+}
 
 export {
+  strToU8,
+  zipSync,
+  columnName,
   writeXlsx,
-  readXlsx
+  readXlsx,
+  readXlsxCells
 };

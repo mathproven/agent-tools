@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -2159,7 +2159,7 @@ function dateStyles(styles) {
   }
   return out;
 }
-function readXlsx(bytes) {
+function openWorkbook(bytes) {
   let files;
   let total = 0;
   try {
@@ -2180,9 +2180,6 @@ function readXlsx(bytes) {
   const workbook = read("xl/workbook.xml");
   const rels = read("xl/_rels/workbook.xml.rels");
   if (!workbook || !rels) throw new Error("This file is not a readable .xlsx workbook.");
-  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
-  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
-  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
   const shared = [];
   const sst = read("xl/sharedStrings.xml");
   if (sst) {
@@ -2201,7 +2198,17 @@ function readXlsx(bytes) {
     const name = attr(m[0], "name") ?? `Sheet${sheets.length + 1}`;
     const rid = attr(m[0], "r:id");
     const xml = rid ? read(targets.get(rid) ?? "") : void 0;
-    if (xml === void 0) continue;
+    if (xml !== void 0) sheets.push({ name, xml });
+  }
+  return { read, workbook, shared, sheets };
+}
+function readXlsx(bytes) {
+  const { read, workbook, shared, sheets: parts } = openWorkbook(bytes);
+  const workbookPr = /<workbookPr\s[^>]*>/.exec(workbook);
+  const date1904 = workbookPr ? /^(1|true)$/.test(attr(workbookPr[0], "date1904") ?? "") : false;
+  const dated = date1904 ? dateStyles(read("xl/styles.xml")) : /* @__PURE__ */ new Set();
+  const sheets = [];
+  for (const { name, xml } of parts) {
     const rows = [];
     let width = 0;
     let nextRow = 0;

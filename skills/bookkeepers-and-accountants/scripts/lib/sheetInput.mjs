@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.11. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -89,6 +89,36 @@ function sheetDataRows(rows, headerRow) {
 function sheetCell(cells, col) {
   return col >= 0 ? (cells[col] ?? "").trim() : "";
 }
+function scaledParse(raw, places, label = "number") {
+  let s = raw.trim().replace(/−/g, "-");
+  let negative = false;
+  if (s.startsWith("(") && s.endsWith(")")) {
+    negative = true;
+    s = s.slice(1, -1).trim();
+  }
+  const m = /^([+-])?((?:\d{1,3}(?:,\d{3})+|\d*))(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m || !m[2] && !m[3]) throw new Error(`The ${label} "${raw}" is not a number.`);
+  if (negative && m[1]) throw new Error(`The ${label} "${raw}" has conflicting signs.`);
+  if (m[1] === "-") negative = !negative;
+  const whole = (m[2] ?? "").replace(/,/g, "");
+  const frac = m[3] ?? "";
+  const exponent = m[4] ? Number(m[4]) : 0;
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 40) throw new Error(`The ${label} "${raw}" is out of range.`);
+  const digits = BigInt(whole + frac || "0");
+  const scale = frac.length - exponent - places;
+  let value;
+  if (scale <= 0) {
+    value = digits * 10n ** BigInt(-scale);
+  } else {
+    const divisor = 10n ** BigInt(scale);
+    const rem = digits % divisor;
+    const roundsUp = 2n * rem >= divisor;
+    const noise = (roundsUp ? divisor - rem : rem) * 1000000n < divisor;
+    if (rem !== 0n && !noise) throw new Error(`The ${label} "${raw}" has more than ${places} decimal places.`);
+    value = digits / divisor + (roundsUp ? 1n : 0n);
+  }
+  return negative ? -value : value;
+}
 function scaledFormat(value, places, trim = false) {
   const v = BigInt(value);
   const abs = (v < 0n ? -v : v).toString().padStart(places + 1, "0");
@@ -104,5 +134,6 @@ export {
   sheetGuessColumns,
   sheetDataRows,
   sheetCell,
+  scaledParse,
   scaledFormat
 };

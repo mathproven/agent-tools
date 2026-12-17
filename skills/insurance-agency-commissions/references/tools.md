@@ -139,6 +139,7 @@ Inputs:
 - `--feeRates` (optional): Further fee typed for a state. Optional. A further fee the table does not carry, such as a stamping fee, as a percent of premium for any home state on the list: "<state> = <percent>", for example "TX = 0.15; NY = 0.15". Labeled as typed everywhere it appears.
 - `--stampingFeeStates` (optional): States that take the stamping fee table's fee. Optional. Home states on the list whose further fee is the site's stamping fee table's percent fee (where that table has one figured to the cent) for policies effective on the fee date, separated by commas: "TX, NY", or "all" for every state on the list it has one for. A state takes a typed fee or the table's, never both.
 - `--feeDate` (optional): Policy effective date for the stamping fee table. Optional, and only with stampingFeeStates: the policy effective date the stamping fee table's fees are taken for, YYYY-MM-DD. Without it, today.
+- `--taxDate` (optional): Date the premiums are for. Optional: the day the tax rates are taken for, YYYY-MM-DD. Without it, today. It matters only where a state has already set a new rate from a later day (Iowa: 0.9% from 2027-01-01, 0.925% before).
 - `--columns` (optional): Columns of the policy list. Optional. Only when a column is guessed wrongly from the header words: name it as "<column> = <header in the file>", separated by commas, for example "Premium = Premium received"; "<column> = none" leaves an optional column out. The answer lists the columns it read. Needed: Premium. Used when present: Policy number, Insured, Home state.
 
 Mathproven shows the arithmetic on the rates table's rows and on any rate typed; it does not say what to charge, collect or file, what is taxable, or which home state applies. Mathproven is not affiliated with any state agency whose rules are cited in the table.
@@ -153,7 +154,7 @@ node ${CLAUDE_SKILL_DIR}/scripts/mathproven.mjs surplus_lines_tax_rates --member
 
 Inputs:
 - `--member` (needed): State. The state to read, by its code: a state's two-letter postal code (OH, NY), or DC for the District of Columbia.
-- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table.
+- `--date` (optional): Date. Optional. The day the answer is for, written YYYY-MM-DD; without it, the run's own day. The rows carry no dates of their own: each is the rule as read on the day beside its source, and the table holds no other version. A date on or after that day gets the row; a date before it gets the row with a plain note that the rule in force on that earlier date is not in the table. One exception: where a state has already set a new rate from a later day (Iowa: 0.9% from 2027-01-01), a date on or after that day gets the row with the new rate and its source.
 
 Mathproven gives rates only: what each cited source sets. It does not say what to charge, collect, or file. Mathproven is not affiliated with any state agency whose rules are cited here.
 
