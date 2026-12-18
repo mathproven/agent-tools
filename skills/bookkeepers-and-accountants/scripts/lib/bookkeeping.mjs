@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.13. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -2654,6 +2654,12 @@ var BOOKKEEPING_NOT_FOR_AGENTS = [
     // word sits on the page; the columns and lists a statement prints are told apart by those positions.
     page: "bookkeeping/pdf-bank-statement-to-csv",
     reason: "It reads a PDF statement: the words of its text layer with where each sits on the page, which is how its columns and lists are told apart. The agent package has no PDF reader and adds none (it runs where the assistant runs, opens only the files it is given as rows, and sends nothing anywhere), so it cannot offer the same reading. A statement already exported as rows is read by bank_statement_to_excel."
+  },
+  {
+    // (17 Dec 2026) The year-end list: every figure in the sourced tables that changes from December 1, 2026 to
+    // January 31, 2027, worked out from those tables (`dcChanges` in @toolhub/core). It holds no table of its own.
+    page: "bookkeeping/what-changes-january-1-2027",
+    reason: "It holds no table of its own: every row is a row of a table the agent channel already offers (capital-gains-rate-thresholds, surplus-lines-stamping-fees, surplus-lines-tax-rates and unclaimed-property-notice-windows), picked out because its figure changes on a day from December 1, 2026 to January 31, 2027. An assistant gets the same figures, with the same sources, by asking those tables for a member on the day before and on the day; for the North Carolina notice amount, whose table holds each rule as read, the figure before is in the words of that row."
   }
 ];
 

@@ -1,4 +1,4 @@
-// Mathproven agent tools 0.1.12. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
+// Mathproven agent tools 0.1.13. Copyright 2026 OpenSlot LLC; see LICENSE and THIRD-PARTY-NOTICES.md.
 // Built by scripts/build-plugin.mjs with esbuild from the TypeScript source of Mathproven's core and agents
 // packages: bundled, not minified. Each "// packages/..." line names the source file of the code after it.
 // It makes no network request and sends nothing anywhere.
@@ -1769,4 +1769,4 @@ function lookupEntries() {
 var pool = [...ECOMMERCE, ...lookupEntries()];
 var names = ["marketplace_payments_to_monthly_books", "marketplace_payout_journal_entry", "sales_tax_collected_by_state", "sales_by_product_from_orders_export", "online_seller_bookkeeping_template", "online_seller_profit_calculator", "stripe_payouts_matched_to_bank_deposits", "economic_nexus_thresholds"];
 var entries = names.map((name) => pool.find((e) => e.name === name)).filter((e) => e !== void 0);
-runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.12", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
+runCliProcess({ entries, ref: "marketplace-claude-plugin", version: "0.1.13", keyHelp: "A Mathproven key, when there is one: --key <key>. It is checked here, against Mathproven's public key, and never sent anywhere." });
